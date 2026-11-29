@@ -259,10 +259,51 @@ public final class DecoDriver extends BlockPopulator {
     // Populator entry (the native decoration master loop)
     // ------------------------------------------------------------------
 
+    /**
+     * cont-161 margin deco skip (CRUS_DECO_SKIP_RING, default 2; 0 = off).
+     * Paper drags the od<=3 BIOMES wave to FEATURES, so populate() fires for
+     * 324 chunks per 12x12 window; FEATURES writeRadius is 1, so only od<=1
+     * runs can ever write a chunk the server keeps (the forceload window).
+     * od>=2 runs write only unsaved ProtoChunk state — and a ProtoChunk is
+     * never persisted, a later real load regenerates it from EMPTY with the
+     * same per-chunk RNG. Skipping them keeps the window content bit-exact
+     * and cuts ~128/324 deco runs plus the deco_tail those runs dominate.
+     */
+    private static final int SKIP_RING = skipRing();
+
+    private static int skipRing() {
+        try {
+            return Integer.parseInt(
+                    java.util.Objects.requireNonNullElse(
+                            System.getenv("CRUS_DECO_SKIP_RING"), "2").trim());
+        } catch (Throwable t) {
+            return 2;
+        }
+    }
+
+    /** true when (cx,cz) is outside the armed window by >= SKIP_RING chunks
+     *  (Chebyshev outside-distance). */
+    private static boolean decoSkippable(int cx, int cz) {
+        if (SKIP_RING <= 0) {
+            return false;
+        }
+        int[] w = GenStats.windowRect();
+        if (w == null) {
+            return false;
+        }
+        int dx = cx < w[0] ? w[0] - cx : Math.max(0, cx - (w[0] + w[2]));
+        int dz = cz < w[1] ? w[1] - cz : Math.max(0, cz - (w[1] + w[2]));
+        return Math.max(dx, dz) >= SKIP_RING;
+    }
+
     @Override
     public void populate(org.bukkit.generator.WorldInfo info, java.util.Random random,
                          int cx, int cz, LimitedRegion limited) {
         if (!ACTIVE || STATES == null || PLAN == null) {
+            return;
+        }
+        if (decoSkippable(cx, cz)) {
+            DecoStats.SKIP_COUNT.incrementAndGet();
             return;
         }
         WorldGenRegion region;

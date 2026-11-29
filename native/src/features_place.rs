@@ -312,6 +312,9 @@ fn cfg_fully_supported(reg: &FeatureRegistry, cfg_name: &str, depth: u32) -> boo
         FeatureCfg::SimpleRandomSelector { entries } => entries
             .iter()
             .all(|n| placed_fully_supported(reg, n, depth + 1)),
+        FeatureCfg::WeightedRandomSelector { entries } => entries
+            .iter()
+            .all(|(_, n)| placed_fully_supported(reg, n, depth + 1)),
         FeatureCfg::RandomBoolSelector { if_true, if_false, .. } => {
             placed_fully_supported(reg, if_true, depth + 1)
                 && placed_fully_supported(reg, if_false, depth + 1)
@@ -443,6 +446,29 @@ pub fn place_configured(
                 );
             }
             place_placed(ctx, &entries[idx], rng, pos, ops, depth + 1)
+        }
+        // 26.3 WeightedRandomSelectorFeature.place: ONE nextInt(totalWeight)
+        // draw, then the accumulated-weight lookup (WeightedList.getRandom;
+        // Flat/Compact selectors agree on the interval semantics).
+        FeatureCfg::WeightedRandomSelector { entries } => {
+            if entries.is_empty() {
+                return false;
+            }
+            let total: i32 = entries.iter().map(|(w, _)| *w as i32).sum();
+            if total <= 0 {
+                return false;
+            }
+            let pick = rng.next_int_bound(total);
+            let mut acc: i32 = 0;
+            let mut chosen = entries.len() - 1;
+            for (i, (w, _)) in entries.iter().enumerate() {
+                acc += *w as i32;
+                if pick < acc {
+                    chosen = i;
+                    break;
+                }
+            }
+            place_placed(ctx, &entries[chosen].1, rng, pos, ops, depth + 1)
         }
         FeatureCfg::RandomBoolSelector {
             if_true,

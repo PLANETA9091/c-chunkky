@@ -19,6 +19,8 @@ fn main() {
         "minecraft:lake_lava_underground",
         "minecraft:monster_room",
         "minecraft:freeze_top_layer",
+        "minecraft:kelp",
+        "minecraft:seagrass",
     ] {
         let cfg = reg.configured.get(name);
         let placed_ok = reg.placed.contains_key(name);
@@ -39,6 +41,15 @@ fn main() {
         "minecraft:lake_lava_surface",
         "minecraft:lake_lava_underground",
         "minecraft:amethyst_geode",
+        "minecraft:kelp_cold",
+        "minecraft:kelp_warm",
+        "minecraft:seagrass_warm",
+        "minecraft:seagrass_normal",
+        "minecraft:seagrass_river",
+        "terralith:savanna/dripstone",
+        "terralith:cave/stone/andesite_boulders",
+        "minecraft:forest_flowers",
+        "minecraft:patch_grass_forest",
     ] {
         match reg.placed.get(name) {
             Some(_) => println!(
@@ -46,6 +57,13 @@ fn main() {
                 placed_fully_supported(&reg, name, 0)
             ),
             None => println!("PLACED {name}: MISSING from registry"),
+        }
+    }
+    for name in ["minecraft:kelp", "minecraft:seagrass", "minecraft:forest_flowers", "minecraft:patch_grass_forest", "minecraft:seagrass_short", "minecraft:seagrass_tall"] {
+        match reg.configured.get(name) {
+            Some(FeatureCfg::Unsupported(r)) => println!("CFG {name}: UNSUPPORTED ({r})"),
+            Some(c) => println!("CFG {name}: variant={}", variant_name(c)),
+            None => println!("CFG {name}: MISSING"),
         }
     }
     // 1.21.8 table for contrast (the pre-cont-161 fallback)
@@ -73,6 +91,9 @@ fn variant_name(c: &FeatureCfg) -> &'static str {
         FeatureCfg::Geode { .. } => "Geode",
         FeatureCfg::MonsterRoom => "MonsterRoom",
         FeatureCfg::FreezeTopLayer => "FreezeTopLayer",
+        FeatureCfg::Kelp => "Kelp",
+        FeatureCfg::Seagrass { .. } => "Seagrass",
+        FeatureCfg::BlockColumn { .. } => "BlockColumn",
         _ => "other",
     }
 }

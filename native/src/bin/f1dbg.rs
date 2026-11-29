@@ -217,6 +217,7 @@ fn main() {
                     crussty_chunkgen::features_json::FeatureCfg::ScatteredOre { targets, size, .. } => format!("ScatteredOre(size={size} t={})", targets.len()),
                     crussty_chunkgen::features_json::FeatureCfg::RandomSelector { entries, .. } => format!("RandomSelector({})", entries.len()),
                     crussty_chunkgen::features_json::FeatureCfg::SimpleRandomSelector { entries } => format!("SRS({})", entries.len()),
+                    crussty_chunkgen::features_json::FeatureCfg::WeightedRandomSelector { entries } => format!("WRS({})", entries.len()),
                     crussty_chunkgen::features_json::FeatureCfg::RandomBoolSelector { .. } => "RBS".to_string(),
                     crussty_chunkgen::features_json::FeatureCfg::Disk { .. } => "Disk".to_string(),
                     crussty_chunkgen::features_json::FeatureCfg::Tree(_) => "Tree".to_string(),

@@ -45,6 +45,8 @@ public final class DecoStats {
     static final AtomicLong FEATURES_TOTAL = new AtomicLong();
     static final AtomicLong DELEGATE_TOTAL = new AtomicLong();
     static final AtomicLong DELEGATE_COUNT = new AtomicLong();
+    /** cont-161: populate() calls skipped by the margin od-skip lane. */
+    static final AtomicLong SKIP_COUNT = new AtomicLong();
     /** delegate placed-name -> count (dynamic delegate census; reset per dump) */
     static final java.util.concurrent.ConcurrentHashMap<String, Long> DELEGATE_NAMES
             = new java.util.concurrent.ConcurrentHashMap<>();
@@ -111,6 +113,7 @@ public final class DecoStats {
         FEATURES_TOTAL.set(0);
         DELEGATE_TOTAL.set(0);
         DELEGATE_COUNT.set(0);
+        SKIP_COUNT.set(0);
         DELEGATE_NAMES.clear();
         RUN_BY_NAME.clear();
         PLAN_BIOMES.set(0);
@@ -165,7 +168,7 @@ public final class DecoStats {
         return String.format(
                 "native deco stage: chunks=%d  mean=%.1fus  min=%.1fus  p50=%.1fus  p99=%.1fus  max=%.1fus"
                         + "  [plan=%.2fms struct=%.2fms run=%.2fms apply=%.2fms deleg=%.2fms]"
-                        + "  ops=%d features=%d delegate=%d"
+                        + "  ops=%d features=%d delegate=%d skip=%d"
                         + "  upcalls=%d (h=%d stateis=%d fluidis=%d isair=%d survive=%d other=%d)",
                 COUNT.get(),
                 (TOTAL.get() / (double) cnt) / 1000.0,
@@ -178,6 +181,7 @@ public final class DecoStats {
                 DELEGATE_TOTAL.get() / (double) cnt / 1e6,
                 OPS_TOTAL.get(), FEATURES_TOTAL.get(),
                 DELEGATE_COUNT.get(),
+                SKIP_COUNT.get(),
                 upcalls, UP_HEIGHT.get(), UP_STATE_IS.get(), UP_FLUID_IS.get(),
                 UP_IS_AIR.get(), UP_CAN_SURVIVE.get(), UP_OTHER.get())
                 .concat(String.format(" snap-sec=%d/%.2fms blocks=%d snap-hm=%d planbio=%.2fms",

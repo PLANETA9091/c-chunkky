@@ -224,6 +224,14 @@ fn main() {
             // native place-fns now (CRUS_DELEG_PORT3 default ON) — no delegate.
             | FeatureCfg::Lake { .. }
             | FeatureCfg::Geode { .. } => None,
+            FeatureCfg::WeightedRandomSelector { entries } => {
+                for (_, n) in entries {
+                    if let Some(b) = cfg_blocker(reg, n, depth + 1, raw) {
+                        return Some(format!("wrs:{b}"));
+                    }
+                }
+                None
+            }
             FeatureCfg::BlockColumn { layers, allowed, .. } => {
                 if matches!(allowed, BlockPredicate::Unsupported(_)) {
                     return Some("bc-allowed".into());

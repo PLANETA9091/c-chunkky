@@ -145,6 +145,16 @@ public final class GenStats {
     private static final java.util.concurrent.atomic.AtomicLong W_N =
             new java.util.concurrent.atomic.AtomicLong();
 
+    /** cont-161: armed window rect snapshot for the deco od-skip lane
+     *  ([rx, rz, n], null = never armed / disarmed). Volatile triple read. */
+    static int[] windowRect() {
+        int n = WIN_N;
+        if (n == 0) {
+            return null;
+        }
+        return new int[]{WIN_MIN_X, WIN_MIN_Z, n};
+    }
+
     /** Arm the window: only chunks with x in [rx..rx+n], z in [rz..rz+n] are
      *  counted; zeroes the window counters. Global stats are untouched. */
     static void window(int rx, int rz, int n) {

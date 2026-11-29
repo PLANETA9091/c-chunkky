@@ -97,6 +97,12 @@ pub enum FeatureCfg {
     SimpleRandomSelector {
         entries: Vec<String>,
     },
+    // 26.3 rename: WeightedRandomSelectorFeature (WeightedList<PlacedFeature>);
+    // terralith seagrass family rides it. One nextInt(totalWeight) draw, then
+    // the accumulated-weight lookup (Flat/Compact selector semantics agree).
+    WeightedRandomSelector {
+        entries: Vec<(u32, String)>,
+    },
     RandomBoolSelector {
         chance: f32,
         if_true: String,
@@ -689,7 +695,8 @@ fn decode_state_provider(j: &Json) -> Option<StateSrc> {
             let s = j.get("state")?;
             Some(StateSrc::Simple(format!("ROTATED\0{}", state_string(s)?)))
         }
-        "minecraft:randomized_int_state_provider" => {
+        // 26.3 renamed randomized_int_state_provider -> randomized_int
+        "minecraft:randomized_int_state_provider" | "minecraft:randomized_int" => {
             // RandomizedIntStateProvider: source + property + IntProvider
             let src = decode_state_provider(j.get("source")?)?;
             let prop = j.get("property")?.as_str()?.to_string();
@@ -1290,7 +1297,15 @@ pub fn decode_configured_feature(name: &str, j: &Json, reg: &mut FeatureRegistry
         Some(t) => t,
         None => return FeatureCfg::Unsupported("cf:no-type"),
     };
-    let cfg = j.get("config").cloned().unwrap_or(Json::Obj(Vec::new()));
+    // Pack inline placed objects write the fields at the TOP level
+    // ({"type": "...", "to_place": {...}} — no config wrapper); vanilla
+    // blobs use {"type", "config"}. Prefer the wrapper, fall back to the
+    // object itself so inline srs/wrs/rp entries decode (26.3 packs lean
+    // on them heavily — seagrass family, dappled trees).
+    let cfg = j
+        .get("config")
+        .cloned()
+        .unwrap_or_else(|| j.clone());
     match t {
         "minecraft:no_op" => FeatureCfg::NoOp,
         "minecraft:simple_block" => {
@@ -1401,6 +1416,35 @@ pub fn decode_configured_feature(name: &str, j: &Json, reg: &mut FeatureRegistry
                     FeatureCfg::SimpleRandomSelector { entries }
                 }
                 None => FeatureCfg::Unsupported("srs-features"),
+            }
+        }
+        "minecraft:weighted_random_selector" => {
+            // 26.3 WeightedRandomSelectorFeature codec: WeightedList entries =
+            // [{"data": placed-ref | inline placed object, "weight": int}, ..].
+            // One nextInt(totalWeight) draw per place (see place side).
+            let mut entries: Vec<(u32, String)> = Vec::new();
+            match cfg.get("features").and_then(|v| v.as_arr()) {
+                Some(arr) => {
+                    for (i, e) in arr.iter().enumerate() {
+                        let Some(w) = e.get("weight").and_then(|v| v.as_i64()) else {
+                            return FeatureCfg::Unsupported("wrs-weight");
+                        };
+                        let data = match e.get("data") {
+                            Some(d) if d.as_str().is_some() => d.as_str().unwrap().to_string(),
+                            Some(d) if d.get("feature").is_some() => {
+                                let inner = format!("{name}$w{i}");
+                                if !decode_inline_placed(&inner, d, reg) {
+                                    return FeatureCfg::Unsupported("wrs-entry");
+                                }
+                                inner
+                            }
+                            _ => return FeatureCfg::Unsupported("wrs-entry"),
+                        };
+                        entries.push((w.max(0) as u32, data));
+                    }
+                    FeatureCfg::WeightedRandomSelector { entries }
+                }
+                None => FeatureCfg::Unsupported("wrs-features"),
             }
         }
         "minecraft:random_boolean_selector" => {
