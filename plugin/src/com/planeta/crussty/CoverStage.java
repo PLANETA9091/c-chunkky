@@ -80,7 +80,7 @@ public final class CoverStage {
     private static Method mGetScheduler;         // ServerLevel.moonrise$getChunkTaskScheduler
     private static Method mBegin;                // ChunkTaskScheduler.beginChunkLoadForNonFullSync
     private static Method mSetPriority;          // ChunkTaskScheduler.setPriority(int,int,Priority)
-    private static Object ST_SS, ST_BIOMES, ST_TERRAIN; // ChunkStatus constants
+    private static Object ST_SS, ST_BIOMES, ST_TERRAIN, ST_FEATURES; // ChunkStatus constants
     private static Object PRIO;                  // Priority constant
     private static Object PRIO_LOW;              // Priority.LOW (demotion pass)
     private static Object PRIO_HIGH;             // Priority.HIGH (window promotion)
@@ -94,6 +94,13 @@ public final class CoverStage {
     private static volatile int attemptsLeft;
     private static volatile World stageWorld;
     private static volatile int winRx, winRz, winN;
+
+    /** Chebyshev outside-distance of (x,z) from the armed window rect. */
+    private static int odOf(int x, int z) {
+        int dx = x < winRx ? winRx - x : Math.max(0, x - (winRx + winN));
+        int dz = z < winRz ? winRz - z : Math.max(0, z - (winRz + winN));
+        return Math.max(dx, dz);
+    }
 
     private static final AtomicLong STAGED_SS = new AtomicLong();
     private static final AtomicLong STAGED_BIOMES = new AtomicLong();
@@ -173,7 +180,16 @@ public final class CoverStage {
                     continue; // interior (window's own tickets) or beyond r8 drag
                 }
                 Object status;
-                if (st >= 2 && od <= TERRAIN_RING) {
+                if (st >= 5 && od <= 1) {
+                    // cont-161 stage 5: FEATURES od<=1 staging — the ring
+                    // whose deco WRITES the window. Queue it with the
+                    // margin pass so edge deco runs concurrently with the
+                    // window deco instead of as the post-window tail
+                    // (deco_tail). Same deco-order noise class the gates
+                    // already tolerate (per-chunk RNG is independent).
+                    status = ST_FEATURES;
+                    ssCount++; // reuse the counter slot for the stat line
+                } else if (st >= 2 && od <= TERRAIN_RING) {
                     status = ST_TERRAIN;
                     terCount++;
                 } else if (st >= 2 && od <= BIOMES_RING) {
@@ -321,7 +337,14 @@ public final class CoverStage {
                 if (pd[i]) {
                     continue;
                 }
-                Object r = mBegin.invoke(scheduler, px[i], pz[i], ps[i], PRIO);
+                // cont-161 stage 5: od<=1 chunks are the window deco's
+                // DIRECT dependencies (FEATURES r1 = the ring that writes
+                // the window) — stage them at HIGH so the od=1 chain runs
+                // CONCURRENTLY with the window work instead of only in
+                // worker-park gaps (LOW). od>=2 margins keep LOW.
+                Object prio = stage() >= 5 && odOf(px[i], pz[i]) <= 1
+                        ? PRIO_HIGH : PRIO;
+                Object r = mBegin.invoke(scheduler, px[i], pz[i], ps[i], prio);
                 boolean ok = r instanceof Boolean b && b;
                 if (ok) {
                     pd[i] = true;
@@ -441,6 +464,7 @@ public final class CoverStage {
                 ST_SS = statusClass.getField("STRUCTURE_STARTS").get(null);
                 ST_BIOMES = statusClass.getField("BIOMES").get(null);
                 ST_TERRAIN = statusClass.getField("TERRAIN").get(null);
+                ST_FEATURES = statusClass.getField("FEATURES").get(null);
                 @SuppressWarnings({"unchecked", "rawtypes"})
                 Object p = Enum.valueOf((Class<? extends Enum>) prioClass, prioName());
                 PRIO = p;

@@ -1171,8 +1171,50 @@ public final class DecoDriver extends BlockPopulator {
      */
     public int[] freezeChecksBatch(int x0, int z0) {
         int[] out = new int[256];
+        WorldGenRegion region = reg();
+        // cont-161 fastpath: a 16x16 sweep spans at most 4 chunks — hoist the
+        // per-column region.getChunk + heightmap lookup out of the loop and
+        // read the MOTION_BLOCKING array directly (firstAvailable(x&15,z&15)
+        // is exactly what region.getHeight returns). Verdict calls
+        // (biome.shouldFreeze/shouldSnow + the ICE/SNOW/snowy writes) keep
+        // the EXACT vanilla call sequence below — only the height lookup is
+        // array-direct.
+        int sea = region.getSeaLevel();
+        long lastKey = Long.MIN_VALUE;
+        net.minecraft.world.level.levelgen.Heightmap hm = null;
+        net.minecraft.world.level.chunk.ChunkAccess curChunk = null;
         for (int i = 0; i < 256; i++) {
-            out[i] = freezeChecks(x0 + (i & 15), z0 + (i >> 4));
+            int x = x0 + (i & 15);
+            int z = z0 + (i >> 4);
+            int cx = x >> 4, cz = z >> 4;
+            long key = ((long) cx << 32) | (cz & 0xffffffffL);
+            if (key != lastKey) {
+                curChunk = region.getChunk(cx, cz);
+                hm = curChunk.heightmaps.get(Heightmap.Types.MOTION_BLOCKING);
+                lastKey = key;
+            }
+            int y = hm != null
+                    ? hm.getFirstAvailable(x & 15, z & 15)
+                    : region.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+            DecoStats.UP_FREEZE.incrementAndGet();
+            BlockPos top = new BlockPos(x, y, z);
+            BlockPos below = top.below();
+            Biome biome = region.getBiome(top).value();
+            int verdict = 0;
+            if (biome.shouldFreeze(region, below, false)) {
+                region.setBlock(below, Blocks.ICE.defaultBlockState(), 2);
+                verdict |= 1;
+            }
+            if (biome.shouldSnow(region, top)) {
+                region.setBlock(top, Blocks.SNOW.defaultBlockState(), 2);
+                verdict |= 2;
+                BlockState belowState = region.getBlockState(below);
+                if (belowState.hasProperty(BlockStateProperties.SNOWY)) {
+                    region.setBlock(below, belowState.setValue(BlockStateProperties.SNOWY, Boolean.TRUE), 2);
+                    verdict |= 4;
+                }
+            }
+            out[i] = verdict | ((y + 4096) << 3);
         }
         return out;
     }

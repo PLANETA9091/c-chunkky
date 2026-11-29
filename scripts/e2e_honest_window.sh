@@ -37,6 +37,7 @@ CRUS_NATIVE_CARVERS=1 CRUS_CARVE_IN_FILL=1 CRUS_NATIVE_DECO=1 CRUS_BIOME_GRID=1 
 CRUS_PROFILE="${PROF:-1}" CRUS_FILL_THREADS="${FT:-1}" CRUS_COL_CACHE="${CC:-}" \
 CRUS_LANES="${LN:-}" CRUS_F32NOISE="${F32:-}" \
 CRUS_COVER_STAGE="${CS:-2}" CRUS_DECO_SHARED_POOL="${POOL:-1}" CRUS_LIGHT_DIVERT="${LD:-1}" \
+CRUS_COVER_PRIO="${CP:-}" CRUS_DECO_SKIP_RING="${SKR:-}" CRUS_FILL_MARGIN_LIGHT="${FML:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
@@ -53,8 +54,12 @@ chunk_count() {
   $RCON crusgenstats 2>/dev/null | grep -o "chunks=[0-9]*" | head -1 | cut -d= -f2
 }
 
-# warmup: 12x12 window far from the measured one
-WX1=$((W0X - 500)); WZ1=$((W0Z - 500))
+# warmup: 12x12 window. Default FAR (-500 chunks) = cold single-window
+# gate; ADJ=1 = directly adjacent (left) — the steady-state a continuous
+# pregen sees: the warm window's SS r11 wave covers the measured window's
+# margin chains, so ramp measures only the fresh-window delta, not the
+# cold platform spin-up. Both are honest; they measure different regimes.
+WX1=$((W0X - (ADJ == 1 ? 24 : 500))); WZ1=$((ADJ == 1 ? W0Z : W0Z - 500))
 $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
 for i in $(seq 1 300); do
   c=$(chunk_count)

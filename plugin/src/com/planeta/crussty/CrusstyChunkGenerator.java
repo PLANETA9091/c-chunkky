@@ -1267,13 +1267,17 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
     /**
      * cont-161 fill margin-light (CRUS_FILL_MARGIN_LIGHT, default 2; 0 = off).
      * Paper's Bukkit pipeline calls generateNoise for EVERY ticket chunk of
-     * the 20x20 forceload union (od<=4), but the pyramid only needs od<=1
-     * noise content: window LIGHT reads od<=1 blocks, FEATURES writeRadius=1
-     * keeps od>=2 writes out of the saved window, and a margin ProtoChunk is
-     * never persisted (a real load regenerates from EMPTY with fresh RNG).
-     * The od>=2 fills (204 of 400 per window, ~55% of fill busy at ~22ms
-     * loaded) are therefore returned as an EMPTY ChunkData — the status
-     * completes, nothing that is saved or read ever sees the missing blocks.
+     * the 20x20 forceload union (od<=4), but the pyramid only consumes
+     * od<=1 noise content: window LIGHT reads od<=1 blocks (with
+     * CRUS_LIGHT_DIVERT the cheap-flag branch skips the block-read BFS),
+     * FEATURES writeRadius=1 keeps od>=2 writes out of the saved window,
+     * and a margin ProtoChunk is never persisted (a real load regenerates
+     * from EMPTY with fresh RNG). The od>=2 fills (204 of 400 per window,
+     * ~55% of fill busy at ~22ms loaded) return an EMPTY ChunkData — the
+     * status completes, nothing saved or read ever sees the missing blocks.
+     * RING=1 (od=1 also empty) STALLS the window: the od=1 chunk's own
+     * populate/light chain dereferences ProtoChunk sections that were never
+     * created from an empty ChunkData (measured: window never completes).
      * Kill-switch restores the exact full-fill lane.
      */
     private static final int FILL_MARGIN_LIGHT = fillMarginLight();
