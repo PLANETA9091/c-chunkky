@@ -1264,8 +1264,56 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
         });
     }
 
+    /**
+     * cont-161 fill margin-light (CRUS_FILL_MARGIN_LIGHT, default 2; 0 = off).
+     * Paper's Bukkit pipeline calls generateNoise for EVERY ticket chunk of
+     * the 20x20 forceload union (od<=4), but the pyramid only needs od<=1
+     * noise content: window LIGHT reads od<=1 blocks, FEATURES writeRadius=1
+     * keeps od>=2 writes out of the saved window, and a margin ProtoChunk is
+     * never persisted (a real load regenerates from EMPTY with fresh RNG).
+     * The od>=2 fills (204 of 400 per window, ~55% of fill busy at ~22ms
+     * loaded) are therefore returned as an EMPTY ChunkData — the status
+     * completes, nothing that is saved or read ever sees the missing blocks.
+     * Kill-switch restores the exact full-fill lane.
+     */
+    private static final int FILL_MARGIN_LIGHT = fillMarginLight();
+
+    private static int fillMarginLight() {
+        try {
+            return Integer.parseInt(java.util.Objects.requireNonNullElse(
+                    System.getenv("CRUS_FILL_MARGIN_LIGHT"), "2").trim());
+        } catch (Throwable t) {
+            return 2;
+        }
+    }
+
+    private static volatile long FILL_MARGIN_SKIPPED;
+
+    /** harness stat hook: margin fills skipped by the od>=RING light lane. */
+    static long fillMarginSkipped() {
+        return FILL_MARGIN_SKIPPED;
+    }
+
+    /** Chebyshev outside-distance from the armed window >= FILL_MARGIN_LIGHT. */
+    private static boolean marginLight(int cx, int cz) {
+        if (FILL_MARGIN_LIGHT <= 0) {
+            return false;
+        }
+        int[] w = GenStats.windowRect();
+        if (w == null) {
+            return false;
+        }
+        int dx = cx < w[0] ? w[0] - cx : Math.max(0, cx - (w[0] + w[2]));
+        int dz = cz < w[1] ? w[1] - cz : Math.max(0, cz - (w[1] + w[2]));
+        return Math.max(dx, dz) >= FILL_MARGIN_LIGHT;
+    }
+
     @Override
     public void generateNoise(WorldInfo worldInfo, Random random, int chunkX, int chunkZ, ChunkData chunkData) {
+        if (marginLight(chunkX, chunkZ)) {
+            FILL_MARGIN_SKIPPED++;
+            return;
+        }
         long t0 = System.nanoTime();
         long seed = worldInfo.getSeed();
         int minY = worldInfo.getMinHeight();

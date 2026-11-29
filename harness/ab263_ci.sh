@@ -245,7 +245,18 @@ case "$PAIR" in
     boot_run "cb_on"  "CRUS_NATIVE_DECO=1 CRUS_NATIVE_CARVERS=0" || exit 1
     boot_run "cb_off" "CRUS_NATIVE_DECO=1 CRUS_NATIVE_CARVERS=0" || exit 1
     ;;
-  *) echo "unknown pair: $PAIR (surface|carvers|biome|ore|orebase|carvebase|port3raw)" >&2; exit 1;;
+  filllight)
+    # cont-161: the fill margin-light pair — ON leg runs CRUS_FILL_MARGIN_LIGHT
+    # default (2), OFF leg CRUS_FILL_MARGIN_LIGHT=0 (exact full-fill lane).
+    # The od>=2 margin fills are never persisted and never read (window LIGHT
+    # reads od<=1 blocks; FEATURES writeRadius=1 keeps od>=2 writes out of the
+    # saved window), so the saved-window material counts must stay bit-equal
+    # up to the documented deco-order class. boot noise band: same-pair legs
+    # share the deco engine config so the gate judges like for like.
+    boot_run "ab_on"  "" || exit 1
+    boot_run "ab_off" "CRUS_FILL_MARGIN_LIGHT=0" || exit 1
+    ;;
+  *) echo "unknown pair: $PAIR (surface|carvers|biome|ore|orebase|carvebase|port3raw|filllight)" >&2; exit 1;;
 esac
 
 cp "$SRV"/cb_on_stat.txt "$SRV"/cb_off_stat.txt "$SRV"/cb_on_y.txt "$SRV"/cb_off_y.txt \

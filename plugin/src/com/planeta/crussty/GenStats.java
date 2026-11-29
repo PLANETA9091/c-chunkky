@@ -268,7 +268,7 @@ public final class GenStats {
                 "window[%d..%d,%d..%d] inside=%d span=%.2fms ramp=%.0fms e2e=%.2fms/chunk"
                         + " gen=%.2f native=%.2f layout=%.2f beard=%.2f marks=%.2f carver=%.2f"
                         + " busy=%.1fms/chunk cover=%.1f%% maxconc=%d"
-                        + " margin_fills=%d margin_fill_cpu=%.1fms/ch"
+                        + " margin_fills=%d margin_fill_cpu=%.1fms/ch fill_skip=%d"
                         + " deco_inside=%d deco_tail=%.0fms e2e_deco=%.2f",
                 WIN_MIN_X, WIN_MIN_X + WIN_N, WIN_MIN_Z, WIN_MIN_Z + WIN_N,
                 n, spanMs, rampMs, spanMs / n,
@@ -283,6 +283,7 @@ public final class GenStats {
                 maxconc,
                 WIN_OUTSIDE.get(),
                 WIN_OUTSIDE_NANOS.get() / n / 1e6,
+                CrusstyChunkGenerator.fillMarginSkipped(),
                 WIN_DECO_INSIDE.get(),
                 decoTailMs,
                 e2eDeco);
