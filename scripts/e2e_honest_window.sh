@@ -59,7 +59,7 @@ chunk_count() {
 # pregen sees: the warm window's SS r11 wave covers the measured window's
 # margin chains, so ramp measures only the fresh-window delta, not the
 # cold platform spin-up. Both are honest; they measure different regimes.
-WX1=$((W0X - (ADJ == 1 ? 24 : 500))); WZ1=$((ADJ == 1 ? W0Z : W0Z - 500))
+ADJ="${ADJ:-0}"; WX1=$((W0X - (ADJ == 1 ? 24 : 500))); WZ1=$((ADJ == 1 ? W0Z : W0Z - 500))
 $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
 for i in $(seq 1 300); do
   c=$(chunk_count)
@@ -101,5 +101,11 @@ python3 -c "print(f'window wall: {$t1-$t0:.3f}s = ({$t1-$t0})*1000/144 ms/ch')"
 sleep 3  # let deco drain
 echo "--- stats (window armed) ---"
 $RCON crusgenstats 2>/dev/null | head -4
-echo stop > run.in 2>/dev/null; sleep 5; kill -9 "$(cat server.pid)" 2>/dev/null
+echo stop > run.in 2>/dev/null; sleep 5
+# setsid re-forks: $! is the setsid wrapper, java is its session child —
+# kill the whole process group and sweep any surviving paper.jar.
+kill -9 -"$(cat server.pid)" 2>/dev/null
+kill -9 "$(cat server.pid)" 2>/dev/null
+pkill -9 -f "paper.jar nogui" 2>/dev/null
+sleep 1
 echo "--- cycle complete ---"
