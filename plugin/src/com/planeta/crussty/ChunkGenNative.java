@@ -262,6 +262,19 @@ public final class ChunkGenNative {
     public static native int fillBeard(long ctx, int chunkX, int chunkZ, short[] out, long[] marks, int[] beard);
 
     /**
+     * fillBatch(ctx, coords, outFlat, marksFlat, counts, threads) -> int —
+     * cont-159 DIRECT-PREFETCH batch lane: fills n = coords.length/2 chunks
+     * back-to-back in ONE JNI call, each with the exact fillBeard(EMPTY-beard)
+     * semantics (fill + surface tail + carve tail + fluid marks drain).
+     * outFlat = n × 98304 shorts; marksFlat = concatenated per-chunk mark
+     * runs; counts = n mark counts. `threads` forces the legacy-engine slice
+     * threading for the batch (2 = parallel lane) and is restored after.
+     * The caller must hold the ctx's pool lock across the call (same
+     * serialization contract as fillBeard).
+     */
+    public static native int fillBatch(long ctx, int[] coords, short[] outFlat, long[] marksFlat, int[] counts, int threads);
+
+    /**
      * baseHeight(ctx, x, z, mode) -> int — native replica of vanilla
      * NoiseBasedChunkGenerator.getBaseHeight (iterateNoiseColumn, 1-cell
      * NoiseChunk walk, always beard-less). mode 0 = WORLD_SURFACE_WG /

@@ -8,7 +8,7 @@
 set -uo pipefail
 REPO=/home/z/my-project/c-faster
 SRV=/home/z/my-project/server263
-JAVA=/home/z/tools/jdk-25.0.5+8/bin/java
+JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 $REPO/harness/rcon.py localhost 25576 crussty"
 W0X="${W0X:-2000}"; W0Z="${W0Z:-2000}"
 

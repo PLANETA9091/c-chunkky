@@ -6,7 +6,7 @@
 set -uo pipefail
 ROOT=/home/z/my-project/c-faster
 SRV=/home/z/my-project/server263
-JAVA=/home/z/tools/jdk-25.0.5+8/bin/java
+JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 $ROOT/harness/rcon.py localhost 25576 crussty"
 RX=${RX:-16384}; RZ=${RZ:-16384}; N=${N:-8}
 

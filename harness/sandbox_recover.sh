@@ -40,7 +40,7 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-JDK_DIR=/home/z/tools/jdk-25.0.5+8
+JDK_DIR=/home/z/my-project/tools/jdk-25.0.5.1+2
 JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5_8.tar.gz"
 JDK_TGZ=/home/z/dl/jdk25.tar.gz
 SRV263=/home/z/my-project/server263

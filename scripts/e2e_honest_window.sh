@@ -5,7 +5,7 @@
 set -uo pipefail
 REPO=/home/z/my-project/c-faster
 SRV="${SRV_DIR:-/home/z/my-project/server263}"
-JAVA=/home/z/tools/jdk-25.0.5.1+2/bin/java
+JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 $REPO/harness/rcon.py localhost 25576 crussty"
 W0X="${W0X:-3000}"; W0Z="${W0Z:-3000}"
 # cont-156: SO_DIR selects the native build dir (release = fat-LTO prod,

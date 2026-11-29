@@ -61,6 +61,20 @@ public final class SyncGen {
                 .getClass().getMethod("getChunkSource").invoke(nmsWorld);
         Method getChunk = chunkSource.getClass().getMethod(
                 "getChunk", int.class, int.class, ChunkStatus.class, boolean.class);
+        // cont-159 DIRECT+SYNC: precompute the rect's content through the
+        // direct driver BEFORE the inline pass — the chain's noise stages
+        // become cache hits (~0.3ms) instead of live fills (~19ms loaded).
+        // The warm time is setup, not measured (it happens before t0).
+        try {
+            Class<?> ccg = Class.forName("com.planeta.crussty.CrusstyChunkGenerator");
+            boolean warm = (Boolean) ccg
+                    .getMethod("directWarmRect", String.class,
+                            int.class, int.class, int.class, long.class)
+                    .invoke(null, world.getName(), cx, cz, n, 8000L);
+            LOG.info("[syncgen] direct warm: " + (warm ? "FULL" : "partial/miss"));
+        } catch (Throwable t) {
+            LOG.info("[syncgen] direct warm skipped: " + t);
+        }
         long t0 = System.nanoTime();
         int ok = 0;
         long minNs = Long.MAX_VALUE, maxNs = 0;

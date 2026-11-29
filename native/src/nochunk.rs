@@ -5268,6 +5268,17 @@ impl<'e> ChunkGen<'e> {
         &self.interp_children
     }
 
+    /// cont-159 DIRECT-PREFETCH batch lane: force the slice threading for
+    /// subsequent fills on this ctx. The driver holds the Java CtxPool lock
+    /// across a whole batch, so no concurrent fill can race the override.
+    pub fn set_slice_threads(&mut self, n: usize) {
+        self.slice_threads = n;
+    }
+
+    pub fn slice_threads(&self) -> usize {
+        self.slice_threads
+    }
+
     /// Fluid-update marks (packed BlockPos) collected during the last fill.
     pub fn marks(&self) -> &[i64] {
         &self.marks

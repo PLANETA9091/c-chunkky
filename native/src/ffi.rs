@@ -1286,6 +1286,148 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBeard(
     fill_jni(env, ctx, cx, cz, out, marks)
 }
 
+/// cont-159 DIRECT-PREFETCH batch lane: force the legacy-engine slice
+/// threading for `id`, return the saved value (caller restores after the
+/// batch). The Java CtxPool lock serializes all JNI work per ctx, so the
+/// override cannot race a demand fill on the SAME ctx.
+fn batch_set_threads(id: i64, threads: usize) -> usize {
+    let mut guard = sessions_lock();
+    let map = guard.as_mut().expect("sessions map");
+    let c = map.get_mut(&id).expect("ctx id");
+    let saved = c.gen.slice_threads();
+    c.gen.set_slice_threads(threads);
+    saved
+}
+
+/// fillBatch(long ctx, int[] coords, short[] outFlat, long[] marksFlat,
+///           int[] counts, int threads) -> int (chunks filled).
+///
+/// coords = pairs (cx, cz) × n; outFlat = n × OUT_LEN shorts; marksFlat =
+/// concatenated per-chunk mark runs; counts = n entries (marks per chunk).
+/// One JNI round trip fills n chunks back-to-back with the SAME per-chunk
+/// semantics as fillBeard(EMPTY beard) (fill + surface tail + carve tail +
+/// marks drain). The ctx's slice threading is forced to `threads` for the
+/// batch (the direct driver's fills should run the parallel lane even when
+/// demand fills pin CRUS_FILL_THREADS=1), restored on return.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBatch(
+    env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    ctx: jni_sys::jlong,
+    coords: jni_sys::jintArray,
+    out_flat: jni_sys::jshortArray,
+    marks_flat: jni_sys::jlongArray,
+    counts: jni_sys::jintArray,
+    threads: jni_sys::jint,
+) -> jni_sys::jint {
+    if coords.is_null() || out_flat.is_null() || counts.is_null() {
+        return 0;
+    }
+    let tbl = *env;
+    let clen = ((*tbl).v1_1.GetArrayLength)(env, coords as jni_sys::jarray) as usize;
+    let n = clen / 2;
+    if n == 0 {
+        return 0;
+    }
+    let flen = ((*tbl).v1_1.GetArrayLength)(env, out_flat as jni_sys::jarray) as usize;
+    if flen < n * OUT_LEN {
+        return 0;
+    }
+    let cptr = ((*tbl).v1_1.GetIntArrayElements)(env, coords, std::ptr::null_mut());
+    if cptr.is_null() {
+        return 0;
+    }
+    let coords_v: Vec<i32> =
+        std::slice::from_raw_parts(cptr, n * 2).to_vec();
+    ((*tbl).v1_1.ReleaseIntArrayElements)(env, coords, cptr, 0);
+
+    let mlen = if marks_flat.is_null() {
+        0
+    } else {
+        ((*tbl).v1_1.GetArrayLength)(env, marks_flat as jni_sys::jarray) as usize
+    };
+    let saved = batch_set_threads(ctx as i64, threads.max(1) as usize);
+    let mptr = if marks_flat.is_null() {
+        std::ptr::null_mut()
+    } else {
+        ((*tbl).v1_1.GetLongArrayElements)(env, marks_flat, std::ptr::null_mut())
+    };
+    let cptr_o = if counts.is_null() {
+        std::ptr::null_mut()
+    } else {
+        ((*tbl).v1_1.GetIntArrayElements)(env, counts, std::ptr::null_mut())
+    };
+    let mut mcursor = 0usize;
+    let mut done = 0i32;
+    for i in 0..n {
+        let cx = coords_v[i * 2];
+        let cz = coords_v[i * 2 + 1];
+        // RAW-BORROW INVARIANT: same as fill() — the Java CtxPool lock
+        // serializes per-ctx JNI calls; the batch holds it for the whole
+        // loop, so the map cannot move under us and the ctx is exclusive.
+        let optr = ((*tbl).v1_2.GetPrimitiveArrayCritical)(
+            env,
+            out_flat as jni_sys::jarray,
+            std::ptr::null_mut(),
+        ) as *mut u16;
+        if optr.is_null() {
+            break;
+        }
+        let slice = std::slice::from_raw_parts_mut(optr.add(i * OUT_LEN), OUT_LEN);
+        let arr: &mut [u16; OUT_LEN] = slice.try_into().unwrap();
+        fill(ctx as i64, cx, cz, arr);
+        ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(
+            env,
+            out_flat as jni_sys::jarray,
+            optr as *mut core::ffi::c_void,
+            0,
+        );
+        // marks drain (same source as fill_jni): v263 session marks or the
+        // legacy gen marks, appended to marksFlat at the cursor.
+        if !mptr.is_null() {
+            let mvec: Vec<i64> = {
+                let map = sessions_lock();
+                let map = map.as_ref().expect("sessions map");
+                match map.get(&(ctx as i64)) {
+                    Some(c) => {
+                        if let Some(st) = c.v263.as_ref() {
+                            st.marks.clone()
+                        } else {
+                            c.gen.marks().to_vec()
+                        }
+                    }
+                    None => Vec::new(),
+                }
+            };
+            let m: &[i64] = &mvec;
+            let room = mlen.saturating_sub(mcursor);
+            let cnt = m.len().min(room);
+            if cnt > 0 {
+                std::ptr::copy_nonoverlapping(
+                    m.as_ptr(),
+                    mptr.add(mcursor),
+                    cnt,
+                );
+            }
+            mcursor += cnt;
+            if !cptr_o.is_null() {
+                *cptr_o.add(i) = cnt as i32;
+            }
+        } else if !cptr_o.is_null() {
+            *cptr_o.add(i) = 0;
+        }
+        done += 1;
+    }
+    if !mptr.is_null() {
+        ((*tbl).v1_1.ReleaseLongArrayElements)(env, marks_flat, mptr, 0);
+    }
+    if !cptr_o.is_null() {
+        ((*tbl).v1_1.ReleaseIntArrayElements)(env, counts, cptr_o, 0);
+    }
+    batch_set_threads(ctx as i64, saved);
+    done
+}
+
 /// carverSetEnabled(long ctx, boolean enabled) — flips the carve-in-fill
 /// gate. ctx = 0 flips the GLOBAL gate (all current + future ctxs, covers
 /// lazily-created pool ctxs); ctx > 0 flips that ctx's CarverState.enabled

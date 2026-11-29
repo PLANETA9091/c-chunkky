@@ -6,7 +6,7 @@
 set -uo pipefail
 SRV=/home/z/my-project/server263
 REPO=/home/z/my-project/c-faster
-JAVA=/home/z/tools/jdk-25.0.5.1+2/bin/java
+JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 $REPO/harness/rcon.py localhost 25576 crussty"
 WX=${WX:-3000}; WZ=${WZ:-3000}
 TAGOUT=/home/z/my-project/scripts/logs/freeze_ab

@@ -7,7 +7,7 @@
 set -uo pipefail
 ROOT=/home/z/my-project/c-faster
 SRV=/home/z/my-project/server263
-JAVA=/home/z/tools/jdk-25.0.5+8/bin/java
+JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 cd "$SRV"   # HARD RULE: java MUST start with CWD=$SRV263 (eula.txt read)
 RCON="python3 $ROOT/harness/rcon.py localhost 25576 crussty"
 

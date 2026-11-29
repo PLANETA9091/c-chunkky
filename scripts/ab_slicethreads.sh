@@ -3,7 +3,7 @@
 # coords. Warmup + drain, then one measured 12x12 window. Honest window armed.
 set -uo pipefail
 SRV=/home/z/my-project/server263
-JAVA=/home/z/tools/jdk-25.0.5.1+2/bin/java
+JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 /home/z/my-project/c-faster/harness/rcon.py localhost 25576 crussty"
 WX=${WX:-3500}; WZ=${WZ:-3500}
 

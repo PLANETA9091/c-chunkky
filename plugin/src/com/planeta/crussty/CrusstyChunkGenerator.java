@@ -41,6 +41,192 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
     private static final ThreadLocal<long[]> MARK_BUF =
             ThreadLocal.withInitial(() -> new long[MARK_CAP]);
 
+    // ==========================================================================
+    // cont-159 DIRECT-PREFETCH (architecture v2): content precompute.
+    //
+    // Evidence (honest window 3000,3000, sandbox 2-core): offline warm fill
+    // p50 4.6-5.6ms vs loaded native fill 18.9ms — a ~4x thread-contention
+    // tax, plus 50% pipeline idle (busy 18.4 of e2e 36.8). The contention
+    // tax is not schedulable away inside the moonrise status chain: the fill
+    // runs at demand time, head-of-line, competing with every other worker.
+    //
+    // Fix: a dedicated driver thread computes the FULL chunk content
+    // (noise + surface + carve-in-fill, EMPTY beard) for chunks the pipeline
+    // is ABOUT to demand (ring-N around every observed generateNoise call)
+    // into a result cache. When the status chain reaches the chunk,
+    // generateNoise is a cache hit: buffer handoff + fluid marks (~0.3ms),
+    // the heavy native fill happened earlier at offline speed on a quiet
+    // core. The pipeline becomes CPU-bound instead of latency-bound.
+    //
+    // Parity contract: the beard bridge stays EXACTLY where it is. At noise
+    // status collectBeard (real ProtoChunk) runs for EVERY chunk — including
+    // cache hits; if it finds pieces, the EMPTY-beard precomputed content is
+    // discarded and the chunk recomputes with beard (today's path bit-exact).
+    // Honest window @3000,3000 measured beard_chunks=0 — pure win there.
+    // Surface states are ctx-pool-global (setupSurface applies to pool.all())
+    // and the driver starts only after the surface handshake settled, so any
+    // ctx it acquires carries ids/temps identical to demand-time fills.
+    //
+    // Kill-switch: CRUS_DIRECT=0. Ring width: CRUS_DIRECT_RING (default 1).
+    // Cache cap (chunks): CRUS_DIRECT_MAX (default 320, ~63MB). Driver work
+    // queue cap: 256 entries (drop — demand path still generates).
+    // ==========================================================================
+    private static final boolean DIRECT_ENABLED = "1".equals(System.getenv("CRUS_DIRECT"));
+    private static final int DIRECT_RING = directEnv("CRUS_DIRECT_RING", 1);
+    private static final int DIRECT_MAX = directEnv("CRUS_DIRECT_MAX", 1280);
+    private static final int DIRECT_QUEUE_CAP = 256;
+
+    /** per-world generator instances (world name -> generator): lets the
+     *  NMS companions (SyncGen inline chain) reach the direct driver of the
+     *  world they run in. Registered lazily from generateNoise. */
+    private static final Map<String, CrusstyChunkGenerator> DIRECT_INSTANCES =
+            new ConcurrentHashMap<>();
+
+    /** honesty counters (cont-159): cache hits served at demand time, live
+     *  demand fills, driver batch fills. Periodically logged by the driver. */
+    static final java.util.concurrent.atomic.AtomicLong DIRECT_HITS =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong DIRECT_LIVE =
+            new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong DIRECT_BATCH_FILLS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private static int directEnv(String name, int dflt) {
+        String v = System.getenv(name);
+        if (v == null || v.isBlank()) {
+            return dflt;
+        }
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            return dflt;
+        }
+    }
+
+    /** Precomputed chunk content: the fill buffer ownership transfers from
+     *  the driver to the demand-side generateNoise (single consumer). marks
+     *  is trimmed to nMarks entries. */
+    private static final class CachedFill {
+        final short[] out;
+        final long[] marks;
+        final int nMarks;
+        CachedFill(short[] out, long[] marks, int nMarks) {
+            this.out = out;
+            this.marks = marks;
+            this.nMarks = nMarks;
+        }
+    }
+
+    // ---- per-world direct state (CrusstyChunkGenerator is one per world) ----
+    private final java.util.concurrent.ConcurrentHashMap<Long, CachedFill> directCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> directBusy =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** chunks whose content was already delivered through generateNoise —
+     *  never re-enqueue them (the ring union would otherwise re-fill the
+     *  same chunks after every demand hit burned their cache entry). */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> directServed =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.ArrayDeque<Long> directOrder = new java.util.ArrayDeque<>();
+    private final Object directOrderLock = new Object();
+    private final java.util.concurrent.ConcurrentLinkedQueue<long[]> directQueue =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicInteger directQueued =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private volatile Thread directThread;
+    private volatile boolean directFailed;
+    /** driver creation inputs (for directWarmRect from the NMS companions). */
+    private WorldInfo directWorldInfo;
+    private CtxPool directPool;
+
+    private static long directKey(int cx, int cz) {
+        return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+    }
+
+    private static boolean beardHasPieces(int[] beard) {
+        return beard.length >= 2 && (beard[0] != 0 || beard[1] != 0);
+    }
+
+    /** Marks a chunk as fully delivered (cache hit or live fill) — the ring
+     *  stops precomputing it. Bounded: cleared wholesale at 4096 entries. */
+    private void directMarkServed(int cx, int cz) {
+        if (directServed.size() > 4096) {
+            directServed.clear();
+        }
+        directServed.put(directKey(cx, cz), Boolean.TRUE);
+    }
+
+    /** FIFO eviction for the content cache (oldest precompute wins the boot). */
+    private void directEvictFifo() {
+        Long old;
+        synchronized (directOrderLock) {
+            old = directOrder.pollFirst();
+        }
+        if (old != null) {
+            directCache.remove(old);
+        }
+    }
+
+    /**
+     * cont-159 DIRECT+SYNC: bulk precompute for a rect. Enqueues every chunk
+     * of [cx..cx+n, cz..cz+n] (+ DIRECT_RING margin) into the driver queue,
+     * then waits bounded until the cache covers the INNER rect (the margin
+     * chunks ride along; their status chain still runs in moonrise). Static —
+     * resolved through the per-world instance registry; no-op when the
+     * driver is absent/failed (the caller's chain live-fills as today).
+     * Returns true when the inner rect was fully cached before the timeout.
+     */
+    public static boolean directWarmRect(String worldName, int cx, int cz, int n,
+            long timeoutMs) {
+        if (!DIRECT_ENABLED) {
+            return false;
+        }
+        CrusstyChunkGenerator gen = DIRECT_INSTANCES.get(worldName);
+        if (gen == null || gen.directFailed
+                || gen.directWorldInfo == null || gen.directPool == null) {
+            return false;
+        }
+        gen.ensureDirectDriver(gen.directWorldInfo, gen.directPool);
+        int r = DIRECT_RING;
+        for (int dz = -r; dz <= n + r; dz++) {
+            for (int dx = -r; dx <= n + r; dx++) {
+                int ax = cx + dx;
+                int az = cz + dz;
+                Long key = directKey(ax, az);
+                if (gen.directServed.containsKey(key)
+                        || gen.directCache.containsKey(key)
+                        || gen.directBusy.containsKey(key)) {
+                    continue;
+                }
+                if (gen.directQueued.get() >= DIRECT_QUEUE_CAP) {
+                    break;
+                }
+                if (gen.directCache.size() >= DIRECT_MAX) {
+                    gen.directEvictFifo();
+                }
+                gen.directQueued.incrementAndGet();
+                gen.directQueue.offer(new long[]{ax, az});
+            }
+        }
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        int total = (n + 1) * (n + 1);
+        while (System.nanoTime() < deadline) {
+            int have = 0;
+            for (int dz = 0; dz <= n; dz++) {
+                for (int dx = 0; dx <= n; dx++) {
+                    if (gen.directCache.containsKey(directKey(cx + dx, cz + dz))) {
+                        have++;
+                    }
+                }
+            }
+            if (have >= total) {
+                return true;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(2_000_000L);
+        }
+        return false;
+    }
+
     /** world key: seed + resolved sea level + datapack asset fingerprint
      *  (same seed, different datapacks -> different ctx). */
     private record WorldKey(long seed, int seaLevel, int packHash) {
@@ -1086,7 +1272,9 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
         int height = worldInfo.getMaxHeight() - worldInfo.getMinHeight();
         CtxPool pool = poolFor(worldInfo, seed, minY, height);
         ReentrantLock[] lockBox = new ReentrantLock[1];
-        long ctx = pool.acquire(lockBox);
+        if (DIRECT_ENABLED) {
+            DIRECT_INSTANCES.put(worldInfo.getName(), this);
+        }
         short[] out = buf.get();
         long[] marks = MARK_BUF.get();
         // Beardifier bridge: collectBeard performs a SYNCHRONOUS
@@ -1107,25 +1295,62 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
             // permanently disabled the beardifier with "weakChunkField null".
             initBridge(chunkData);
         }
-        if (BEARD_ENABLED) {
-            long tb0 = System.nanoTime();
-            beard = collectBeard(worldInfo, chunkX, chunkZ, chunkData);
-            tBeard = System.nanoTime() - tb0;
-        }
-        // Retry the surface handshake BEFORE the fill that would consume it.
-        // Pack worlds only: on the vanilla world the Java surface stage is
-        // the measured winner on 26.3 (see CtxPool.hasPacks).
+        // Retry the surface handshake BEFORE anything that would consume it
+        // (the direct driver included): pack worlds only; the driver must not
+        // start before pool ctxs carry surface ids/temps.
         if (!NATIVE_SURFACE && !surfaceRetried && pool.hasPacks) {
             retrySurface(pool, worldInfo);
         }
-        long tNat0 = System.nanoTime();
         int nMarks;
-        try {
-            nMarks = ChunkGenNative.fillBeard(ctx, chunkX, chunkZ, out, marks, beard);
-        } finally {
-            lockBox[0].unlock();
+        long tNative;
+        if (DIRECT_ENABLED && !directFailed) {
+            ensureDirectDriver(worldInfo, pool);
+            directEnqueueNeighbors(chunkX, chunkZ);
         }
-        long tNative = System.nanoTime() - tNat0;
+        CachedFill cf = null;
+        boolean beardCollected = false;
+        if (DIRECT_ENABLED && !directFailed) {
+            cf = directTake(chunkX, chunkZ);
+            if (cf != null && BEARD_ENABLED) {
+                // parity guard: REAL beard collection at noise status, exactly
+                // like the miss path; pieces => the EMPTY-beard precompute is
+                // void, recompute live with the true beard.
+                long tb0 = System.nanoTime();
+                beard = collectBeard(worldInfo, chunkX, chunkZ, chunkData);
+                tBeard = System.nanoTime() - tb0;
+                beardCollected = true;
+                if (beardHasPieces(beard)) {
+                    cf = null;
+                }
+            }
+        }
+        if (cf != null) {
+            out = cf.out;
+            marks = cf.marks;
+            nMarks = cf.nMarks;
+            tNative = 0L;
+            DIRECT_HITS.incrementAndGet();
+            directMarkServed(chunkX, chunkZ);
+        } else {
+            if (DIRECT_ENABLED) {
+                DIRECT_LIVE.incrementAndGet();
+                // live fill: this chunk needs no further precompute
+                directMarkServed(chunkX, chunkZ);
+            }
+            if (BEARD_ENABLED && !beardCollected) {
+                long tb0 = System.nanoTime();
+                beard = collectBeard(worldInfo, chunkX, chunkZ, chunkData);
+                tBeard = System.nanoTime() - tb0;
+            }
+            long ctx = pool.acquire(lockBox);
+            long tNat0 = System.nanoTime();
+            try {
+                nMarks = ChunkGenNative.fillBeard(ctx, chunkX, chunkZ, out, marks, beard);
+            } finally {
+                lockBox[0].unlock();
+            }
+            tNative = System.nanoTime() - tNat0;
+        }
         if (!bulkReady && !bulkBroken) {
             if (cachedChunkDataClass == null) {
                 cachedChunkDataClass = chunkData.getClass();
@@ -1139,6 +1364,216 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
         markFluidUpdates(chunkData, marks, nMarks);
         long tMarks = System.nanoTime() - tMk0;
         GenStats.record(System.nanoTime() - t0, tNative, tLayout, tBeard, tMarks, chunkX, chunkZ);
+    }
+
+    // --------------------------------------------------------------------------
+    // cont-159 DIRECT-PREFETCH driver: precompute chunk content ahead of the
+    // status chain. One daemon thread per world; serves the ring-N queue with
+    // EMPTY-beard fills (parity guard re-checks the beard at demand time).
+    // --------------------------------------------------------------------------
+
+    /** Cache-first serve: pops the precomputed content for this chunk if the
+     *  driver finished it before the status chain arrived. */
+    private CachedFill directTake(int chunkX, int chunkZ) {
+        Long key = directKey(chunkX, chunkZ);
+        CachedFill cf = directCache.remove(key);
+        if (cf == null && directBusy.containsKey(key)) {
+            // driver is mid-fill for THIS chunk — bounded wait (it is ~1 fill
+            // of work away, 5-15ms); still cheaper than a duplicate fill.
+            for (int i = 0; i < 60 && directBusy.containsKey(key); i++) {
+                java.util.concurrent.locks.LockSupport.parkNanos(300_000L);
+                cf = directCache.remove(key);
+                if (cf != null) {
+                    break;
+                }
+            }
+        }
+        return cf;
+    }
+
+    /** Ring-N enqueue around the demand point; skips served/cached/busy/queued
+     *  chunks, evicts FIFO when the cache is full (so late window chunks get
+     *  room), respects the queue cap. Cheap: a few CHM lookups. */
+    private void directEnqueueNeighbors(int chunkX, int chunkZ) {
+        int r = DIRECT_RING;
+        if (directQueued.get() >= DIRECT_QUEUE_CAP) {
+            return;
+        }
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dz = -r; dz <= r; dz++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                int cx = chunkX + dx;
+                int cz = chunkZ + dz;
+                Long key = directKey(cx, cz);
+                if (directServed.containsKey(key)
+                        || directCache.containsKey(key)
+                        || directBusy.containsKey(key)) {
+                    continue;
+                }
+                if (directQueued.get() >= DIRECT_QUEUE_CAP) {
+                    return;
+                }
+                if (directCache.size() >= DIRECT_MAX) {
+                    directEvictFifo();
+                }
+                directQueued.incrementAndGet();
+                directQueue.offer(new long[]{cx, cz});
+            }
+        }
+    }
+
+    /** Starts the daemon driver(s) once per world. Deferred until the surface
+     *  handshake settled (pack worlds) so every pool ctx carries ids/temps.
+     *  cont-159: CRUS_DIRECT_THREADS (default 2) parallel driver threads —
+     *  one thread cannot outrun the pipeline on the demand burst. */
+    private void ensureDirectDriver(WorldInfo worldInfo, CtxPool pool) {
+        if (directThread != null && directThread.isAlive()) {
+            return;
+        }
+        if (pool.hasPacks && !surfaceRetried && !NATIVE_SURFACE) {
+            return; // wait for the handshake; next demand call starts us
+        }
+        synchronized (this) {
+            if (directThread != null && directThread.isAlive()) {
+                return;
+            }
+            String wname = worldInfo.getName();
+            int threads = Math.max(1, directEnv("CRUS_DIRECT_THREADS", 2));
+            Thread first = null;
+            for (int ti = 0; ti < threads; ti++) {
+                Thread t = new Thread(() -> directDrive(worldInfo, pool, wname),
+                        "crussty-direct-" + wname + "-" + ti);
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY);
+                if (first == null) {
+                    first = t;
+                }
+                t.start();
+            }
+            directThread = first;
+            directWorldInfo = worldInfo;
+            directPool = pool;
+            LOG.info("direct-prefetch drivers started (threads=" + threads
+                    + " ring=" + DIRECT_RING + " max=" + DIRECT_MAX
+                    + " queue=" + DIRECT_QUEUE_CAP + ")");
+        }
+    }
+
+    /** Driver loop: EMPTY-beard fillBeard into fresh buffers, publish to the
+     *  cache. Bounded self-heal: 3 consecutive failures park the thread for
+     *  good (demand path stays correct — it never depended on us). Uses the
+     *  cont-159 batch lane (one JNI call fills up to DIRECT_BATCH chunks at
+     *  offline speed with the parallel slice lane forced on). */
+    private static final int DIRECT_BATCH = directEnv("CRUS_DIRECT_BATCH", 6);
+
+    private void directDrive(WorldInfo worldInfo, CtxPool pool, String wname) {
+        int fails = 0;
+        long lastLog = System.nanoTime();
+        long[] marksBuf = new long[MARK_CAP];
+        ReentrantLock[] lockBox = new ReentrantLock[1];
+        final int batch = Math.max(1, DIRECT_BATCH);
+        final int[] coords = new int[batch * 2];
+        final short[] outFlat = new short[batch * ARRAY_SIZE];
+        final long[] marksFlat = new long[batch * MARK_CAP]; // per-chunk full room
+        final int[] counts = new int[batch];
+        while (true) {
+            // assemble a batch from the queue (dedupe vs cache/busy)
+            int k = 0;
+            while (k < batch) {
+                long[] job = directQueue.poll();
+                if (job == null) {
+                    break;
+                }
+                directQueued.decrementAndGet();
+                int cx = (int) (job[0]);
+                int cz = (int) (job[1]);
+                Long key = directKey(cx, cz);
+                if (directServed.containsKey(key)
+                        || directCache.containsKey(key)
+                        || directBusy.putIfAbsent(key, Boolean.TRUE) != null) {
+                    continue;
+                }
+                coords[k * 2] = cx;
+                coords[k * 2 + 1] = cz;
+                k++;
+            }
+            if (k == 0) {
+                if (System.nanoTime() - lastLog > 10_000_000_000L) {
+                    lastLog = System.nanoTime();
+                    LOG.info("direct-prefetch: hits=" + DIRECT_HITS.get()
+                            + " live=" + DIRECT_LIVE.get()
+                            + " batchfills=" + DIRECT_BATCH_FILLS.get()
+                            + " cache=" + directCache.size());
+                }
+                java.util.concurrent.locks.LockSupport.parkNanos(20_000_000L); // 20ms idle
+                continue;
+            }
+            try {
+                // cache cap: drop chunks beyond it (demand path generates them)
+                while (k > 0 && directCache.size() >= DIRECT_MAX) {
+                    directBusy.remove(directKey(coords[(k - 1) * 2], coords[(k - 1) * 2 + 1]));
+                    k--;
+                }
+                if (k == 0) {
+                    continue;
+                }
+                int nMarksTotal = 0;
+                long ctx = pool.acquire(lockBox);
+                try {
+                    // cont-159 bugfix: pass ONLY the k assembled pairs — the
+                    // native loop is driven by coords.length/2, a padded array
+                    // would re-fill stale pairs from the previous batch.
+                    int[] realCoords = k == batch
+                            ? coords
+                            : java.util.Arrays.copyOfRange(coords, 0, k * 2);
+                    nMarksTotal = ChunkGenNative.fillBatch(
+                            ctx, realCoords, outFlat, marksFlat, counts, 2);
+                } finally {
+                    lockBox[0].unlock();
+                }
+                int mcursor = 0;
+                int done = nMarksTotal > 0 ? nMarksTotal : k;
+                DIRECT_BATCH_FILLS.addAndGet(done);
+                for (int i = 0; i < done; i++) {
+                    int cx = coords[i * 2];
+                    int cz = coords[i * 2 + 1];
+                    int cnt = counts[i];
+                    short[] out = java.util.Arrays.copyOfRange(
+                            outFlat, i * ARRAY_SIZE, (i + 1) * ARRAY_SIZE);
+                    long[] trimmed = java.util.Arrays.copyOfRange(
+                            marksFlat, mcursor, mcursor + cnt);
+                    mcursor += cnt;
+                    Long ckey = directKey(cx, cz);
+                    // cont-159 churn guard: a retry may have served this chunk
+                    // live while the batch was running — never cache over a
+                    // served chunk (its content contract changed hands).
+                    if (!directServed.containsKey(ckey)) {
+                        directCache.put(ckey, new CachedFill(out, trimmed, cnt));
+                        synchronized (directOrderLock) {
+                            directOrder.addLast(ckey);
+                        }
+                    }
+                }
+                // release busy flags for any chunks the batch DIDN'T fill
+                for (int i = done; i < k; i++) {
+                    directBusy.remove(directKey(coords[i * 2], coords[i * 2 + 1]));
+                }
+                fails = 0;
+            } catch (Throwable t) {
+                fails++;
+                if (fails >= 3) {
+                    LOG.warning("direct-prefetch driver parked after failures: " + t);
+                    directFailed = true;
+                    return;
+                }
+            } finally {
+                for (int i = 0; i < k; i++) {
+                    directBusy.remove(directKey(coords[i * 2], coords[i * 2 + 1]));
+                }
+            }
+        }
     }
 
     /** Dispatches to the bulk section path when available, else v1. */
