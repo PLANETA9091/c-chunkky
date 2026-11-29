@@ -10,6 +10,21 @@ API_JAR="${API_JAR:-$(find ../server263/libraries/io/papermc/paper/paper-api -na
 if [ ! -f "$API_JAR" ]; then
   API_JAR="$(find "$SRV_DIR/libraries/io/papermc/paper/paper-api" -name 'paper-api-*.jar' 2>/dev/null | sort | tail -1 || true)"
 fi
+# Fresh-clone fallback (e.g. the CRUSSTY e2e module build): the API jar only
+# exists after a Paper 26.3 bootstrap + patchonly extraction. When nothing is
+# staged, run exactly what the CI plugin job does as two workflow steps —
+# harness/bootstrap_server.sh (paperclip download, idempotent) then
+# -Dpaperclip.patchonly=true extraction — and re-resolve. Needs a JDK
+# matching Paper 26.3 on the PATH (25); a JRE-only PATH fails loudly here.
+if [ ! -f "$API_JAR" ]; then
+  if [ ! -f "$SRV_DIR/paper.jar" ]; then
+    bash ../harness/bootstrap_server.sh 222
+  fi
+  if [ ! -d "$SRV_DIR/libraries/io/papermc/paper/paper-api" ]; then
+    ( cd "$SRV_DIR" && java -Dpaperclip.patchonly=true -jar paper.jar )
+  fi
+  API_JAR="$(find "$SRV_DIR/libraries/io/papermc/paper/paper-api" -name 'paper-api-*.jar' 2>/dev/null | sort | tail -1 || true)"
+fi
 LIBS="$(ls ../probe/libs/*.jar 2>/dev/null | tr '\n' ':')"
 # paper-api 26.3 signatures reference guava (Multimap) — pulled from the
 # server runtime libraries when present.
