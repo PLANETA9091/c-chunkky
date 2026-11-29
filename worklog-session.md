@@ -8649,3 +8649,56 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
 - ПАРИТЕТ: 102/102 lib; fill263 golden BIT-EXACT (blocks+marks); plugin
   DIRECT default-OFF — ноль дельты живых путей.
 - СЕССИОННЫЙ РЕКОРД: 36.79 (combo LD=1 CS=2 POOL=1 FT=1); реран 37.47; FT=2 38.71.
+
+## cont-160 (2026-11-29, сандбокс #7 рецикл): пирамида подтверждена пробой; приоритетный рычаг измеренно мёртв; конфиг-матрица сессии
+
+### Восстановление
+- Рецикл #7: c-faster потерян → clone_cf.sh (CLONE_OK, HEAD cont-159), JDK из tools/jdk25.tar.gz
+  (libjli отсутствовал — переразворачивание), cargo registry rebuild (fetch internal error jni-sys),
+  relfast rebuild 23.9s, dp-roots из .dpz, jar rebuild (SRV_DIR=/home/z/my-project/server263 — paper-api
+  лежит в НЕШНЕМ server263), paper.jar = parity b222 f649771a ✓.
+
+### scripts/pyr/PyramidProbe — ПИРАМИДА ПОДТВЕРЖДЕНА ИЗ БАЙТКОДА (Bootstrap+SharedConstants.tryDetectVersion)
+- FULL accumulated: STRUCT_STARTS r11, BIOMES r3, TERRAIN r2, FEATURES r1, INIT_LIGHT r1.
+- TERRAIN step: SS r9 + BIOMES r1 (own). BIOMES step: SS r8. Старые CoverStage радиусы 8/2/1 = СТРОГИЙ СУБСЕТ.
+- Фикс: SS_RING 11 / BIOMES_RING 3 / TERRAIN_RING 2 (b64c4404).
+
+### Тикет-объединение forceload (главная структурная находка)
+- Уровень-31 тикеты на УГЛАХ ректа, r9 каждый: объединение = 20x20 = 400 noise-заливок на окно 144
+  (измерено во всех прогонах: noise chunks=400, margin_fills=256, deco chunks=324=18x18, biome n=968~22x22).
+- Физика span: (fill wall 400x~5.5 CPU + deco 324x~9 + SS-волна + light + main) / 2 ядра + CFS-инфляция 3-4x
+  = 5.4-5.7s ✓. cover 42-45% (доля span с активной заливкой), busy 16-17ms/ch.
+- margin_fill_cpu 41.8-48.2ms/ch КОНСТАНТЕН во всех вариантах приоритетов.
+
+### CoverStage stage3/4 (декмошн margin od 1..5 -> LOW; промоушн окна od=0 -> HIGH) — ИЗМЕРЕННО МЁРТВЫ
+- Механика проверена javap: ChunkTaskScheduler.setPriority -> ChunkHolderManager.setPriority (no-op для
+  отсутствующих holder'ов) -> NewChunkHolder.setPriority (priorityLocked гард, effective = max(own, requested)).
+- schedule() байткод: task priority = Priority.max(passed, holder.getEffectivePriority(NORMAL)) — ticket-driven
+  задачи проходят passed=NORMAL => holder-LOW не понижает. Задачи окна создаются walk'ом ПОЗЖЕ и должны
+  наследовать HIGH... но каскад recalculateNeighbourPriorities поднимает соседей обратно.
+- Замеры: CS3 38.05, CS4 40.27, HIGH-prio staging 37.70 — ramp 359-377 КОНСТАНТЕН. Код оставлен за
+  kill-switch (CS=3/4), дефолт CS=2. Вывод: планировщик moonrise на этом билде не пере-упорядочивает
+  gen-очередь измеримо на 2 ядрах; ramp = main-thread цепочка (структурна).
+
+### Прочие A/B сессии (все честное окно @3000,3000, relfast, SO_DIR=relfast)
+- Базовый воспроизведённый: 38.36 (LD off), 38.73 (LD=1 CS=2), 38.05 (CS=3), 40.27 (CS=4),
+  38.29 (CC=16384: colh=382/4950=7.7% — кэш мёртв на 3 конкурентных воркерах), 37.21 (WT=2, лучший),
+  37.70 (HIGH-prio), 39.40 (LN=8, шумный час: deco mean 10.5).
+- Сессионный рекорд остаётся 36.79 (cont-159); текущий диапазон 37.2-40.3 = бокс-шум ±10%.
+
+### Кросс-филл кэш колонок (fill_slice_cached)
+- Serial FT=1 путь УЖЕ ходит через fill_slice_cached, но CRUS_COL_CACHE=0 дефолт (put no-op).
+- CC=16384: hits 7.7% — параллельные воркеры рвут adjacency. colh/colm=0 в dpperf: параллельный
+  путь (fill_parallel) кэш НЕ консультирует — интеграция не сделана (потенциально ~2ms/fill, если
+  волновая раздача плоскостей будет шейрить, требует PlaneMsg-путевой кэш).
+
+### Парковка для cont-161 (бюджет 5ms = 1.44 CPU-s/окно на 2 ядрах)
+- fill 5.49 -> ~1.5ms: material 2.20 (row4 ore-toggle batch8 8000 рядов/fill ~1.2ms; водная полоса
+  cellmat уже есть) + strips 2.84 (шумовые ядра ~18% slice, дерево/splines/col2d доминируют —
+  потолок column-collapse 0.5-1ms/ch, H6).
+- deco 9-11 -> ~1.5ms: run-top natивные срезы freeze_top 153-237ms/324 + cliff grass 75-119x2/324;
+  deleg lake_lava x2 + amethyst 324x каждый (972 java-прогона, ~1.1ms/ch); "other" upcalls 20.4K;
+  batch=1817/18880 (CRUS_S1_SUBBATCH default OFF — включить и пере-мерить).
+- ramp 360: приоритеты НЕ помогут (измерено). Вариант: прогрев SS-волны (od<=9) ДО арма окна
+  через beginChunkLoadForNonFullSync при drain-фазе — ramp уходит в tail. Аналог для deco_tail 371-590.
+- WT=2 — лучший конфиг сессии (37.21), включить в дефолт harness после реранов.
