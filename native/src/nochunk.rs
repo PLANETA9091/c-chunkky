@@ -658,6 +658,8 @@ pub static JP_MATERIAL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 pub static JP_SELECT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_PAR_PLANES_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_PAR_STRIPS_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static JP_TREE_EVAL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static JP_TREE_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_COL_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_COL_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -706,6 +708,8 @@ pub fn reset_jni_prof() {
     JP_MATERIAL_NS.store(0, Relaxed);
     JP_SELECT_NS.store(0, Relaxed);
     JP_PAR_PLANES_NS.store(0, Relaxed);
+    JP_TREE_EVAL_NS.store(0, Relaxed);
+    JP_TREE_SKIPPED.store(0, Relaxed);
     JP_PAR_STRIPS_NS.store(0, Relaxed);
     JP_COL_HITS.store(0, Relaxed);
     JP_COL_MISSES.store(0, Relaxed);
@@ -717,7 +721,7 @@ pub fn jni_prof_snapshot() -> String {
     let n = JP_FILLS.load(Relaxed).max(1) as f64;
     let f = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed) as f64 / n / 1e6;
     format!(
-        "jni_prof[fills={} wall={:.2}ms slice={:.2} cellfill={:.2} material={:.2} select={:.2} par_planes={:.2} par_strips={:.2} colh={} colm={} lanes={} row4={:.2}ms taken={}/{}]",
+        "jni_prof[fills={} wall={:.2}ms slice={:.2} cellfill={:.2} material={:.2} select={:.2} par_planes={:.2} par_strips={:.2} colh={} colm={} lanes={} row4={:.2}ms taken={}/{} teval={:.2} tskip={}]",
         JP_FILLS.load(Relaxed),
         f(&JP_WALL_NS),
         f(&JP_SLICE_NS),
@@ -730,6 +734,8 @@ pub fn jni_prof_snapshot() -> String {
         JP_COL_MISSES.load(Relaxed),
         SLICE_LANES.load(Relaxed),
         MT_ROW4_NS.load(Relaxed) as f64 / 1e6,
+        JP_TREE_EVAL_NS.load(Relaxed) as f64 / 1e6,
+        JP_TREE_SKIPPED.load(Relaxed),
         MT_ROW4_TAKEN.load(Relaxed),
         MT_ROW4_ROWS.load(Relaxed),
     )
@@ -3911,6 +3917,7 @@ impl<'e> ChunkGen<'e> {
                 if let Some(c) = group_c {
                     let base = slot * cols + y;
                     out[base..base + G].fill(c);
+                    JP_TREE_SKIPPED.fetch_add(G as u64, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
                 let v = env.eval_batch::<G>(compiled, child, &pts, crate::density::Mode::Slice, interp, memo);
