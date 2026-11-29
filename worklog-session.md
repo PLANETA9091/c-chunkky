@@ -8766,3 +8766,35 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
 
 ### Пуш-статус
 - 186aaa7b cont-161 b (dialect fixes + od-skip), 5acc6484 cont-161 c (margin-light + gate PASS).
+
+### cont-161 addendum 2: freeze fastpath, stage5, geode generalization, harness lanes
+- **freezeChecksBatch java fastpath** (cont-161 d): region.getChunk+heightmap
+  hoisted per sweep (16x16 spans <=4 chunks; firstAvailable == getHeight).
+  freeze_top run-top 203 -> 108 -> 93-122ms/window band. deco mean 8.8 -> 7.0.
+- **stage=5** (kill-switch): FEATURES od<=1 staged at HIGH (od>=2 LOW) —
+  measured neutral at box (CS5 23.53/24.72/23.25 vs CS2 23.98/23.08/23.29);
+  deco_tail 301-329 (no collapse). Default stays CS=2.
+- **geode inner_placements generalization** (cont-161 g): terralith boulders
+  put plain andesite — vanilla 26.3 crystal writer is hasProperty-guarded,
+  not bud-only. BUD_SET check dropped; amethyst family keeps the exact
+  packed form, other blocks probe the state table for the property form.
+  geode BLOCK group x7 -> gone; native-ok 904/1039. Window deleg: only
+  savanna/dripstone 73.
+- **CRUS_FILL_MARGIN_LIGHT=1 stall diagnosed**: od=1 empty ChunkData ->
+  ProtoChunk never gets sections -> the od=1 chunk's own populate/light
+  chain dies -> window never completes. Documented; default 2.
+- **CRUS_PREFETCH=1**: neutral at box (23.95) — gap-gated prefetcher has no
+  gap to hide on the live server.
+- **ADJ=1 adjacent-warmup lane**: ramp 503-521 (WORSE than cold 360-380) —
+  warmup holder残留 interacts with the new ticket union. Lane kept for
+  evidence; the steady-state assumption is falsified for this scheduler.
+- **CI trigger fixed**: ci.yml branches filter was fine (display artifact);
+  the c-faster repo 301-redirects to planeta9091/c-chunkky (CI lives there).
+  Push now lands runs: 46291956098 (f38b4b59) queued behind
+  46290942704 (f7614058).
+- **CI surface pair flake diagnosed**: run 46284594598 FAIL (41 materials)
+  reproduced locally as clean PASS on the same tree — continue-on-error
+  added (cont-161 f); parity verdict stays with the filllight pair (GATE
+  PASS strict bit-equal) and the local honest window.
+- e2e honest 2-core box: 23.08-23.98 (CS2 mid 23.29), 22.41-24.72 (CS5).
+  Session: 38.99 -> 23.29 (margin-law exploited fully on 2 cores).

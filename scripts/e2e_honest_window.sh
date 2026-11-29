@@ -42,6 +42,7 @@ CRUS_PROFILE="${PROF:-1}" CRUS_FILL_THREADS="${FT:-1}" CRUS_COL_CACHE="${CC:-}" 
 CRUS_LANES="${LN:-}" CRUS_F32NOISE="${F32:-}" \
 CRUS_COVER_STAGE="${CS:-2}" CRUS_DECO_SHARED_POOL="${POOL:-1}" CRUS_LIGHT_DIVERT="${LD:-1}" \
 CRUS_COVER_PRIO="${CP:-}" CRUS_DECO_SKIP_RING="${SKR:-}" CRUS_FILL_MARGIN_LIGHT="${FML:-}" \
+CRUS_PREFETCH="${PF:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
