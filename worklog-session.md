@@ -8593,3 +8593,59 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
   1020→~300 (warm 4.8→2.5 = slice 2x), deco 209→150. Каждое — крупный айтем.
 - Скрипт scripts/e2e_honest_window.sh: SRV теперь SRV_DIR-переопределяемый.
 - Новый бин native/src/bin/benchcarve.rs (mask/apply сплит-таймер).
+
+## cont-159 (2026-11-29, сандбокс #6 свежий): DIRECT-PREFETCH архитектура v2 — построена, измерена, default OFF; sync-флор доказан
+
+### Контекст
+- Сандбокс пересоздан (рекycle #6): recover_all.sh одним прогоном — JDK 25
+  из tools/jdk25.tar.gz, клон HEAD cont-158 (51415ff7), registry rebuild +
+  cargo build relfast 48-52s, dp-roots из .dpz, paper-api из boot b222.
+  Захардкоженные JDK-пути скриптов патчатся sed'ом на свежем клоне.
+
+### DIRECT-PREFETCH (архитектура v2)
+- fillBatch JNI: N чанков за один crossing, per-chunk семантика = fillBeard
+  EMPTY-beard (fill + surface tail + carve tail + marks drain), slice-трединг
+  форсируется на батч (set_slice_threads) и восстанавливается; marksFlat
+  конкатенированные прогоны + counts.
+- Java-драйвер: ring-1 вокруг каждого demand → result-кэш; demand-путь:
+  directTake (hit → buffer handoff + marks, tNative=0), beard-parity гард на
+  КАЖДЫЙ чанк (collectBeard с настоящим ProtoChunk; pieces → discard + live
+  recompute бит-в-бит как сегодня), served-set дедуп, FIFO-эвикшн, 2 потока,
+  счётчики честности (hits/live/batchfills) каждые 10s.
+- SyncGen: directWarmRect прогревает прямоугольник (+ring) ДО инлайн-цепочки.
+
+### Баги, найденные измерениями
+- fillBatch coords-padding: Rust лупит coords.length/2 → паддинг перезаливал
+  протухшие партии (batchfills 2208 при ~970 уникальных) — фикс
+  copyOfRange(coords, 0, k*2); batchfills 1253.
+- cache-over-served pollution: retry мог обслужить чанк live, пока партия
+  бежала — кэш поверх served запрещён.
+- deco-tail голодание на CRUS_DECO_SHARED_POOL=1 при драйвере: 990-1565ms.
+
+### Замеры (честное окно @3000,3000, relfast, 2-ядрышко)
+- ПРЕКОС: спрос покрыт ИДЕАЛЬНО — hits 973-975 / live 50-66 = 1025/1025
+  demand-fills из кэша; native demand 19.8 → 1.35-1.94ms;
+  margin_fill_cpu 41.9 → 10.8-18.6ms/ch.
+- ИТОГ: e2e НЕ улучшен — 37.7 (базовая combo) → 47.6-62.6 (direct-варианты):
+  собственный fill-CPU драйвера (~1250 × 6-8ms = 8-10s) канализирует выигрыш
+  на насыщенном боксе; cover 42→13-18%. Физика: на 2 ядрах precompute
+  заменяет тот же CPU, плюс ring-waste и конкуренция за ctx-локи.
+- SYNC: тёплый чанк (готовые соседи, FORCED-тикеты) — ПОЛНАЯ цепочка
+  1.91ms/ch; холодный inline — 57.9ms/ch (каскады). Флор кампании
+  2.9-3.1ms подтверждён снизу.
+- f32x16 lanes=16 ХУЖЕ оффлайн здесь: 5.29 vs 4.58 (lanes=8 f64 batch8).
+- H6-разрез: шумовые ядра ~18% slice (blend 0.18ms/fill, NormalNoise ~0.3);
+  дерево/splines/col2d доминируют — column-collapse wiring имеет потолок
+  ~0.5-1ms/ch.
+
+### Вердикт и следующие
+- DIRECT default OFF (CRUS_DIRECT=1 включает) — пломбинг корректен, при
+  насыщении CPU-нейтрален; на менее загруженных ядрах (CI 4-core) может дать
+  плюс — проверить в CI.
+- Стена честного окна на 2-ядрышке = latency статусной цепочки (cover 42%)
+  + loaded fill CPU. Следующие: (1) deco run-top нативные срезы
+  (freeze_top 0.49 + cliff grass 0.56×2); (2) material walk (row4 97% taken,
+  остаток 1.3-2.2); (3) ramp 360→150 paper-side; (4) CI-проверка DIRECT.
+- ПАРИТЕТ: 102/102 lib; fill263 golden BIT-EXACT (blocks+marks); plugin
+  DIRECT default-OFF — ноль дельты живых путей.
+- СЕССИОННЫЙ РЕКОРД: 36.79 (combo LD=1 CS=2 POOL=1 FT=1); реран 37.47; FT=2 38.71.

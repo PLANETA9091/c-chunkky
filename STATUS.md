@@ -2,7 +2,36 @@
 
 Компактная карточка состояния кампании. Полная хроника — `worklog-session.md`
 (записи cont-XX по датам). Этот файл обновляется при изменении КАРТЫ, не при
-каждом тике. Последнее обновление: cont-158.
+каждом тике. Последнее обновление: cont-159.
+
+## CONT-159 КАРТА (главное)
+
+- **DIRECT-PREFETCH (архитектура v2) ПОСТРОЕН И ИЗМЕРЕН, default OFF**:
+  fillBatch JNI (N чанков за один crossing, форсированная параллельная slice-
+  дорожка с восстановлением), Java-драйвер (ring-1 префилл в result-кэш,
+  beard-parity гард с live-пересчётом при pieces, served-дедуп, FIFO-эвикшн,
+  2 потока), SyncGen directWarmRect. Спрос покрыт ИДЕАЛЬНО: 1025/1025
+  demand-fills из кэша (native 19.8 → 1.35-1.94ms, margin_fill_cpu 41.9 →
+  10.8-18.6). НО e2e НЕ улучшен (37.7 → 47-62): собственный fill-CPU драйвера
+  (~1250 batch-филлов) съедает выигрыш на НАСЫЩЕННОМ 2-ядрышке; cover
+  42→13-18%, deco-tail голодает на shared-пулах. Вердикт: CPU-нейтрально при
+  насыщении; CRUS_DIRECT=1 включает.
+- **SYNC-ФЛОР ДОКАЗАН**: тёплый чанк (готовые соседи) проходит ПОЛНУЮ
+  статусную цепочку за 1.91ms/ch; холодный inline-sync = 57.9ms/ch (каскады
+  соседних статусов). Стена честного окна на 2-ядрышке = latency статусной
+  цепочки (cover 42%) + loaded fill CPU, НЕ нативная математика.
+- **БАГИ СЕССИИ**: fillBatch coords-padding (Rust лупит coords.length/2 —
+  паддинг перезаливал протухшие партии = 2x churn, фикс copyOfRange);
+  cache-over-served pollution; JDK-пути свежих клонов (sed-патч).
+- **H6-РАЗРЕЗ**: шумовые ядра ~18% slice (blend 0.18ms/fill; NormalNoise
+  ~0.3ms/fill); остальное = дерево/splines/col2d/interp → column-collapse
+  wiring имеет скромный потолок. f32x16 lanes=16 ХУЖЕ оффлайн здесь
+  (5.29 vs 4.58 lanes=8 f64 batch8) — lanes=8 остаётся.
+- **ПАРИТЕТ СЕССИИ**: 102/102 lib; fill263 golden BIT-EXACT vs oracle
+  (blocks + marks); plugin DIRECT default-OFF = ноль дельты живых путей.
+- **СЕССИОННЫЙ РЕКОРД**: e2e 36.79 (combo CRUS_LIGHT_DIVERT=1 +
+  CRUS_COVER_STAGE=2 + CRUS_DECO_SHARED_POOL=1, FT=1); финальный реран
+  37.47; FT=2 38.71 (шум бокса ±15%).
 
 ## CONT-158 КАРТА (главное)
 
