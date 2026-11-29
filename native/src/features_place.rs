@@ -3762,10 +3762,24 @@ fn place_geode(
                 continue;
             }
             let waterlogged = level.fluid_is(place_pos, &["minecraft:water".to_string()]);
-            let state = format!(
-                "{}[facing={},waterlogged={}]",
-                base, DIR_NAMES[di], waterlogged
-            );
+            // vanilla 26.3 hasProperty(FACING) / hasProperty(WATERLOGGED):
+            // only the amethyst cluster family carries those properties.
+            // The amethyst names use the exact packed property form (bit-
+            // exact with the pre-cont-161 lane); any other block probes the
+            // state table for its property form and falls back to the bare
+            // block name (terralith boulders write plain andesite).
+            let state = if base.starts_with("minecraft:amethyst_cluster")
+                || base.ends_with("_amethyst_bud")
+            {
+                format!("{}[facing={},waterlogged={}]", base, DIR_NAMES[di], waterlogged)
+            } else if ctx
+                .state_index
+                .contains_key(&format!("{}[facing={}]", base, DIR_NAMES[di]))
+            {
+                format!("{}[facing={},waterlogged={}]", base, DIR_NAMES[di], waterlogged)
+            } else {
+                base.clone()
+            };
             if can_replace(place_pos) {
                 ctx.emit(ops, place_pos, &state, 0);
             }

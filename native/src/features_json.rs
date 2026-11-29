@@ -1177,9 +1177,11 @@ fn decode_geode(cfg: &Json) -> Option<FeatureCfg> {
     let alternate_inner_layer = src_of("alternate_inner_layer_provider")?;
     let middle_layer = src_of("middle_layer_provider")?;
     let outer_layer = src_of("outer_layer_provider")?;
-    // inner_placements: the crystal states written with FACING /
-    // WATERLOGGED overrides — the native side knows these properties only
-    // for the amethyst family; anything else stays on the delegate lane.
+    // inner_placements: crystal states. The amethyst family is the vanilla
+    // shape (facing+waterlogged); packs may also list plain blocks
+    // (terralith boulders: andesite) — the native writer probes the state
+    // table for the property form and falls back to the bare block.
+    #[allow(dead_code)]
     const BUD_SET: [&str; 4] = [
         "minecraft:small_amethyst_bud",
         "minecraft:medium_amethyst_bud",
@@ -1194,9 +1196,10 @@ fn decode_geode(cfg: &Json) -> Option<FeatureCfg> {
     for p in placement_arr {
         // 26.3 packs write a bare state string; 1.21.8-era packs (terralith
         // mega_geode) write a full {Name, Properties} state object. The
-        // native crystal writer derives facing/waterlogged itself (the JSON
-        // Properties are the default-state noise), so the name is all we
-        // need — but a missing name must stay on the delegate lane.
+        // native crystal writer derives facing/waterlogged ONLY when the
+        // block actually has those properties (vanilla hasProperty checks;
+        // terralith boulders put plain andesite here) — the name is all the
+        // decode needs; a missing name stays on the delegate lane.
         let norm = match p.as_str() {
             Some(s) => normalize_block_id(s.to_string()),
             None => match p
@@ -1208,7 +1211,7 @@ fn decode_geode(cfg: &Json) -> Option<FeatureCfg> {
                 None => return bad(),
             },
         };
-        if !BUD_SET.contains(&norm.as_str()) {
+        if norm.is_empty() {
             return bad();
         }
         inner_placements.push(norm);

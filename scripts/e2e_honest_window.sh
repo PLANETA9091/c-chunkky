@@ -13,7 +13,11 @@ W0X="${W0X:-3000}"; W0Z="${W0Z:-3000}"
 SO_DIR="${SO_DIR:-$REPO/native/target/release}"
 
 cd "$SRV"
-pkill -f 'paper-26\.3' 2>/dev/null && sleep 2 || true
+pkill -9 -f "paper.jar nogui" 2>/dev/null; sleep 2
+# defensive: the A/B gate scripts rewrite server.properties (rcon port,
+# seed) — the honest-window cycle pins ITS port so the rcon lane always
+# answers 25576 regardless of what ran before.
+sed -i 's/^rcon\.port=.*/rcon.port=25576/' server.properties
 
 cp "$REPO/plugin/CrusstyGen.jar" plugins/CrusstyGen.jar
 if [ "${SKIP_SETUP:-0}" != "1" ]; then
