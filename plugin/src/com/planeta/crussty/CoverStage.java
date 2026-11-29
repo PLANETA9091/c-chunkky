@@ -57,12 +57,17 @@ public final class CoverStage {
 
     private static final Logger LOG = Logger.getLogger("CrusstyGen");
 
-    // ring radii from the GENERATION_PYRAMID (ChunkPyramid.java:20):
-    // TERRAIN/BIOMES/FEATURES all require STRUCTURE_STARTS at r8; FEATURES
-    // requires TERRAIN r1; TERRAIN requires BIOMES r1.
-    private static final int SS_RING = 8;      // STRUCTURE_STARTS drag
-    private static final int BIOMES_RING = 2;  // BIOMES for ring-1 TERRAIN
-    private static final int TERRAIN_RING = 1; // TERRAIN for window FEATURES
+    // ring radii — probe-verified from the actual ChunkPyramid.GENERATION_
+    // PYRAMID bytecode (scripts/pyr/PyramidProbe, paper 26.3 b222, cont-160):
+    //   FULL accumulated: STRUCT_STARTS r11, BIOMES r3, TERRAIN r2,
+    //   FEATURES r1, INITIALIZE_LIGHT r1.
+    // (the old values 8/2/1 staged a STRICT SUBSET — the walk still had to
+    // drag SS r9..r11 / BIOMES r3 / TERRAIN r2 rings itself, serializing the
+    // ramp; staging the true rings converts that drag into LOW-prio
+    // parking-gap work).
+    private static final int SS_RING = 11;     // STRUCTURE_STARTS drag (FULL r11)
+    private static final int BIOMES_RING = 3;  // BIOMES for ring-2 TERRAIN
+    private static final int TERRAIN_RING = 2; // TERRAIN for window FULL
 
     private static volatile boolean ready;
     private static volatile boolean broken;
@@ -74,8 +79,11 @@ public final class CoverStage {
     private static Method mGetHandle;            // CraftWorld -> ServerLevel
     private static Method mGetScheduler;         // ServerLevel.moonrise$getChunkTaskScheduler
     private static Method mBegin;                // ChunkTaskScheduler.beginChunkLoadForNonFullSync
+    private static Method mSetPriority;          // ChunkTaskScheduler.setPriority(int,int,Priority)
     private static Object ST_SS, ST_BIOMES, ST_TERRAIN; // ChunkStatus constants
     private static Object PRIO;                  // Priority constant
+    private static Object PRIO_LOW;              // Priority.LOW (demotion pass)
+    private static Object PRIO_HIGH;             // Priority.HIGH (window promotion)
     private static volatile org.bukkit.plugin.java.JavaPlugin PLUGIN;
     private static volatile org.bukkit.scheduler.BukkitTask TIMER;
 
@@ -85,12 +93,20 @@ public final class CoverStage {
     private static volatile boolean[] pendingDone;
     private static volatile int attemptsLeft;
     private static volatile World stageWorld;
+    private static volatile int winRx, winRz, winN;
 
     private static final AtomicLong STAGED_SS = new AtomicLong();
     private static final AtomicLong STAGED_BIOMES = new AtomicLong();
     private static final AtomicLong STAGED_TERRAIN = new AtomicLong();
     private static final AtomicLong ATTEMPTS = new AtomicLong();
+    private static final AtomicLong DEMOTED = new AtomicLong();
+    private static volatile boolean demoted;
     private static volatile String lastStage = "never armed";
+
+    // ticket-union demotion radius (cont-160): forceload level-31 tickets at
+    // the rect corners load a ~20x20 union (od <= 4); +1 ring of safety —
+    // setPriority no-ops for holders that do not exist.
+    private static final int DEMOTE_RING = 5;
 
     private CoverStage() {
     }
@@ -125,6 +141,10 @@ public final class CoverStage {
             lastStage = "off (stage=" + st + ")";
             return;
         }
+        winRx = rx;
+        winRz = rz;
+        winN = n;
+        demoted = false;
         if (!initHandles()) {
             lastStage = "broken (reflection init failed)";
             return;
@@ -221,6 +241,80 @@ public final class CoverStage {
             return; // retry next tick (forceload not landed yet)
         }
         ATTEMPTS.incrementAndGet();
+        // cont-160 stage 3: MARGIN DEMOTION. The honest window is armed via
+        // forceload: each rect corner carries a level-31 ticket with a 9-chunk
+        // read radius, so the ticket UNION is a ~20x20 region (measured: 400
+        // noise fills for a 12x12 window) whose margin chunks (od >= 1) all
+        // drag to FULL at NORMAL priority CONCURRENTLY with the window's own
+        // TERRAIN fills — margin_fill_cpu ~42ms/ch of pure CFS-inflated wall
+        // fighting the 144 window fills for the same 2 cores.
+        //
+        // The window's fill span, however, needs NONE of them: the TERRAIN
+        // step of an in-window chunk reads only its own BIOMES + SS r9
+        // (probe-verified accumulated deps), and the od-1 TERRAIN ring is
+        // only consumed by window FEATURES (deco), which starts after the
+        // fills. Demoting every union margin holder to LOW makes workers
+        // drain the window first; any margin a window task actually blocks
+        // on is re-raised by the dependency walk itself
+        // (NewChunkHolder.getEffectivePriority = max(own, neighbour-     
+        // requested), recalculateNeighbourPriorities on every transition) —
+        // the same deadlock-free just-in-time mechanism the staging lever
+        // relies on. ChunkHolderManager.setPriority no-ops for holders that
+        // do not exist, so scanning the union ring od 1..5 is safe both
+        // before and after the walk has dragged wider rings in.
+        final int rx = winRx, rz = winRz, n = winN;
+        if (stage() >= 3 && !demoted) {
+            demoted = true;
+            int dm = 0;
+            try {
+                for (int dz = -DEMOTE_RING; dz <= n + DEMOTE_RING; dz++) {
+                    for (int dx = -DEMOTE_RING; dx <= n + DEMOTE_RING; dx++) {
+                        int ox = dx < 0 ? -dx : Math.max(0, dx - n);
+                        int oz = dz < 0 ? -dz : Math.max(0, dz - n);
+                        int od = Math.max(ox, oz);
+                        if (od == 0 || od > DEMOTE_RING) {
+                            continue; // window rect keeps its ticket priority
+                        }
+                        mSetPriority.invoke(scheduler, rx + dx, rz + dz, PRIO_LOW);
+                        dm++;
+                    }
+                }
+                DEMOTED.set(dm);
+                LOG.info("[cover-stage] margin demotion pass: " + dm + " chunks -> LOW");
+            } catch (Throwable t) {
+                broken = true;
+                cancelTimer();
+                LOG.warning("[cover-stage] demotion invoke failed, lever disabled: " + root(t));
+                return;
+            }
+        }
+        // cont-160 stage 4: WINDOW PROMOTION — the counterweight to the
+        // demotion pass. Demoting queued margins cannot retract the NORMAL
+        // neighbour-requests the walk already created (getEffectivePriority
+        // = max(own, requested) keeps cascaded margins NORMAL), so the
+        // robust ordering lever is to RAISE the window rect to HIGH: window
+        // tasks are created LATER than the demotion (SS/BIOMES waves first),
+        // and a task inherits its holder's effective priority at creation
+        // time — so every window task enters the queue above the margins.
+        // The walk re-raises od-1 TERRAIN just-in-time for FEATURES exactly
+        // as before. HIGH window tasks only beat margins in the worker
+        // queue; nothing else changes.
+        if (stage() >= 4) {
+            int pm = 0;
+            try {
+                for (int dz = 0; dz <= n; dz++) {
+                    for (int dx = 0; dx <= n; dx++) {
+                        mSetPriority.invoke(scheduler, rx + dx, rz + dz, PRIO_HIGH);
+                        pm++;
+                    }
+                }
+            } catch (Throwable t) {
+                broken = true;
+                cancelTimer();
+                LOG.warning("[cover-stage] promotion invoke failed, lever disabled: " + root(t));
+                return;
+            }
+        }
         int left = 0;
         try {
             for (int i = 0; i < px.length; i++) {
@@ -277,6 +371,9 @@ public final class CoverStage {
             sb.append(" BROKEN");
         }
         sb.append(' ').append(lastStage);
+        if (DEMOTED.get() > 0) {
+            sb.append(" demoted=").append(DEMOTED.get());
+        }
         return sb.append(']').toString();
     }
 
@@ -289,6 +386,8 @@ public final class CoverStage {
         pendingDone = null;
         stageWorld = null;
         lastStage = "reset";
+        DEMOTED.set(0);
+        demoted = false;
     }
 
     // ------------------------------------------------------------------
@@ -336,12 +435,17 @@ public final class CoverStage {
                 mBegin = schedClass.getMethod("beginChunkLoadForNonFullSync",
                         int.class, int.class, statusClass, prioClass);
                 mBegin.setAccessible(true);
+                mSetPriority = schedClass.getMethod("setPriority",
+                        int.class, int.class, prioClass);
+                mSetPriority.setAccessible(true);
                 ST_SS = statusClass.getField("STRUCTURE_STARTS").get(null);
                 ST_BIOMES = statusClass.getField("BIOMES").get(null);
                 ST_TERRAIN = statusClass.getField("TERRAIN").get(null);
                 @SuppressWarnings({"unchecked", "rawtypes"})
                 Object p = Enum.valueOf((Class<? extends Enum>) prioClass, prioName());
                 PRIO = p;
+                PRIO_LOW = Enum.valueOf((Class<? extends Enum>) prioClass, "LOW");
+                PRIO_HIGH = Enum.valueOf((Class<? extends Enum>) prioClass, "HIGH");
                 ready = true;
                 LOG.info("[cover-stage] bridge ready (prio=" + prioName() + ")");
             } catch (Throwable t) {
