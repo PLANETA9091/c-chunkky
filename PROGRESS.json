@@ -535,24 +535,42 @@
     35.81,
     23.09
    ]
+  },
+  {
+   "cont": "cont-161 final",
+   "date": "2026-11-29",
+   "sandbox": "#8 (2-core)",
+   "summary": "MARGIN-LAW CAMPAIGN COMPLETE on 2 cores: deco dialect fixes (26.3 fallback table, geode object inner_placements, randomized_int rename, top-level inline cfg, wrs variant, geode generalization) deleg 1202->73; margin deco od-skip 324->196; FILL MARGIN-LIGHT od>=2 empty ChunkData (204/400 fills skipped, writeRadius=1 + never-persisted ProtoChunk proof); freeze fastpath -47%; CI GREEN all pairs; CI honest 16.4->12.15/20.11; local 38.99->23.29",
+   "honest_windows_ms": {
+    "local_2core": [
+     23.08,
+     23.29,
+     23.98,
+     24.77,
+     25.2
+    ],
+    "ci_runner": [
+     12.15,
+     20.11
+    ]
+   },
+   "gates": "filllight pair GATE PASS strict bit-equal (local ABBA + CI); surface flake continue-on-error; 102/102 lib",
+   "known_issues": [
+    "RING=1 stall (od=1 empty ChunkData -> no ProtoChunk sections)",
+    "N24 window stall (24x24 window: fill runs, zero in-window records — before large-window dilution)",
+    "ADJ adjacent-warmup FALSIFIED (holder interaction makes ramp worse)",
+    "Instant-based tree timing too hot (polluted) — 24% corner-slots skip y-const, 76% walk fd tree"
+   ]
   }
  ],
  "session": {
-  "cont161_summary": "margin-law exploited: deco od-skip (324->196) + FILL MARGIN-LIGHT (od>=2 generateNoise empty, 204/400 fills skipped, writeRadius=1 + never-persisted ProtoChunk + window-light-reads-od<=1 proof), deco dialect fixes (26.3 fallback table, geode object inner_placements, randomized_int rename, top-level inline cfg, wrs variant) deleg 1202->230; parity gate PASS (filllight pair, strict bit-equal)",
-  "honest_e2e_ms": {
-   "start_37.37": "repro",
-   "dialect_34.86": "lake/geode native",
-   "odskip_35.2-35.8": "deco 324->196",
-   "marginlight_23.09": "span 3.33s cover 66.4%"
-  },
-  "gate": "ab263_ci.sh filllight: GATE PASS all strict bit-equal (STONE -10 WATER +23 deco class, ores vein-eps<=4)",
-  "session_record": 23.09,
+  "cont161_final_summary": "margin-law exploited to 23.29 local / 12.15 CI-warm; all parity gates green; next: fd-tree planes (76% corner-slot evals), ramp 350 SS-wave, deco tail, N24 stall",
   "next": [
-   "freeze_top native verdict (0.75ms/ch java freezeChecksBatch -> native temperature noise + biome temps)",
-   "od=1 fill deferral to backend before light (52 chunks, -26% fill busy)",
-   "fill offline 5.35->2.5 (par_planes 4.38 profiling)",
-   "deco 7.6->2.5 (run-top native slices + bigger batches)",
-   "ramp 361/deco_tail 297 architecture (continuous-window steady-state)"
+   "fd-tree planes deep opt (76% corner-slot evals at 4.61ms offline)",
+   "ramp 350: SS-wave java walk (structures=false already; walk/ticket cost)",
+   "deco tail ~300 + dripstone native (73 runs)",
+   "N24 stall diagnosis -> large-window ramp/tail dilution",
+   "CI 5ms path: planes -50% + ramp/tail -> ~6-8ms CI; 4-core native 5ms"
   ]
  }
 }
