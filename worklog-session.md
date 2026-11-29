@@ -8702,3 +8702,67 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
 - ramp 360: приоритеты НЕ помогут (измерено). Вариант: прогрев SS-волны (od<=9) ДО арма окна
   через beginChunkLoadForNonFullSync при drain-фазе — ramp уходит в tail. Аналог для deco_tail 371-590.
 - WT=2 — лучший конфиг сессии (37.21), включить в дефолт harness после реранов.
+
+## cont-161 (2026-11-29, сандбокс #8 рецикл): FULL-CHAIN WALLS BROKEN — e2e 38.99 -> 23.09; margin-law exploited
+
+### Восстановление
+- Рецикл #8: c-faster пуст -> recover_all.sh (JDK+clone+relfast+dp roots), cargo registry rebuild.
+- Базовый реран честного окна: 37.37 (combo LD=1 CS=2 POOL=1 FT=1 relfast).
+
+### Стена 1: deco-диалект (deleg 1202 -> 230 runs/window)
+- **vanilla-fallback таблица реестра deco = 1.21.8, а не 26.3** (features_master.rs): lake JSON
+  1.21.8 предшествует 26.3-предикатам can_replace_with_* -> decode -> Unsupported ->
+  lake_lava_surface/underground делегировались ВСЕГДА. Фикс: fallback = VANILLA_*_263
+  (runtime-игра ЕСТЬ 26.3 — java-реестр и CRUS-референс = 26.3-блобы).
+- **geode inner_placements {Name,Properties} объектная форма** (terralith mega_geode): decode
+  принимал только строки. Фикс: принять обе формы (native crystal writer выводит
+  facing/waterlogged сам — имя решает всё). amethyst_geode покинул делегат.
+- **randomized_int rename** (26.3): kelp block_column layers молча Unsupported -> delegate.
+  Фикс: alias "minecraft:randomized_int" == randomized_int_state_provider.
+- **pack inline placed objects пишут поля НА ВЕРХНЕМ уровне** (без config-обёртки):
+  seagrass family (weighted_random_selector), dappled trees, srs inline entries. Фикс:
+  decode_configured_feature fallback на сам объект.
+- **weighted_random_selector** (26.3 WeightedRandomSelectorFeature): новый cfg-вариант +
+  decode + native place (ОДИН nextInt(totalWeight) draw, накопленный вес —
+  WeightedList.getRandom; Flat/Compact семантика совпадает).
+- delegcensus --263 флаг (census должен зеркалить RUNTIME-реестр; 1.21.8-дефолл лгал);
+  decodbg bin — per-feature decode/support вердикты.
+- deleg-names: lake x2 + amethyst + kelp x2 + seagrass x3 + forest_flowers -> ТОЛЬКО
+  savanna/dripstone 127 + andesite_boulders 93 + patch_grass_forest 10. deleg-фаза
+  1.24 -> 0.10ms/ch. e2e 37.37 -> 34.86 -> 35.2..35.8 (box ±10%).
+
+### Стена 2: margin deco od-skip (CRUS_DECO_SKIP_RING=2 default)
+- FEATURES writeRadius=1: od>=2 populate-runs НИКОГДА не пишут сохранённый чанк (окно);
+  их ProtoChunk-записи не персистятся; per-chunk RNG переигрывается при реальной
+  загрузке. populate() пропускает od>=2 вне armed окна: deco chunks 324 -> 196
+  (skip=128), ops 569K -> 312K, upcalls 187K -> 145K, deco mean 7.9 -> 7.1ms.
+- marks_seen/landed окна неизменны; 102/102 lib зелёные.
+
+### Стена 3: FILL MARGIN-LIGHT (CRUS_FILL_MARGIN_LIGHT=2 default) — ГЛАВНЫЙ РЫЧАГ
+- Paper Bukkit-пайплайн зовёт generateNoise для КАЖДОГО ticket-чанка союза 20x20, но
+  пирамида потребляет шум-контент только od<=1: window LIGHT читает od<=1 blocks,
+  FEATURES writeRadius=1 держит od>=2 записи за пределами сохраняемого окна, margin
+  ProtoChunk не персистится. od>=2 fills (204/400, ~55% fill busy @22ms loaded)
+  возвращают ПУСТОЙ ChunkData.
+- honest e2e: **23.09 ms/ch** (35.81 до); span 5.16 -> 3.33s; cover 41 -> 66.4%;
+  margin_fill_cpu 41.6 -> 7.7; native fill 400 -> 196 chunks; fill_skip=204.
+- **PARITY GATE PASS** (новый pair filllight в ab263_ci.sh, relfast, seed
+  3257840388504953787 @16384 N=8): все strict материалы bit-equal (STONE -10,
+  DIRT -10, WATER +23 = deco-order класс; руды vein-eps <=4; GRANITE +199
+  ore-family eps). blockdump 254 divergent lines = boot-order deco класс.
+  ON-ноги стабильны, OFF-ноги стабильны, marks 6218 == 6218.
+
+### Новая карта стены (span 3.33s = 23.1ms/ch на 2 ядрах)
+- fill busy: 196 x 20.2ms loaded / 2 ядра = 1.98s (59%) — offline 5.35 -> CFS 3.8x
+- deco busy: 196 x 7.6 / 2 = 0.75s (23%) — run-top freeze_top 147.9ms(196)=0.75ms/ch
+  (java freezeChecksBatch: 256 колонок x 4-6 NMS-вызовов), batch 496/11751
+- ramp 361ms (11%) + deco_tail 297ms — структурные (main-thread цепочка)
+- предел: span -> (fill_offline + deco) / ядра = (5.35+7.6)/2 = 6.5ms/ch на 2 ядрах
+  БЕЗ ramp/deco_tail; до 5ms нужно fill 5.35 -> ~2.5 + deco 7.6 -> ~2.5.
+- od=1 (52 чанка) full-fill пока ОБЯЗАТЕЛЬНЫ: их blocks читает фоновый light
+  (CRUS_LIGHT_DIVERT). Кандидат cont-162: отложить od=1 fill в backend-очередь
+  ПЕРЕД light-задачами (LightDivert ordering) -> fill busy 196 -> 144 (-26%).
+- kelp/seagrass native -> batch 23.7 runs/батч (deleg-границы меньше рвут партии).
+
+### Пуш-статус
+- 186aaa7b cont-161 b (dialect fixes + od-skip), 5acc6484 cont-161 c (margin-light + gate PASS).

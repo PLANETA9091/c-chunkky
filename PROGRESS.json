@@ -523,25 +523,36 @@
     37.47,
     38.71
    ]
+  },
+  {
+   "cont": "cont-161",
+   "date": "2026-11-29",
+   "sandbox": "#8 (fresh, 2-core)",
+   "summary": "margin-law: od-skip + fill margin-light + deco dialect fixes; e2e 38.99->23.09; parity GATE PASS",
+   "honest_windows_ms": [
+    34.86,
+    35.2,
+    35.81,
+    23.09
+   ]
   }
  ],
  "session": {
-  "cont160_summary": "pyramid probe (FULL: SS r11/BIOMES r3/TERRAIN r2), forceload ticket union = 20x20 = 400 fills per 12x12 window, priority levers (demote/promote/HIGH-stage) measured DEAD (moonrise queue does not reorder ticket-driven gen measurably), CC col-cache 7.7% hits at 3 workers, WT=2 best config",
+  "cont161_summary": "margin-law exploited: deco od-skip (324->196) + FILL MARGIN-LIGHT (od>=2 generateNoise empty, 204/400 fills skipped, writeRadius=1 + never-persisted ProtoChunk + window-light-reads-od<=1 proof), deco dialect fixes (26.3 fallback table, geode object inner_placements, randomized_int rename, top-level inline cfg, wrs variant) deleg 1202->230; parity gate PASS (filllight pair, strict bit-equal)",
   "honest_e2e_ms": {
-   "repro_LD1CS2": 38.73,
-   "CS3": 38.05,
-   "CS4": 40.27,
-   "CC16384": 38.29,
-   "WT2": 37.21,
-   "HIGHPrio": 37.7,
-   "record_cont159": 36.79
+   "start_37.37": "repro",
+   "dialect_34.86": "lake/geode native",
+   "odskip_35.2-35.8": "deco 324->196",
+   "marginlight_23.09": "span 3.33s cover 66.4%"
   },
-  "physics": "span = (fill 400x5.5ms + deco 324x9ms + SS wave + light + main)/2 cores x CFS 3-4x inflation = 5.4-5.7s; cover 42-45%; ramp 360-377 structural (main-thread chain, immune to priorities)",
+  "gate": "ab263_ci.sh filllight: GATE PASS all strict bit-equal (STONE -10 WATER +23 deco class, ores vein-eps<=4)",
+  "session_record": 23.09,
   "next": [
-   "fill 5.49->1.5: material row4 ore-toggle 1.2ms + strips DF-tree",
-   "deco 9->1.5: freeze_top/cliff native slices, lake_lava+amethyst deleg nativization, S1 subbatch ON retest",
-   "ramp: pre-warm SS od<=9 ring during drain phase (priority-free)",
-   "wire col-cache into fill_parallel plane path"
+   "freeze_top native verdict (0.75ms/ch java freezeChecksBatch -> native temperature noise + biome temps)",
+   "od=1 fill deferral to backend before light (52 chunks, -26% fill busy)",
+   "fill offline 5.35->2.5 (par_planes 4.38 profiling)",
+   "deco 7.6->2.5 (run-top native slices + bigger batches)",
+   "ramp 361/deco_tail 297 architecture (continuous-window steady-state)"
   ]
  }
 }
