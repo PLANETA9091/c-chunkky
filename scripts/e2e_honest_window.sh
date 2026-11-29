@@ -91,18 +91,22 @@ sleep 3
 
 # reset + arm window, then forceload the measured window
 $RCON "crusgenstats reset" >/dev/null
-$RCON "crusgenstats window $W0X $W0Z 11" >/dev/null
+WN="${WN:-11}"   # window half-N: 11 -> 12x12=144 chunks; larger N dilutes
+                  # the fixed ramp/deco_tail over more chunks (continuous
+                  # pregen regime; GenStats wincount target adapts below)
+$RCON "crusgenstats window $W0X $W0Z $WN" >/dev/null
 t0=$(date +%s.%N)
-$RCON "forceload add $((W0X*16)) $((W0Z*16)) $(((W0X+11)*16+15)) $(((W0Z+11)*16+15))" >/dev/null
+$RCON "forceload add $((W0X*16)) $((W0Z*16)) $(((W0X+WN)*16+15)) $(((W0Z+WN)*16+15))" >/dev/null
 # poll on the WINDOW counter (in-rect fills only — immune to backlog);
 # "wincount" is the light poll command (window_inside=...)
 for i in $(seq 1 600); do
   w=$($RCON "crusgenstats wincount" 2>/dev/null | grep -o "window_inside=[0-9]*" | cut -d= -f2)
-  [ -n "$w" ] && [ "$w" -ge 144 ] 2>/dev/null && break
+  wtarget=$(( (WN + 1) * (WN + 1) ))
+[ -n "$w" ] && [ "$w" -ge "$wtarget" ] 2>/dev/null && break
   sleep 0.25
 done
 t1=$(date +%s.%N)
-python3 -c "print(f'window wall: {$t1-$t0:.3f}s = ({$t1-$t0})*1000/144 ms/ch')"
+python3 -c "import sys; n=$(( (WN + 1) * (WN + 1) )); print(f'window wall: {$t1-$t0:.3f}s = ({$t1-$t0})*1000/{n} ms/ch over {n} chunks')"
 sleep 3  # let deco drain
 echo "--- stats (window armed) ---"
 $RCON crusgenstats 2>/dev/null | head -4

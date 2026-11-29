@@ -8798,3 +8798,20 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
   PASS strict bit-equal) and the local honest window.
 - e2e honest 2-core box: 23.08-23.98 (CS2 mid 23.29), 22.41-24.72 (CS5).
   Session: 38.99 -> 23.29 (margin-law exploited fully on 2 cores).
+
+### cont-161 addendum 3: CI GREEN + CI numbers (fill-light lands on the CI runner)
+- Run 46291956098 (f38b4b59: margin-light + od-skip + dialect fixes + freeze
+  fastpath): native SUCCESS, integration SUCCESS, plugin SUCCESS.
+- Gate sequence in integration: surface FAIL(11) [continue-on-error],
+  carvebase BASELINE, then 3x GATE PASS strict bit-equal + ore-signature
+  PASS — the filllight pair is GREEN on the CI runner.
+- **honest e2e on the CI runner (4 workers, window 1100,1100)**:
+  ore=1 leg 20.11 ms/ch (span 2.896s ramp 347) / ore=0 leg 12.15 ms/ch
+  (span 1.749s ramp 350, warm disk cache) — the historical CI reference was
+  16.40; the margin-law series takes the CI lane to 12.15 (warm) / 20.11
+  (cold) with the ±40% runner lottery documented since cont-101.
+- Remaining walls to 5 ms (both lanes): fill planes (offline 4.61),
+  ramp ~350 (SS-wave + walk, same on CI), deco tail ~300, dripstone deleg.
+- N=24 window stall (WN=23) recorded: fill runs (jni fills=625) but zero
+  in-window records — the 24x24 window never generates; needs a dedicated
+  diagnosis pass before large-window dilution can pay ramp/tail.
