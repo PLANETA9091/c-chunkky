@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-11-29T10:05:00+00:00",
+ "updated": "2026-11-29T11:15:00+00:00",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -524,5 +524,24 @@
     38.71
    ]
   }
- ]
+ ],
+ "session": {
+  "cont160_summary": "pyramid probe (FULL: SS r11/BIOMES r3/TERRAIN r2), forceload ticket union = 20x20 = 400 fills per 12x12 window, priority levers (demote/promote/HIGH-stage) measured DEAD (moonrise queue does not reorder ticket-driven gen measurably), CC col-cache 7.7% hits at 3 workers, WT=2 best config",
+  "honest_e2e_ms": {
+   "repro_LD1CS2": 38.73,
+   "CS3": 38.05,
+   "CS4": 40.27,
+   "CC16384": 38.29,
+   "WT2": 37.21,
+   "HIGHPrio": 37.7,
+   "record_cont159": 36.79
+  },
+  "physics": "span = (fill 400x5.5ms + deco 324x9ms + SS wave + light + main)/2 cores x CFS 3-4x inflation = 5.4-5.7s; cover 42-45%; ramp 360-377 structural (main-thread chain, immune to priorities)",
+  "next": [
+   "fill 5.49->1.5: material row4 ore-toggle 1.2ms + strips DF-tree",
+   "deco 9->1.5: freeze_top/cliff native slices, lake_lava+amethyst deleg nativization, S1 subbatch ON retest",
+   "ramp: pre-warm SS od<=9 ring during drain phase (priority-free)",
+   "wire col-cache into fill_parallel plane path"
+  ]
+ }
 }
