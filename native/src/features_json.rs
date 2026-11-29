@@ -1185,7 +1185,22 @@ fn decode_geode(cfg: &Json) -> Option<FeatureCfg> {
         .and_then(|v| v.as_arr())?;
     let mut inner_placements = Vec::with_capacity(placement_arr.len());
     for p in placement_arr {
-        let norm = normalize_block_id(p.as_str()?.to_string());
+        // 26.3 packs write a bare state string; 1.21.8-era packs (terralith
+        // mega_geode) write a full {Name, Properties} state object. The
+        // native crystal writer derives facing/waterlogged itself (the JSON
+        // Properties are the default-state noise), so the name is all we
+        // need — but a missing name must stay on the delegate lane.
+        let norm = match p.as_str() {
+            Some(s) => normalize_block_id(s.to_string()),
+            None => match p
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.get("id").and_then(|v| v.as_str()))
+            {
+                Some(s) => normalize_block_id(s.to_string()),
+                None => return bad(),
+            },
+        };
         if !BUD_SET.contains(&norm.as_str()) {
             return bad();
         }

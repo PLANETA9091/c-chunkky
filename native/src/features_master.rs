@@ -168,18 +168,23 @@ pub fn build_deco_ctx_src(
         }
     }
     // vanilla fallback: pack features WIN (pack names inserted first), the
-    // built-in 1.21.8 set fills the gaps (minecraft:fancy_oak selectors,
-    // minecraft:pale_moss_patch nested places, vanilla vegetation inners)
+    // 26.3 vanilla set fills the gaps. cont-161: the fallback was the 1.21.8
+    // table — its lake JSON predates the 26.3 can_replace_with_* predicates,
+    // so decode -> Unsupported -> lake_lava_surface/underground + (via pack
+    // overlay drift) amethyst_geode stayed on the java delegate lane forever
+    // (deleg-names: lake_lava x2 + amethyst = 972 java runs/window). The
+    // runtime game IS 26.3: the java registry and CRUS reference data are the
+    // 26.3 blobs, so the 26.3 fallback is the parity-correct table.
     let pack_cfg: std::collections::HashSet<String> =
         configured.iter().map(|(n, _)| n.clone()).collect();
     let pack_pl: std::collections::HashSet<String> =
         placed.iter().map(|(n, _)| n.clone()).collect();
-    for (n, t) in crate::features_vanilla_data::VANILLA_CONFIGURED {
+    for (n, t) in crate::features_vanilla_data263::VANILLA_CONFIGURED_263 {
         if !pack_cfg.contains(*n) {
             configured.push(((*n).to_string(), (*t).to_string()));
         }
     }
-    for (n, t) in crate::features_vanilla_data::VANILLA_PLACED {
+    for (n, t) in crate::features_vanilla_data263::VANILLA_PLACED_263 {
         if !pack_pl.contains(*n) {
             placed.push(((*n).to_string(), (*t).to_string()));
         }

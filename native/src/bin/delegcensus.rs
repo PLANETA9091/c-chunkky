@@ -19,6 +19,7 @@ use crussty_chunkgen::features_deco::BlockPredicate;
 use crussty_chunkgen::features_json::StateSrc;
 use crussty_chunkgen::features_place::placed_fully_supported;
 use crussty_chunkgen::features_vanilla_data::{VANILLA_CONFIGURED, VANILLA_PLACED};
+use crussty_chunkgen::features_vanilla_data263::{VANILLA_CONFIGURED_263, VANILLA_PLACED_263};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -93,9 +94,12 @@ fn json_type(text: &str) -> String {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // --263: mirror the RUNTIME registry (features_json decode_registry uses the
+    // 26.3 vanilla table; the default 1.21 table made pre-263 census results lie).
+    let use263 = args.iter().position(|a| a == "--263").map(|p| args.remove(p)).is_some();
     if args.is_empty() {
-        eprintln!("usage: delegcensus <root1> [root2 ...] (pack order, later overrides)");
+        eprintln!("usage: delegcensus [--263] <root1> [root2 ...] (pack order, later overrides)");
         std::process::exit(2);
     }
     // merged pack assets (later roots override earlier)
@@ -125,12 +129,18 @@ fn main() {
     placed.sort();
     let pack_cfg: std::collections::HashSet<String> = configured.iter().map(|(n, _)| n.clone()).collect();
     let pack_pl: std::collections::HashSet<String> = placed.iter().map(|(n, _)| n.clone()).collect();
-    for (n, t) in VANILLA_CONFIGURED {
+    let (vcfg, vpl): (&[(&str, &str)], &[(&str, &str)]) = if use263 {
+        (VANILLA_CONFIGURED_263, VANILLA_PLACED_263)
+    } else {
+        (VANILLA_CONFIGURED, VANILLA_PLACED)
+    };
+    eprintln!("[delegcensus] vanilla table: {}", if use263 { "26.3" } else { "1.21" });
+    for (n, t) in vcfg {
         if !pack_cfg.contains(*n) {
             configured.push(((*n).to_string(), (*t).to_string()));
         }
     }
-    for (n, t) in VANILLA_PLACED {
+    for (n, t) in vpl {
         if !pack_pl.contains(*n) {
             placed.push(((*n).to_string(), (*t).to_string()));
         }
