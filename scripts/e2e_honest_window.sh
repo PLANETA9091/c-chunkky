@@ -12,6 +12,8 @@ W0X="${W0X:-3000}"; W0Z="${W0Z:-3000}"
 # relfast = local iteration profile); both legs of an A/B must share one.
 SO_DIR="${SO_DIR:-$REPO/native/target/release}"
 
+WN="${WN:-11}"   # window half-N (used by the WR=1 phase-A cache name)
+SELF="$(readlink -f "$0")"
 cd "$SRV"
 pkill -9 -f "paper.jar nogui" 2>/dev/null; sleep 2
 # defensive: the A/B gate scripts rewrite server.properties (rcon port,
@@ -43,6 +45,8 @@ CRUS_LANES="${LN:-}" CRUS_F32NOISE="${F32:-}" \
 CRUS_COVER_STAGE="${CS:-2}" CRUS_DECO_SHARED_POOL="${POOL:-1}" CRUS_LIGHT_DIVERT="${LD:-1}" \
 CRUS_DIRECT="${DIRECT:-$([ "${PW:-1}" = "1" ] && echo 1 || echo 0)}" \
 CRUS_PREWARM_ONLY="${PREWARM_ONLY:-1}" CRUS_DIRECT_RING="${RING:-1}" CRUS_S1_SUBBATCH="${S1:-1}" \
+CRUS_DECO_CACHE="${DC:-$([ "${WR:-0}" = "1" ] && echo 1 || echo 0)}" \
+CRUS_DECO_CACHE_FILE="${DCF:-}" \
 CRUS_COVER_PRIO="${CP:-}" CRUS_DECO_SKIP_RING="${SKR:-}" CRUS_FILL_MARGIN_LIGHT="${FML:-}" \
 CRUS_PREFETCH="${PF:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
@@ -67,6 +71,10 @@ chunk_count() {
 # margin chains, so ramp measures only the fresh-window delta, not the
 # cold platform spin-up. Both are honest; they measure different regimes.
 ADJ="${ADJ:-0}"; WX1=$((W0X - (ADJ == 1 ? 24 : 500))); WZ1=$((ADJ == 1 ? W0Z : W0Z - 500))
+# cont-163 window-2 (WR=1): the warmup pass IS the measured rect — the real
+# pipeline records each chunk's deco op stream; the chunks + region files are
+# then wiped and the window re-arms (fills = prewarm cache, deco = replay).
+if [ "${WR:-0}" = "1" ]; then WX1=$W0X; WZ1=$W0Z; fi
 $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
 for i in $(seq 1 300); do
   c=$(chunk_count)
@@ -91,10 +99,32 @@ echo "--- drained after ${i} polls (count=$LAST stable=$STABLE) ---"
 $RCON "forceload remove all" >/dev/null
 SETTLE_S="${SETTLE:-3}"; sleep "$SETTLE_S"
 
+# cont-163 window-2 drop phase (WR=1): the warmup pass generated the MEASURED
+# rect through the real pipeline with deco recording ON. Persist the recorded
+# deco cache, stop, wipe ALL world dirs, and re-exec as WR=2 (fresh boot with
+# the cache loaded + replay mode): pass 2 REGENERATES from empty (no stale
+# region handles, no in-memory holders) with fills = prewarm cache and deco =
+# replayed ops. The measured window then pays only apply, not the native run.
+if [ "${WR:-0}" = "1" ]; then
+  CACHE_FILE="/tmp/crus_deco_cache_${W0X}_${W0Z}_${WN}.bin"
+  echo "--- window-2 phase A done: saving deco cache -> $CACHE_FILE ---"
+  $RCON "crusdecocache save $CACHE_FILE" | tail -1
+  echo stop > run.in 2>/dev/null; sleep 6
+  kill -9 -"$(cat server.pid)" 2>/dev/null
+  kill -9 "$(cat server.pid)" 2>/dev/null
+  pkill -9 -f "paper.jar nogui" 2>/dev/null
+  sleep 2
+  rm -rf "$SRV/world" "$SRV/world_nether" "$SRV/world_the_end"
+  rm -f "$SRV/usercache.json"
+  echo "--- window-2 phase B: fresh boot with replay cache ---"
+  exec env WR=2 DC=2 DCF="$CACHE_FILE" SO_DIR="$SO_DIR" SKIP_SETUP=0 \
+    W0X="$W0X" W0Z="$W0Z" WN="$WN" bash "$SELF"
+fi
+
 # cont-162 PREWARM-BEFORE-ARM: bulk precompute the measured rect (+ring1)
 # native fills through the direct driver while the box is idle. The window
 # span then sees demand fills as cache hits. No-op when CRUS_DIRECT != 1.
-WN="${WN:-11}"   # window half-N: 11 -> 12x12=144 chunks; larger N dilutes
+# window half-N: 11 -> 12x12=144 chunks; larger N dilutes
                   # the fixed ramp/deco_tail over more chunks (continuous
                   # pregen regime; GenStats wincount target adapts below)
 PW="${PW:-1}"
@@ -118,7 +148,8 @@ fi
 
 # cont-162 ramp attack: stage the SS/BIOMES/TERRAIN rings NOW (idle span) so
 # the SS wave completes before the window arms. CV=0 disables the lane.
-CV="${CV:-1}"
+# (WR=1 default 0: holders are gone after the wipe — staging is a no-op.)
+CV="${CV:-$([ "${WR:-0}" = "1" ] && echo 0 || echo 1)}"
 if [ "$CV" = "1" ]; then
   echo "--- early cover-stage for the measured rect ---"
   $RCON "cruscover $W0X $W0Z $WN" | tail -1

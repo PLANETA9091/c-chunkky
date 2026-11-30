@@ -47,6 +47,11 @@ public final class DecoStats {
     static final AtomicLong DELEGATE_COUNT = new AtomicLong();
     /** cont-161: populate() calls skipped by the margin od-skip lane. */
     static final AtomicLong SKIP_COUNT = new AtomicLong();
+    /** cont-163 window-2 deco cache: replayed chunks / cache misses / ops + apply wall. */
+    static final AtomicLong REPLAY_COUNT = new AtomicLong();
+    static final AtomicLong REPLAY_MISS = new AtomicLong();
+    static final AtomicLong REPLAY_OPS = new AtomicLong();
+    static final AtomicLong REPLAY_APPLY = new AtomicLong();
     /** delegate placed-name -> count (dynamic delegate census; reset per dump) */
     static final java.util.concurrent.ConcurrentHashMap<String, Long> DELEGATE_NAMES
             = new java.util.concurrent.ConcurrentHashMap<>();
@@ -117,6 +122,10 @@ public final class DecoStats {
         DELEGATE_TOTAL.set(0);
         DELEGATE_COUNT.set(0);
         SKIP_COUNT.set(0);
+        REPLAY_COUNT.set(0);
+        REPLAY_MISS.set(0);
+        REPLAY_OPS.set(0);
+        REPLAY_APPLY.set(0);
         DELEGATE_NAMES.clear();
         RUN_BY_NAME.clear();
         PLAN_BIOMES.set(0);

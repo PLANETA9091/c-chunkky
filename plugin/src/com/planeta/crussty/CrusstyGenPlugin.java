@@ -32,6 +32,16 @@ public final class CrusstyGenPlugin extends JavaPlugin {
         if (cmd != null) {
             cmd.setExecutor(this);
         }
+        // cont-163 window-2 deco cache boot hook (reflective: NMS companion).
+        // CRUS_DECO_CACHE_FILE set -> load the recorded cache; CRUS_DECO_CACHE
+        // (0/1/2) selects off/record/replay as the session mode.
+        try {
+            Class<?> dd = Class.forName("com.planeta.crussty.DecoDriver");
+            Object r = dd.getMethod("bootInit").invoke(null);
+            getLogger().info("[decocache] " + r);
+        } catch (Throwable t) {
+            getLogger().info("[decocache] bootInit skipped: " + t);
+        }
         // Eager datapack pre-resolve + native biome source swap per world.
         getServer().getPluginManager().registerEvents(listener(), this);
         getLogger().info("CrusstyGen enabled — generator: CrusstyChunkGenerator (noise stage takeover)");
@@ -136,6 +146,28 @@ public final class CrusstyGenPlugin extends JavaPlugin {
                     c = c.getCause();
                 }
                 sender.sendMessage("[CrusstyGen] prewarm failed: " + c);
+            }
+            return true;
+        }
+        if (command.getName().equals("crusdecocache")) {
+            // cont-163 window-2 deco cache control: off|record|replay|flush|stat.
+            // The honest-window WR cycle flips record->replay between the
+            // warmup pass (real pipeline, ops recorded) and the measured
+            // window (replay-only populate). Reflective: DecoDriver is an
+            // NMS companion that may be absent on API-only builds.
+            try {
+                Class<?> dd = Class.forName("com.planeta.crussty.DecoDriver");
+                // join ALL args: save/load take a path argument ("save /tmp/x.bin")
+                String joined = args == null ? null : String.join(" ", args);
+                String r = (String) dd.getMethod("cacheControl", String.class)
+                        .invoke(null, joined);
+                sender.sendMessage("[CrusstyGen] decocache " + r);
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] decocache failed: " + c);
             }
             return true;
         }

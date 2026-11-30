@@ -26,6 +26,10 @@ commands:
     description: cont-162 - fire CoverStage margin staging (SS/BIOMES/TERRAIN rings) for a rect immediately
     usage: /cruscover <cx> <cz> <n>
     permission: crussty.genstats
+  crusdecocache:
+    description: cont-163 - window-2 deco cache control (off|record|replay|flush|stat)
+    usage: /crusdecocache <mode>
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats

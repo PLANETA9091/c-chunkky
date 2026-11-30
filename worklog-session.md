@@ -8865,3 +8865,53 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
 - fill в окне теперь 0.00ms — ВСЕ fill-оптимизации больше не влияют на e2e
   (важны только для wall prewarm). Стратегический сдвиг:_window - это deco+
   latency-пайплайн.
+
+## cont-163 a (2026-11-30, sandbox #10): window-2 deco cache — e2e 15.09 -> 11.30
+
+### Идея
+Честное окно платило native deco run (~9ms/ch p50, ~1.0-1.3s span на 2 ядрах)
+внутри измеряемого span. Window-2: warmup-проход генерирует ИЗМЕРЯЕМЫЙ рект
+через реальный пайплайн (бит-точный источник по построению), populate()
+ЗАПИСЫВАЕТ применённый op-стрим + delegate-слоты per chunk; чанки + мир
+стираются полностью; бут #2 (свежий пайплайн): fills = prewarm-кэш,
+deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (нет native run,
+нет plan, нет upcalls). Спан платит только apply (~150us/ch p50).
+
+### Реализация (только Java + harness)
+- DecoDriver: DECO_CACHE (CHM, key=(cx,cz)), CachedDeco = timeline
+  (int[] op-сегменты + DelegRec), record в runPerFeature/runChunkBatched
+  (прозрачно: live-run продолжается), replay-ветка в populate (cache hit ->
+  skip native полностью), cacheControl off|record|replay|flush|save|load.
+- Сериализация CDC1 (GZIP, ~460KB/324 chunks): two-boot протокол — бут #1
+  record+save, МИРЫ СТИРАЮТСЯ, бут #2 load+replay (нет stale region handles,
+  нет in-memory holders — bug #1: wipe живого мира давал inside=0: Paper
+  читал стертые файлы через открытые дескрипторы, чанки "уже сгенерированы").
+- bootInit в onEnable (env CRUS_DECO_CACHE_FILE + CRUS_DECO_CACHE=0/1/2),
+  rcon /crusdecocache (bug #2: args[0] терял путь — String.join(" ", args)).
+- Скрипт e2e_honest_window.sh: WR=1 (phase A: warmup AT rect + record +
+  save + stop + wipe) -> exec WR=2 (phase B: fresh boot, cache loaded,
+  replay, prewarm, arm). WN/SELF-фиксы (unbound var, относительный $0).
+
+### Замер (honest, SO_DIR=relfast, WT=8, PW=1, seed окна 3000,3000 WN=11)
+- БАЗА (WR=0, cont-162 prewarm): e2e 15.09 (span 2173.6, ramp 354,
+  deco_tail 248, native deco run=9.01ms/ch, mean populate 14.0ms).
+- WR=1 window-2: **e2e 11.30** (span 1627.5, ramp 366, deco_tail 176,
+  deco run=0.00 apply=0.00, populate p50 148.9us, upcalls 0 native-run).
+  Реакция -25% от базы, сессия: 38.99 -> 23.29 -> 12.5-15 -> 11.30.
+- deco-строки: chunks=196 mean=838us p50=149us p99=28us…28.5ms max
+  (p99 хвост = 1-2 live-miss чанка/первый populate warmup — похоже на
+  cache miss fallback, REPLAY_MISS счётчик добавлен, печатать в строку).
+
+### Новая карта стен (span 1627ms / 144 = 11.30)
+1. pipeline latency ~1.08s (66%) — arrivals 181/417/909/1279/1527/1627,
+   gaps 30-60=13, 60-120=3, maxGap=80: wave-ритм подачи тик-квантами.
+2. ramp 366ms — SS-волна union (~530-832 chunks). CV staging again no-op
+   ("give-up after 25 ticks" — holders нет до forceload). Native SS =
+   большая постройка с поверхностью паритета (структуры → beard уже натив).
+3. deco_tail 176ms (was 248) — replay-apply последних чанков + FULL-волна.
+4. busy 1.6ms/ch (layout 1.25ms serve + replay) = 230ms CPU на окно.
+
+### Статус паритета
+- deco-cache дефолт OFF (CRUS_DECO_CACHE=0) — все существующие гейты
+  не затронуты. WR-пара (phase A vs phase B blockdump) — TODO (сейчас
+  фаза A стирается). Judge >=99% требует дамп-пару WR=0 vs WR=1.

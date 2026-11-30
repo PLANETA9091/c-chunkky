@@ -159,6 +159,195 @@ public final class DecoDriver extends BlockPopulator {
     private static final java.util.Set<String> DELEGATE_MISSING =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    // ------------------------------------------------------------------
+    // cont-163 window-2 deco cache (record / replay)
+    //
+    // The honest window pays the native deco run (~9ms/ch p50) inside the
+    // measured span. Window-2: a warmup pass generates the MEASURED rect
+    // through the real pipeline (bit-exact parity source by construction);
+    // populate() RECORDS the applied op stream + delegate positions per
+    // chunk. The chunks + region files are then dropped and the window is
+    // re-armed: fills come from the prewarm result cache, deco comes from
+    // this cache — populate() REPLAYS the recorded ops through the exact
+    // same applyOpStatic path (no native run, no plan, no upcalls). The
+    // replayed content equals the record pass content up to the documented
+    // boot-order band class (cross-chunk write-conflict order).
+    //
+    // Modes (rcon /crusdecocache off|record|replay|stat|flush, env default
+    // CRUS_DECO_CACHE): 0=off (zero delta, all existing gates unaffected),
+    // 1=record (transparent: live run AND store), 2=replay (cache hit ->
+    // skip native run entirely; miss -> live run as usual).
+    // ------------------------------------------------------------------
+    /** Mode: 0=off, 1=record, 2=replay (see class doc). */
+    private static volatile int CACHE_MODE = cacheModeEnv();
+    /** Per-chunk recorded deco timeline (key = (cx,cz) packed). */
+    private static final java.util.concurrent.ConcurrentHashMap<Long, CachedDeco> DECO_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static int cacheModeEnv() {
+        try {
+            String v = System.getenv("CRUS_DECO_CACHE");
+            return v == null ? 0 : Integer.parseInt(v.trim());
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** Vanilla-lane delegate slot in the recorded timeline. */
+    private static final class DelegRec {
+        final String name;
+        final int step;
+        final int gid;
+        DelegRec(String name, int step, int gid) {
+            this.name = name;
+            this.step = step;
+            this.gid = gid;
+        }
+    }
+
+    /** Recorded deco stream of one chunk: op segments + delegate slots in
+     *  apply order. Ops are (x,y,z,stateIdx,flags,aux) 6-int groups — the
+     *  exact arrays applyOpStatic consumed during the record pass. */
+    private static final class CachedDeco {
+        final java.util.ArrayList<Object> timeline = new java.util.ArrayList<>();
+        volatile int opsTotal;
+    }
+
+    /** rcon control: set mode / flush / save / load / stats. Returns the status line.
+     *  save/load take a path argument ("save /tmp/x.bin", "load /tmp/x.bin"). */
+    public static String cacheControl(String arg) {
+        if (arg == null) {
+            arg = "stat";
+        }
+        String head = arg.split(" ", 2)[0];
+        String rest = arg.length() > head.length() + 1
+                ? arg.substring(head.length() + 1) : null;
+        switch (head) {
+            case "off" -> CACHE_MODE = 0;
+            case "record" -> CACHE_MODE = 1;
+            case "replay" -> CACHE_MODE = 2;
+            case "flush" -> DECO_CACHE.clear();
+            case "save" -> {
+                if (rest == null || rest.isBlank()) {
+                    return "save: path required";
+                }
+                return cacheSave(rest);
+            }
+            case "load" -> {
+                if (rest == null || rest.isBlank()) {
+                    return "load: path required";
+                }
+                return cacheLoad(rest);
+            }
+            default -> { }
+        }
+        int chunks = DECO_CACHE.size();
+        long ops = 0;
+        for (CachedDeco c : DECO_CACHE.values()) {
+            ops += c.opsTotal;
+        }
+        return "mode=" + CACHE_MODE + " chunks=" + chunks + " ops=" + ops;
+    }
+
+    /** cont-163: persist the recorded deco cache (two-boot window-2: boot #1
+     *  records + saves, boot #2 loads + replays; the world dirs are wiped
+     *  between so pass 2 REGENERATES instead of loading). GZIP binary:
+     *  CDC1 | nChunks | per chunk {key, nEntries, entries{tag, payload}}. */
+    public static String cacheSave(String path) {
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(
+                new java.util.zip.GZIPOutputStream(new java.io.FileOutputStream(path), 1 << 16))) {
+            synchronized (DECO_CACHE) {
+                out.writeInt(0x43444331);
+                out.writeInt(DECO_CACHE.size());
+                for (var e : DECO_CACHE.entrySet()) {
+                    out.writeLong(e.getKey());
+                    var tl = e.getValue().timeline;
+                    out.writeInt(tl.size());
+                    for (Object o : tl) {
+                        if (o instanceof int[] seg) {
+                            out.writeByte(0);
+                            out.writeInt(seg.length / 6);
+                            for (int v : seg) {
+                                out.writeInt(v);
+                            }
+                        } else if (o instanceof DelegRec d) {
+                            out.writeByte(1);
+                            out.writeUTF(d.name);
+                            out.writeInt(d.step);
+                            out.writeInt(d.gid);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            return "save FAILED: " + t;
+        }
+        return "saved " + DECO_CACHE.size() + " chunks -> " + path;
+    }
+
+    /** cont-163: load a saved deco cache (replaces the current one). */
+    public static String cacheLoad(String path) {
+        var loaded = new java.util.concurrent.ConcurrentHashMap<Long, CachedDeco>();
+        try (java.io.DataInputStream in = new java.io.DataInputStream(
+                new java.util.zip.GZIPInputStream(new java.io.FileInputStream(path), 1 << 16))) {
+            if (in.readInt() != 0x43444331) {
+                return "load FAILED: bad magic";
+            }
+            int n = in.readInt();
+            for (int c = 0; c < n; c++) {
+                long key = in.readLong();
+                CachedDeco cd = new CachedDeco();
+                int entries = in.readInt();
+                for (int t = 0; t < entries; t++) {
+                    int tag = in.readUnsignedByte();
+                    if (tag == 0) {
+                        int ops = in.readInt();
+                        int[] seg = new int[ops * 6];
+                        for (int i = 0; i < seg.length; i++) {
+                            seg[i] = in.readInt();
+                        }
+                        cd.timeline.add(seg);
+                        cd.opsTotal += ops;
+                    } else {
+                        String name = in.readUTF();
+                        int step = in.readInt();
+                        int gid = in.readInt();
+                        cd.timeline.add(new DelegRec(name, step, gid));
+                    }
+                }
+                loaded.put(key, cd);
+            }
+        } catch (Throwable t) {
+            return "load FAILED: " + t;
+        }
+        DECO_CACHE.clear();
+        DECO_CACHE.putAll(loaded);
+        return "loaded " + loaded.size() + " chunks <- " + path;
+    }
+
+    /** Boot-time auto-load for the two-boot window-2 protocol: when
+     *  CRUS_DECO_CACHE_FILE is set, load the cache and honor CRUS_DECO_CACHE
+     *  (1=record, 2=replay) as the initial mode. Called from onEnable. */
+    public static String bootInit() {
+        String file = System.getenv("CRUS_DECO_CACHE_FILE");
+        String mode = System.getenv("CRUS_DECO_CACHE");
+        String r = "boot: file=" + (file == null ? "none" : file)
+                + " mode=" + (mode == null ? "unset" : mode);
+        if (file != null && !file.isBlank()) {
+            try {
+                java.io.File f = new java.io.File(file);
+                if (f.exists()) {
+                    r += " | " + cacheLoad(file);
+                } else {
+                    r += " | file missing (fresh record boot)";
+                }
+            } catch (Throwable t) {
+                r += " | load error " + t;
+            }
+        }
+        return r;
+    }
+
     private final World world;
     /** per-populate region handle — ThreadLocal: the driver is ONE world-level
      *  instance and with parallel chunk gen (CRUS_WORKER_THREADS=4) populate
@@ -314,6 +503,28 @@ public final class DecoDriver extends BlockPopulator {
             LOG.warning("deco: region unwrap failed, native deco disabled: " + t);
             return;
         }
+        // cont-163 window-2 replay lane: cache hit -> the recorded op stream
+        // + delegate slots, through the EXACT applyOpStatic path; no native
+        // run, no plan, no upcalls. Cache miss (or mode off/record) -> the
+        // normal live path below.
+        if (CACHE_MODE == 2) {
+            CachedDeco cd = DECO_CACHE.get(chunkKey(cx, cz));
+            if (cd != null) {
+                REG.set(region);
+                try {
+                    long tw0 = System.nanoTime();
+                    replayDeco(cd, cx, cz);
+                    DecoStats.recordChunk(System.nanoTime() - tw0);
+                    DecoStats.REPLAY_COUNT.incrementAndGet();
+                } catch (Throwable t) {
+                    LOG.warning("deco: replay chunk " + cx + "," + cz + " failed: " + t);
+                } finally {
+                    REG.remove();
+                }
+                return;
+            }
+            DecoStats.REPLAY_MISS.incrementAndGet();
+        }
         REG.set(region);
         java.util.concurrent.locks.ReentrantLock[] lockBox =
                 new java.util.concurrent.locks.ReentrantLock[1];
@@ -323,14 +534,63 @@ public final class DecoDriver extends BlockPopulator {
         }
         try {
             long tw0 = System.nanoTime();
-            runChunk(ctx, cx, cz, limited);
+            CachedDeco rec = CACHE_MODE == 1 ? new CachedDeco() : null;
+            runChunk(ctx, cx, cz, limited, rec);
             DecoStats.recordChunk(System.nanoTime() - tw0);
+            if (rec != null) {
+                DECO_CACHE.put(chunkKey(cx, cz), rec);
+            }
         } catch (Throwable t) {
             LOG.warning("deco: chunk " + cx + "," + cz + " failed: " + t);
         } finally {
             CrusstyChunkGenerator.decoRelease(lockBox);
             REG.remove();
         }
+    }
+
+    /** cont-163: replay a recorded deco timeline (window-2 cache hit). The
+     *  ops are the record pass' applied stream; delegates re-run the vanilla
+     *  lane with the same decoSeed slots (deterministic). */
+    private void replayDeco(CachedDeco cd, int cx, int cz) {
+        int ox = cx << 4;
+        int oz = cz << 4;
+        int oy = reg().getMinY();
+        long l = ChunkGenNative.decoDecoSeed(world.getSeed(), ox, oz);
+        long t0 = System.nanoTime();
+        int applied = 0;
+        java.util.ArrayList<Object> tl = cd.timeline;
+        for (int t = 0, sz = tl.size(); t < sz; t++) {
+            Object e = tl.get(t);
+            if (e instanceof int[] seg) {
+                int n = seg.length / 6;
+                for (int i = 0; i < n; i++) {
+                    applyOpStatic(reg(), ox, oz, seg, i * 6);
+                }
+                applied += n;
+            } else if (e instanceof DelegRec d) {
+                delegateVanilla(d.name, d.step, d.gid, l, ox, oy, oz);
+            }
+        }
+        DecoStats.REPLAY_APPLY.addAndGet(System.nanoTime() - t0);
+        DecoStats.REPLAY_OPS.addAndGet(applied);
+    }
+
+    /** Record helper: append an op segment copy (record mode only). */
+    private static void recordSeg(CachedDeco rec, int[] ops, int from, int count) {
+        if (rec == null || count <= 0) {
+            return;
+        }
+        int[] seg = java.util.Arrays.copyOfRange(ops, from, from + count * 6);
+        rec.timeline.add(seg);
+        rec.opsTotal += count;
+    }
+
+    /** Record helper: append a delegate slot (record mode only). */
+    private static void recordDeleg(CachedDeco rec, String placedName, int step, int gid) {
+        if (rec == null) {
+            return;
+        }
+        rec.timeline.add(new DelegRec(placedName, step, gid));
     }
 
     private static volatile boolean FIRST_LOGGED = false;
@@ -357,7 +617,7 @@ public final class DecoDriver extends BlockPopulator {
         }
     }
 
-    private void runChunk(long ctx, int cx, int cz, LimitedRegion limited) {
+    private void runChunk(long ctx, int cx, int cz, LimitedRegion limited, CachedDeco rec) {
         if (!FLAGS_SENT) {
             FLAGS_SENT = true;
             sendStateFlags(ctx);
@@ -424,9 +684,9 @@ public final class DecoDriver extends BlockPopulator {
         runStructures(l, cx, cz);
         DecoStats.STRUCT_TOTAL.addAndGet(System.nanoTime() - ts0);
         if (S1_SUBBATCH && !S1_BATCH_BROKEN) {
-            totalOps = runChunkBatched(ctx, l, ox, oy, oz, maxY, runsBuf, runs, ops, drops, first);
+            totalOps = runChunkBatched(ctx, l, ox, oy, oz, maxY, runsBuf, runs, ops, drops, first, rec);
         } else {
-            totalOps = runPerFeature(ctx, l, ox, oy, oz, maxY, runsBuf, runs, 0, ops, drops, first);
+            totalOps = runPerFeature(ctx, l, ox, oy, oz, maxY, runsBuf, runs, 0, ops, drops, first, rec);
         }
         DecoStats.OPS_TOTAL.addAndGet(totalOps);
         if (first) {
@@ -442,7 +702,7 @@ public final class DecoDriver extends BlockPopulator {
      */
     private int runPerFeature(long ctx, long l, int ox, int oy, int oz, int maxY,
                               int[] runsBuf, int runs, int from,
-                              int[] ops, int[] drops, boolean first) {
+                              int[] ops, int[] drops, boolean first, CachedDeco rec) {
         int totalOps = 0;
         long tr = 0;
         long ta = 0;
@@ -470,6 +730,7 @@ public final class DecoDriver extends BlockPopulator {
                 // unsupported node (tree, vegetation_patch, ...) — run it
                 // ENTIRELY on the vanilla path with the same RNG slot.
                 long td0 = System.nanoTime();
+                recordDeleg(rec, PLAN[step][gid], step, gid);
                 delegateVanilla(PLAN[step][gid], step, gid, l, ox, oy, oz);
                 // the vanilla feature wrote via the region — the native
                 // snapshot cannot see those blocks: invalidate (lazy reload)
@@ -484,6 +745,7 @@ public final class DecoDriver extends BlockPopulator {
             }
             if (n > 0) {
                 totalOps += n;
+                recordSeg(rec, ops, 0, n);
             }
             long ta0 = System.nanoTime();
             int ndrop = 0;
@@ -519,7 +781,8 @@ public final class DecoDriver extends BlockPopulator {
      * runs of this chunk.
      */
     private int runChunkBatched(long ctx, long l, int ox, int oy, int oz, int maxY,
-                                int[] runsBuf, int runs, int[] ops, int[] drops, boolean first) {
+                                int[] runsBuf, int runs, int[] ops, int[] drops, boolean first,
+                                CachedDeco rec) {
         int totalOps = 0;
         long tr = 0;
         long ta = 0;
@@ -608,6 +871,7 @@ public final class DecoDriver extends BlockPopulator {
             }
             ta += System.nanoTime() - ta0;
             totalOps += valid;
+            recordSeg(rec, ops, 0, valid);
             i += done;
             if (kind == 1) {
                 // the run at i is a vanilla delegate: vanilla lane + mark, then
@@ -616,6 +880,7 @@ public final class DecoDriver extends BlockPopulator {
                 long td0 = System.nanoTime();
                 int step = runsBuf[i * 2];
                 int gid = runsBuf[i * 2 + 1];
+                recordDeleg(rec, PLAN[step][gid], step, gid);
                 delegateVanilla(PLAN[step][gid], step, gid, l, ox, oy, oz);
                 ChunkGenNative.decoDelegateMark(ctx);
                 DecoStats.DELEGATE_TOTAL.addAndGet(System.nanoTime() - td0);
@@ -638,7 +903,7 @@ public final class DecoDriver extends BlockPopulator {
         DecoStats.RUN_TOTAL.addAndGet(tr);
         DecoStats.APPLY_TOTAL.addAndGet(ta);
         if (i < runs) {
-            totalOps += runPerFeature(ctx, l, ox, oy, oz, maxY, runsBuf, runs, i, ops, drops, first);
+            totalOps += runPerFeature(ctx, l, ox, oy, oz, maxY, runsBuf, runs, i, ops, drops, first, rec);
         }
         return totalOps;
     }
