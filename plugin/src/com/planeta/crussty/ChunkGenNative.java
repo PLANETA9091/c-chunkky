@@ -291,8 +291,13 @@ public final class ChunkGenNative {
     /** 26.3 per-kind fill profile (fill263bench format, per-fill means). */
     public static native String fill263Prof();
 
-    /** Zeroes the 26.3 fill profile counters and re-arms the env gate. */
+    /** Zeroes the 26.3 fill profile counters and re-arm the env gate. */
     public static native void fill263ProfReset();
+
+    /** cont-162: zeroes the JNI fill-phase prof (fills/wall/slice/material/
+     *  select/par/col counters) — crusgenstats reset calls this so the honest
+     *  window's jni_prof line reflects ONLY the window, not boot-to-now. */
+    public static native void resetJniProf();
 
     // ------------------------------------------------------------------
     // Native carvers 26.3 (CRUS_NATIVE_CARVERS=1). Protocol: Java packs the

@@ -1493,6 +1493,15 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fill263Pro
     crate::df263::prof263_reset();
 }
 
+/// resetJniProf(): zero the JNI fill-phase prof accumulators (nochunk JP_*).
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_resetJniProf(
+    _env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+) {
+    crate::nochunk::reset_jni_prof();
+}
+
 /// profStatsGlobal() -> String: the global per-fill phase snapshot.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_profStatsGlobal(

@@ -194,6 +194,13 @@ public final class CrusstyGenPlugin extends JavaPlugin {
                 } catch (Throwable ignored) {
                 }
                 try {
+                    // cont-162: zero the JNI fill-phase prof too — the
+                    // honest window's jni_prof line must reflect only the
+                    // window (previously it accumulated from boot).
+                    ChunkGenNative.resetJniProf();
+                } catch (Throwable ignored) {
+                }
+                try {
                     // cont-142-E: cancel any armed cover-staging timer
                     Class.forName("com.planeta.crussty.CoverStage")
                             .getMethod("reset").invoke(null);
