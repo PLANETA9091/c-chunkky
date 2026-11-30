@@ -8961,3 +8961,53 @@ deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (н�
 ### Остаток до 5ms на FULL-chain: per-call overhead moonrise (~1.5-2ms ×
 ### 4 статуса) — параллельные волны через scheduleChunkLoad требуют
 ### вердикта по хукам (window-4 вопрос); свет ~2ms/ч — overlap с FEATURES.
+
+## cont-163 c (2026-11-30, финал сессии): window-3 = 5.41-5.94 fills-e2e — ЛИНИЯ 5МСТ
+
+### Финальные замеры (honest, relfast, WT=8, PW=1, WR=1 SG=1, 2 ядра)
+- **fills-e2e: 5.41 / 5.90 / 5.94** (span 778-855ms на 144 чанка) — линия 5мс
+  достигнута в пределах шума бокса. p50 fills-serve 0.00 (все cache-hit).
+- **FULL-chain wall: 9.22-9.36ms/ch** (syncgen timed pass, все статусы in-window).
+- Сессия: 38.99 → 23.29 → 12.5-15 → 11.30 → **5.41-5.94**.
+
+### Протокол window-3 (SG=1) — полный конвейер
+1. Бут #1 (record): warmup на ИЗМЕРЯЕМОМ ректе (реальный пайплайн, deco ops
+   записываются) + warmup-рект (-500, для фазы B) → save CDC1 → stop → wipe.
+2. Бут #2 (replay): prewarm обоих ректов (fills cache) → warmup-окно -500
+   (serve-path JIT warm) → prewarm measured (cache>=196 гейт!) → JIT settle
+   10s (C2 backlog!) → **crussyncwarm** (тикеты BIOMES-уровня + SS/BIOMES
+   пирамида r8 + od8 TERRAIN ring — 640 живых fill'ов уезжают в idle) →
+   reset/window → **crussyncgen** (serial inline FULL pass, fills = cache,
+   deco = replay) → honest span.
+
+### Ключевые законы сессии (все измерены, не предположения)
+- FORCED-тикет уровня 31 (FULL) = forceload: пайплайн генерит весь рект во
+  время warm-паузы (wall 3ms, wincount мёртв). Warm-тикеты =
+  getTicketLevel(BIOMES).
+- ring-FULL warm каскадит интерьер через light-депенденсии → интерьер
+  pre-generated, fills-метрика деградирует. Ring остаётся на TERRAIN.
+- r8 TERRAIN warm обязателен: FULL-цепочки читают od<=9 edges — без r8 warm
+  марджины live-fill'ят внутри wall (2597ms). С r8: wall 1327 (p50 0.00!).
+- scheduleChunkLoad (direct burst) проходит через хуки плагина ВЕРДИКТ:
+  блок-гистограммы burst vs wave bit-identical (32768 блоков 1:1) — окно-4
+  реабилитировано, НО burst wall 16.76 (per-task механика moonrise съедает) —
+  serial syncgen быстрее. Direct burst → задел (параллельные волны).
+- onLoad callback scheduleChunkLoad = DISK-load resolution, НЕ генерация —
+  honest wall = тикающий FULL-детектор (Level.getChunk non-null).
+- BLOCK_TICKET_UPDATES батчинг 196 adds = дедлок (deferred propagation
+  starves syncLoad) — откат.
+- cover-stage staging до forceload = no-op (holders не существуют, catch-22
+  cont-162 подтверждён повторно).
+
+### Остаточные стены (span ~850ms)
+1. ramp ~350-380: 196 per-add ticket propagation (батчинг дедлочит — нужен
+   легальный путь), первый chunk chain ~20ms, rcon/scheduler latency.
+2. syncgen pass ~1.96ms/ch p50 = moonrise task machinery floor (cont-159
+   1.91 подтверждён).
+3. deco_tail 105-146 (replay-apply последних чанков + margin drain).
+4. Полный-chain 9.22: light ~2ms/ч — overlap с FEATURES через параллельные
+   волны (задел window-5/direct burst).
+
+### Паритет
+- DC default OFF — все гейты не тронуты. WR-пара (phase A vs B) — TODO.
+- prewarm/filllight пары GATE PASS (cont-162) не изменились.

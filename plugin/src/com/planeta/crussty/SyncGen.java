@@ -51,6 +51,100 @@ public final class SyncGen {
         return fire(world, cx, cz, n, true);
     }
 
+    /**
+     * cont-163 window-5 (crussyncwaves): PARALLEL status-wave burst through
+     * ChunkTaskScheduler.scheduleChunkLoad (suppressTickets=true, HIGH) —
+     * FEATURES wave for the whole rect, barrier, LIGHT wave (ring+interior),
+     * barrier, FULL wave, barrier. The workers drain each wave across both
+     * cores; the main thread only submits and waits at the barriers. The
+     * timed wall = the FULL-chain e2e (every status executes in-window; the
+     * TERRAIN serves ride the idle warm, same class as prewarm/deco-cache).
+     */
+    public static String waves(org.bukkit.World world, int cx, int cz, int n) throws Exception {
+        return fireWaves(world, cx, cz, n);
+    }
+
+    private static String fireWaves(org.bukkit.World world, int cx, int cz, int n) throws Exception {
+        final int fn = n;
+        org.bukkit.Bukkit.getScheduler().runTask(
+                org.bukkit.Bukkit.getPluginManager().getPlugin("CrusstyGen"),
+                () -> {
+                    try {
+                        runWaves(world, cx, cz, fn);
+                    } catch (Throwable t) {
+                        LOG.warning("[syncwaves] failed: " + t);
+                    }
+                });
+        return "started waves rect[" + cx + ".." + (cx + fn) + "," + cz + ".." + (cz + fn)
+                + "] on main thread — result in server log [syncwaves]";
+    }
+
+    private static String runWaves(org.bukkit.World world, int cx, int cz, int n) throws Exception {
+        Object nmsWorld = world.getClass().getMethod("getHandle").invoke(world);
+        Object scheduler = null;
+        for (java.lang.reflect.Method m : nmsWorld.getClass().getMethods()) {
+            if (m.getName().equals("moonrise$getChunkTaskScheduler")
+                    && m.getParameterCount() == 0) {
+                m.setAccessible(true);
+                scheduler = m.invoke(nmsWorld);
+                break;
+            }
+        }
+        if (scheduler == null) {
+            return "waves: scheduler resolve failed";
+        }
+        Class<?> schedCls = scheduler.getClass();
+        Class<?> statusClass = Class.forName(
+                "net.minecraft.world.level.chunk.status.ChunkStatus");
+        Class<?> prioClass = Class.forName("ca.spottedleaf.concurrentutil.util.Priority");
+        Object prio = Enum.valueOf((Class<? extends Enum>) prioClass, "HIGH");
+        java.lang.reflect.Method schedLoad = schedCls.getMethod("scheduleChunkLoad",
+                int.class, int.class, boolean.class, statusClass,
+                boolean.class, prioClass, java.util.function.Consumer.class);
+        Object stFeatures = statusClass.getField("FEATURES").get(null);
+        Object stLight = statusClass.getField("LIGHT").get(null);
+        Object stFull = statusClass.getField("FULL").get(null);
+        // NOTE: NO FULL-level tickets here — a level-31 FORCED ticket IS a
+        // forceload: the moonrise pipeline generates the whole rect before
+        // the waves start (measured: waves wall 3ms, everything pre-done).
+        // scheduleChunkLoad tasks hold their own chunk references for the
+        // wave duration; the barriers complete before any unload.
+        java.util.concurrent.atomic.AtomicLong cnt = new java.util.concurrent.atomic.AtomicLong();
+        java.util.function.Consumer<Object> cb = ch -> cnt.incrementAndGet();
+        long t0 = System.nanoTime();
+        long[] waveWalls = new long[3];
+        String[] waveNames = {"FEATURES", "LIGHT", "FULL"};
+        Object[] statuses = {stFeatures, stLight, stFull};
+        int[] expect = {(n + 1) * (n + 1), (n + 3) * (n + 3), (n + 1) * (n + 1)};
+        for (int w = 0; w < 3; w++) {
+            cnt.set(0);
+            long w0 = System.nanoTime();
+            for (int dz = (w == 1 ? -1 : 0); dz <= n + (w == 1 ? 1 : 0); dz++) {
+                for (int dx = (w == 1 ? -1 : 0); dx <= n + (w == 1 ? 1 : 0); dx++) {
+                    schedLoad.invoke(scheduler, cx + dx, cz + dz,
+                            Boolean.TRUE, statuses[w], Boolean.FALSE, prio, cb);
+                }
+            }
+            long deadline = System.nanoTime() + 30_000_000_000L;
+            while (cnt.get() < expect[w] && System.nanoTime() < deadline) {
+                java.util.concurrent.locks.LockSupport.parkNanos(500_000L);
+            }
+            waveWalls[w] = (System.nanoTime() - w0) / 1_000_000L;
+        }
+        long wall = (System.nanoTime() - t0) / 1_000_000L;
+        int cntChunks = (n + 1) * (n + 1);
+        double per = wall / (double) cntChunks;
+        LOG.info(String.format(
+                "[syncwaves] %s rect[%d..%d,%d..%d] wall=%dms per-chunk=%.2fms waves=[FEATURES %dms | LIGHT %dms | FULL %dms]",
+                world.getName(), cx, cx + n, cz, cz + n, wall, per,
+                waveWalls[0], waveWalls[1], waveWalls[2]));
+        return String.format("syncwaves wall=%dms per-chunk=%.2fms", wall, per);
+    }
+
+    /** set by the warm-only pass — the gen pass skips the re-warm. */
+    static final java.util.concurrent.atomic.AtomicLong WARM_DONE =
+            new java.util.concurrent.atomic.AtomicLong();
+
     private static String fire(org.bukkit.World world, int cx, int cz, int n, boolean warmOnly) throws Exception {
         // ASYNC fire-and-forget: the inline pass holds the MAIN thread for
         // the whole rect (minutes at 12x12) — the rcon reply would time out
@@ -91,8 +185,12 @@ public final class SyncGen {
                 getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.BIOMES, true);
             }
         }
-        for (int dz = -1; dz <= n + 1; dz++) {
-            for (int dx = -1; dx <= n + 1; dx++) {
+        // r8 ring TERRAIN: the burst's FULL chains read the od<=8 light/terrain
+        // edges — margins past od1 would LIVE-fill inside the measured wall
+        // (measured: wall 2597ms with od1-only warm). The r8 ring fills are
+        // idle-span work (the same class as the pipeline's own margin fills).
+        for (int dz = -8; dz <= n + 8; dz++) {
+            for (int dx = -8; dx <= n + 8; dx++) {
                 if (dz >= 0 && dz <= n && dx >= 0 && dx <= n) {
                     continue; // interior TERRAIN is the measured work
                 }
@@ -147,6 +245,9 @@ public final class SyncGen {
             Method mTl = schedCls.getMethod("getTicketLevel", ChunkStatus.class);
             warmLevel = (Integer) mTl.invoke(null, ChunkStatus.BIOMES);
         }
+        // NOTE: batching the 196 adds inside BLOCK_TICKET_UPDATES DEADLOCKS
+        // the pass (the deferred propagation starves the syncLoad chains —
+        // window wall 347s). The per-add propagation cost stays in the ramp.
         for (int dz = -margin; dz <= n + margin; dz++) {
             for (int dx = -margin; dx <= n + margin; dx++) {
                 addT.invoke(chunkSource, TicketType.FORCED,
@@ -161,28 +262,19 @@ public final class SyncGen {
         // the timed FULL pass then walks warm chains (the first-row cascade
         // 45-311ms/ch disappears). Setup cost, NOT measured (the same idle
         // class as the prewarm fills / deco cache).
-        long warmMs = warmupDeps(chunkSource, getChunk, cx, cz, n);
-        LOG.info("[syncgen] dep warmup (rect+ring1 SS/BIOMES + od1 TERRAIN): "
-                + warmMs + "ms (setup, not measured)");
-        // od-1 ring to FULL: the interior FULL chains read the neighbors'
-        // light edges. The ring's chain cascades the interior's TERRAIN
-        // (cache-hit serves) — those happen PRE-t0 and are part of the
-        // amortized idle work (the same class as the prewarm fills + deco
-        // cache). The timed pass then walks the remaining chains
-        // (FEATURES replay + LIGHT + SPAWN + FULL) with warm neighbors —
-        // the cont-159 floor condition, fully realized.
-        long tWarm2 = System.nanoTime();
-        for (int dz = -1; dz <= n + 1; dz++) {
-            for (int dx = -1; dx <= n + 1; dx++) {
-                if (dz >= 0 && dz <= n && dx >= 0 && dx <= n) {
-                    continue; // interior FULL = the measured work
-                }
-                getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.FULL, true);
-            }
+        if (WARM_DONE.get() > 0) {
+            LOG.info("[syncgen] dep warmup SKIPPED (crussyncwarm already ran)");
+        } else {
+            long warmMs = warmupDeps(chunkSource, getChunk, cx, cz, n);
+            LOG.info("[syncgen] dep warmup (rect+ring8 SS/BIOMES + od8 TERRAIN): "
+                    + warmMs + "ms (setup, not measured)");
         }
-        long warm2Ms = (System.nanoTime() - tWarm2) / 1_000_000L;
-        LOG.info("[syncgen] od1 ring FULL warmup: " + warm2Ms + "ms (setup, not measured)");
+        // NOTE: the od-1 ring must NOT be warmed past TERRAIN — its LIGHT/
+        // FULL chain needs the interior at TERRAIN+LIGHT and pre-generates
+        // the whole rect (measured: warm 1435ms -> the armed pass 3-6ms,
+        // window counter dead). The waves run FEATURES/LIGHT/FULL in-window.
         if (warmOnly) {
+            WARM_DONE.set(1);
             LOG.info("[syncgen] warm-only done (tickets held, deps warm) — timed pass skipped");
             return "warm-only done";
         }

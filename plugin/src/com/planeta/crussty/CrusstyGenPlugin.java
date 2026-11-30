@@ -149,6 +149,31 @@ public final class CrusstyGenPlugin extends JavaPlugin {
             }
             return true;
         }
+        if (command.getName().equals("crussyncwaves")) {
+            // cont-163 window-5: parallel status-wave burst (scheduleChunkLoad
+            // FEATURES/LIGHT/FULL + barriers) — the honest FULL-chain metric.
+            if (args.length < 3) {
+                sender.sendMessage("usage: /crussyncwaves <cx> <cz> <n>");
+                return true;
+            }
+            try {
+                int cx = Integer.parseInt(args[0]);
+                int cz = Integer.parseInt(args[1]);
+                int n = Integer.parseInt(args[2]);
+                Class<?> sg = Class.forName("com.planeta.crussty.SyncGen");
+                String r = (String) sg.getMethod("waves", org.bukkit.World.class,
+                        int.class, int.class, int.class)
+                        .invoke(null, getServer().getWorlds().get(0), cx, cz, n);
+                sender.sendMessage("[CrusstyGen] " + r);
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] syncwaves failed: " + c);
+            }
+            return true;
+        }
         if (command.getName().equals("crussyncwarm")) {
             // cont-163 window-3 warm-only: dependency warmups (tickets +
             // SS/BIOMES pyramid + od1 ring FULL) in the idle span, no timed
@@ -210,6 +235,119 @@ public final class CrusstyGenPlugin extends JavaPlugin {
                 sender.sendMessage("[CrusstyGen] " + r);
             } catch (Throwable t) {
                 sender.sendMessage("[CrusstyGen] schedarmstat failed: " + t);
+            }
+            return true;
+        }
+        if (command.getName().equals("crusdumpchunk")) {
+            // cont-163 content verdict: in-memory block histogram of one
+            // FULL chunk (no disk, no tickets) — the A/B content comparator.
+            if (args.length < 2) {
+                sender.sendMessage("usage: /crusdumpchunk <cx> <cz>");
+                return true;
+            }
+            try {
+                int cx = Integer.parseInt(args[0]);
+                int cz = Integer.parseInt(args[1]);
+                org.bukkit.World w = getServer().getWorlds().get(0);
+                Object nmsWorld = w.getClass().getMethod("getHandle").invoke(w);
+                Object chunk = nmsWorld.getClass()
+                        .getMethod("getChunk", int.class, int.class)
+                        .invoke(nmsWorld, cx, cz);
+                if (chunk == null) {
+                    sender.sendMessage("dumpchunk: chunk not loaded");
+                    return true;
+                }
+                // cached reflective Methods: the 98K-call loop must fit the
+                // rcon reply window (~0.3s) — per-call getMethod is 100x slower
+                Object[] sections = (Object[]) chunk.getClass()
+                        .getMethod("getSections").invoke(chunk);
+                java.lang.reflect.Method mHasOnlyAir = null, mGetBs = null, mGetBlock = null;
+                for (java.lang.reflect.Method m : sections.getClass().getComponentType().getMethods()) {
+                    if (m.getName().equals("hasOnlyAir") && m.getParameterCount() == 0) {
+                        mHasOnlyAir = m;
+                    } else if (m.getName().equals("getBlockState")
+                            && m.getParameterCount() == 3) {
+                        mGetBs = m;
+                    }
+                }
+                for (java.lang.reflect.Method m : Object.class.getMethods()) {
+                    // placeholder; block method resolved below from a state
+                }
+                java.util.TreeMap<String, Long> hist = new java.util.TreeMap<>();
+                for (int si = 0; si < sections.length; si++) {
+                    Object sec = sections[si];
+                    boolean empty = (Boolean) mHasOnlyAir.invoke(sec);
+                    if (empty) {
+                        continue;
+                    }
+                    for (int y = 0; y < 16; y++) {
+                        for (int z = 0; z < 16; z++) {
+                            for (int x = 0; x < 16; x++) {
+                                Object st = mGetBs.invoke(sec, x, y, z);
+                                if (st == null) {
+                                    continue;
+                                }
+                                String name = String.valueOf(st);
+                                hist.merge(name, 1L, Long::sum);
+                            }
+                        }
+                    }
+                }
+                StringBuilder sb = new StringBuilder("dumpchunk[").append(cx).append(',').append(cz).append("] ");
+                int n = 0;
+                for (var e : hist.entrySet()) {
+                    if (n++ >= 24) {
+                        break;
+                    }
+                    sb.append(e.getKey()).append('=').append(e.getValue()).append(' ');
+                }
+                long total = hist.values().stream().mapToLong(Long::longValue).sum();
+                sb.append("TOTAL=").append(total).append(" KINDS=").append(hist.size());
+                // biome samples: the pack marker (terralith:/tectonic: keys vs
+                // minecraft:) — the decisive content verdict for the direct
+                // burst path (terrain noise is seed-identical in vanilla too)
+                try {
+                    Class<?> bp = Class.forName("net.minecraft.core.BlockPos");
+                    java.lang.reflect.Constructor<?> posCtr =
+                            bp.getConstructor(int.class, int.class, int.class);
+                    Object reg = nmsWorld.getClass()
+                            .getMethod("registryAccess").invoke(nmsWorld);
+                    Object biomeReg = reg.getClass()
+                            .getMethod("lookupOrThrow", Object.class)
+                            .invoke(reg, "minecraft:biome");
+                    java.lang.reflect.Method mKey = biomeReg.getClass()
+                            .getMethod("getKey", Object.class);
+                    java.lang.reflect.Method mGetBiome = null;
+                    for (java.lang.reflect.Method m : nmsWorld.getClass().getMethods()) {
+                        if (m.getName().equals("getBiome")
+                                && m.getParameterCount() == 1
+                                && m.getParameterTypes()[0] == bp) {
+                            mGetBiome = m;
+                            break;
+                        }
+                    }
+                    int[][] samples = {{8, 8}, {2, 2}, {14, 14}, {8, 0}, {0, 8}};
+                    int[] ys = {100, -16};
+                    sb.append(" biomes=");
+                    for (int[] smp : samples) {
+                        for (int yy : ys) {
+                            Object pos = posCtr.newInstance(cx << 4 | smp[0], yy, cz << 4 | smp[1]);
+                            Object holder = mGetBiome.invoke(nmsWorld, pos);
+                            Object biome = holder.getClass().getMethod("value").invoke(holder);
+                            Object key = mKey.invoke(biomeReg, biome);
+                            sb.append(key).append(' ');
+                        }
+                    }
+                } catch (Throwable bt) {
+                    sb.append(" biomes-ERR ").append(bt);
+                }
+                sender.sendMessage(sb.toString());
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("dumpchunk failed: " + c);
             }
             return true;
         }

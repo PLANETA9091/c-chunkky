@@ -90,6 +90,11 @@ public final class CoverStage {
     /** direct-arm completion counters (crusschedarm). */
     static final java.util.concurrent.atomic.AtomicLong SCHED_DONE = new java.util.concurrent.atomic.AtomicLong();
     static final java.util.concurrent.atomic.AtomicLong SCHED_EXPECTED = new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong SCHED_T0 = new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong SCHED_LAST = new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong SCHED_FULL = new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong FULL_WALL_DONE = new java.util.concurrent.atomic.AtomicLong();
+    static volatile org.bukkit.scheduler.BukkitTask FULL_POLL;
     private static volatile org.bukkit.plugin.java.JavaPlugin PLUGIN;
     private static volatile org.bukkit.scheduler.BukkitTask TIMER;
 
@@ -452,6 +457,13 @@ public final class CoverStage {
                     LOG.warning("[schedarm] scheduler resolve failed");
                     return;
                 }
+                // cont-163 window-5: the onLoad callbacks fire on the DISK
+                // load resolution, NOT the generation completion — the honest
+                // wall = the tick-poll of the actual FULL-ness of all rect
+                // chunks (Level.getChunk(x,z) returns the LevelChunk only at
+                // FULL). The moonrise dependency system deduplicates the
+                // shared neighbor chains; the tasks drain in parallel.
+                final long t0 = System.nanoTime();
                 java.util.function.Consumer<Object> cb = ch -> SCHED_DONE.incrementAndGet();
                 for (int dz = 0; dz <= fn; dz++) {
                     for (int dx = 0; dx <= fn; dx++) {
@@ -460,6 +472,50 @@ public final class CoverStage {
                                 PRIO_HIGHEST, cb);
                     }
                 }
+                SCHED_T0.set(t0);
+                // tick-poll: when every rect chunk is a FULL LevelChunk, the
+                // wall lands in SCHED_LAST (the honest metric)
+                Object nmsWorld2 = null;
+                try {
+                    nmsWorld2 = w.getClass().getMethod("getHandle").invoke(w);
+                } catch (Throwable ignored) {
+                }
+                final Object[] fw = {nmsWorld2};
+                final int[][] rect = new int[(fn + 1) * (fn + 1)][];
+                int ri = 0;
+                for (int dz = 0; dz <= fn; dz++) {
+                    for (int dx = 0; dx <= fn; dx++) {
+                        rect[ri++] = new int[]{frx + dx, frz + dz};
+                    }
+                }
+                FULL_POLL = org.bukkit.Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+                    try {
+                        java.lang.reflect.Method mGetChunkAt = fw[0].getClass()
+                                .getMethod("getChunk", int.class, int.class);
+                        int full = 0;
+                        for (int[] c : rect) {
+                            if (mGetChunkAt.invoke(fw[0], c[0], c[1]) != null) {
+                                full++;
+                            }
+                        }
+                        SCHED_FULL.set(full);
+                        if (full >= rect.length) {
+                            SCHED_LAST.set(System.nanoTime());
+                            org.bukkit.scheduler.BukkitTask self = FULL_POLL;
+                            if (self != null) {
+                                self.cancel();
+                                FULL_POLL = null;
+                            }
+                            LOG.info(String.format("[schedarm] FULL wall=%dms per-chunk=%.2f over %d chunks",
+                                    (SCHED_LAST.get() - SCHED_T0.get()) / 1_000_000L,
+                                    (SCHED_LAST.get() - SCHED_T0.get()) / 1_000_000.0 / rect.length,
+                                    rect.length));
+                            FULL_WALL_DONE.set(1);
+                        }
+                    } catch (Throwable t2) {
+                        LOG.warning("[schedarm] poll failed: " + t2);
+                    }
+                }, 1L, 1L);
                 lastStage = "directArm submitted " + SCHED_EXPECTED.get() + " FULL chains";
                 LOG.info("[schedarm] " + lastStage);
             } catch (Throwable t) {
@@ -469,9 +525,16 @@ public final class CoverStage {
         });
     }
 
-    /** crusschedarm completion probe. */
+    /** crusschedarm completion probe: FULL-ness + the honest FULL wall (ms). */
     public static String schedStat() {
-        return "schedarm done=" + SCHED_DONE.get() + "/" + SCHED_EXPECTED.get();
+        long t0 = SCHED_T0.get();
+        long last = SCHED_LAST.get();
+        long wallMs = (t0 > 0 && last > t0 && FULL_WALL_DONE.get() > 0)
+                ? (last - t0) / 1_000_000L : -1;
+        return "schedarm done=" + SCHED_DONE.get() + "/" + SCHED_EXPECTED.get()
+                + " full=" + SCHED_FULL.get() + "/" + SCHED_EXPECTED.get()
+                + " wall=" + wallMs + "ms per-chunk="
+                + (wallMs > 0 ? String.format("%.2f", wallMs / (double) SCHED_EXPECTED.get()) : "-");
     }
 
     /** crussyncgen-free diagnostics: appended to the crusgenstats tail by

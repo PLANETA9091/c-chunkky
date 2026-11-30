@@ -266,6 +266,12 @@ if [ "${SG:-0}" = "1" ]; then
   # by the syncgen pass itself.
   echo "--- window-3: crussyncgen arm (inline full-chain) ---"
   $RCON "crussyncgen $W0X $W0Z $WN" >/dev/null
+elif [ "${SG:-0}" = "3" ]; then
+  # cont-163 window-5: parallel status-wave burst (scheduleChunkLoad
+  # FEATURES/LIGHT/FULL + main-thread barriers) — the honest FULL-chain
+  # metric. The wall comes from the [syncwaves] log line.
+  echo "--- window-5: crussyncwaves arm (parallel waves) ---"
+  $RCON "crussyncwaves $W0X $W0Z $WN" >/dev/null
 elif [ "${SG:-0}" = "2" ]; then
   # cont-163 window-4: direct burst of the rect's FULL-chain gen targets
   # straight into the moonrise AreaDependentQueue (scheduleChunkLoad,

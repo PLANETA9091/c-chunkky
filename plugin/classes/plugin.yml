@@ -42,6 +42,14 @@ commands:
     description: cont-163 window-3 - dependency warmup only (no timed pass), idle span
     usage: /crussyncwarm <cx> <cz> <n>
     permission: crussty.genstats
+  crusdumpchunk:
+    description: cont-163 - in-memory block histogram of one FULL chunk (content A/B verdict)
+    usage: /crusdumpchunk <cx> <cz>
+    permission: crussty.genstats
+  crussyncwaves:
+    description: cont-163 window-5 - parallel status-wave burst (FEATURES/LIGHT/FULL via scheduleChunkLoad)
+    usage: /crussyncwaves <cx> <cz> <n>
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats
