@@ -27,7 +27,7 @@ mkdir -p world/datapacks
 cp -f "$REPO/server_datapacks/01_tectonic.zip" world/datapacks/01_tectonic.dpz
 cp -f "$REPO/server_datapacks/02_terralith.zip" world/datapacks/02_terralith.dpz
 
-WT="${CRUS_WORKER_THREADS:-$(( $(nproc) + 1 ))}"
+WT="${CRUS_WORKER_THREADS:-8}"
 PGEN_YML=config/paper-global.yml
 [ -f "$PGEN_YML" ] && sed -i -E "s/^([[:space:]]*)worker-threads:.*$/\1worker-threads: ${WT}/" "$PGEN_YML"
 

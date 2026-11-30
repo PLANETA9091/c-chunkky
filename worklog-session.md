@@ -8815,3 +8815,53 @@ Q6 — главный фронт до 5ms (cover->100% + busy<=10 — см. cont
 - N=24 window stall (WN=23) recorded: fill runs (jni fills=625) but zero
   in-window records — the 24x24 window never generates; needs a dedicated
   diagnosis pass before large-window dilution can pay ramp/tail.
+
+## cont-162 c (2026-11-30, sandbox #9): prewarm архитектура рабочая; freeze batch lane включён; стены до 5ms пересчитаны
+
+### Состояние
+- Честное окно 12x12: 23.4 (cont-161) -> 12.5-15.5, медиана ~13.4 @ WT=8 PW=1.
+- Сессия восстановлена после recycle #9 (recover_all.sh + cargo registry rebuild +
+  relfast rebuild + plugin rebuild — явный javac binary вместо java -m launcher,
+  который падал "class file version 69/65").
+- WT-матрица (PW=1): 2 ~14.9 / 4 ~14 / 8 12.5-13.8 / 12 13.4 / 16 13.1-15.3 /
+  24 13.6 / 32 14.4 — 8 фиксируется дефолтом harness (box noise ±15%).
+- ADJ=1 повторно хуже (ramp 564). WN=13: 13.43 (нет разжижения — latency/ch
+  константа), WN=19 stall (большие окна не генерируются — известное ограничение).
+
+### Пайплайн-зазор (главная стена, ~7ms/ч)
+- winhist (WT=8): приходы 10%=139 25%=437 50%=1018 75%=1385; gaps <=5=76,
+  5-15=30, 15-30=19, 30-60=11, 60-120=7, maxGap=98 — взрывы + тик-выравненные
+  паузы. CPU-атрибуция: Server 1.06s/90s (probe wall завышен), воркеры idle,
+  cover 4-8%. Пайплайн latency-bound: moonrise подаёт задачи в ритме тиков.
+- cruscover (ранний CoverStage staging) бесполезен: beginChunkLoadForNonFullSync
+  требует holder'ов (только с тикетами) — staging до forceloadа не стартует.
+
+### Freeze batch lane (исправление cont-157 в проде)
+- snap-обёртка ChunkLevel НЕ переопределяла freeze_checks_chunk (DecoLevelExt) —
+  prod всегда шёл по trait-default 256-crossing loop; batch mid резолвился, но
+  был мёртв (freeze=0/0 диагностика). Fix: форвардинг в inner (1 crossing).
+- biome-cap skip в freezeChecksBatch: temp>=0.15 / !precip => вердикт ровно 0
+  до любых обращений (климат-константы) — skip per column. FAIL OPEN (cap=3).
+  batch 41.5ms/520 = 80us/call = 0.31us/колонку (было ~4-11us).
+- ВАЖНО: cap-запрос по РЕАЛЬНОМУ top y (биомы меняются по Y — sea-level проба
+  разошлась бы). run-top freeze 336ms = loaded-CFS внутри JNI-вызова.
+
+### Паритет
+- prewarm-пара GATE PASS (cache handoff vs live): строгие материалы bit-equal,
+  дельты deco-класса внутри live boot-band (CLAY 1214 SAND 315 WATER 257
+  GRASS 94 STONE 366 DIRT 398 — carvebase cb-дампы).
+- Гейт-фикс: band теперь читается для carvers/prewarm/filllight (раньше
+  carvebase сравнивал несвежие ab_* файлы — фиктивное измерение band).
+
+### Стены до 5ms (пересчёт при span ~1.8s)
+1. deco run 7.7ms/ч (196x8/2 = 0.78s span, 41%) — следующий большой рычаг:
+   batch-deco precompute (deco plan+run в драйвере против native-копий,
+   в окне только apply 0.65ms) — большая постройка (BatchLevel native impl).
+2. pipeline latency ~0.55s span — moonrise тик-ритм подачи задач; рычаги:
+   меньше статусов в цепочке нельзя (pyramid), больше воркеров уже насытило.
+3. ramp 350ms — SS-волна (529 SS r11 ~7 тиков); нативный SS — отдельная большая
+   постройка с поверхностью паритета.
+4. deco_tail 170-450ms — последний deco-волна окна.
+- fill в окне теперь 0.00ms — ВСЕ fill-оптимизации больше не влияют на e2e
+  (важны только для wall prewarm). Стратегический сдвиг:_window - это deco+
+  latency-пайплайн.
