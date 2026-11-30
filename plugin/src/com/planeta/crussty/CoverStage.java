@@ -84,6 +84,12 @@ public final class CoverStage {
     private static Object PRIO;                  // Priority constant
     private static Object PRIO_LOW;              // Priority.LOW (demotion pass)
     private static Object PRIO_HIGH;             // Priority.HIGH (window promotion)
+    private static Object PRIO_HIGHEST;          // Priority.HIGHEST (direct arm)
+    private static Object ST_FULL;               // ChunkStatus.FULL (direct arm)
+    private static Method mSchedLoad;            // scheduleChunkLoad(x,z,suppressTickets,toStatus,interactive,prio,cb)
+    /** direct-arm completion counters (crusschedarm). */
+    static final java.util.concurrent.atomic.AtomicLong SCHED_DONE = new java.util.concurrent.atomic.AtomicLong();
+    static final java.util.concurrent.atomic.AtomicLong SCHED_EXPECTED = new java.util.concurrent.atomic.AtomicLong();
     private static volatile org.bukkit.plugin.java.JavaPlugin PLUGIN;
     private static volatile org.bukkit.scheduler.BukkitTask TIMER;
 
@@ -139,9 +145,23 @@ public final class CoverStage {
      *  arms the rect (window command). The forceload command lands one rcon
      *  round-trip later, so a 2-tick retry timer wins the race and stages as
      *  soon as the ticket pass has created the margin holders. */
+    /** window-3: stage the interior SS/BIOMES too (SyncGen inline pass). */
+    private static volatile boolean SYNC_INTERIOR = false;
+
     public static void onWindowArmed(org.bukkit.plugin.java.JavaPlugin plugin,
                                      World world, int rx, int rz, int n) {
+        onWindowArmed(plugin, world, rx, rz, n, false);
+    }
+
+    /**
+     * syncInterior=true (cont-163 window-3): additionally stage the window
+     * interior's SS/BIOMES dependency statuses (SyncGen mode — the inline
+     * full-chain pass then starts warm instead of cascading the first row).
+     */
+    public static void onWindowArmed(org.bukkit.plugin.java.JavaPlugin plugin,
+                                     World world, int rx, int rz, int n, boolean syncInterior) {
         PLUGIN = plugin;
+        SYNC_INTERIOR = syncInterior;
         cancelTimer();
         int st = stage();
         if (st <= 0 || world == null) {
@@ -176,11 +196,27 @@ public final class CoverStage {
                 int ox = dx < 0 ? -dx : Math.max(0, dx - n);
                 int oz = dz < 0 ? -dz : Math.max(0, dz - n);
                 int od = Math.max(ox, oz);
-                if (od == 0 || od > SS_RING) {
-                    continue; // interior (window's own tickets) or beyond r8 drag
+                if (od > SS_RING) {
+                    continue; // beyond r8 drag
+                }
+                if (od == 0 && !syncInterior) {
+                    continue; // window interior (its own tickets own the fills)
                 }
                 Object status;
-                if (st >= 5 && od <= 1) {
+                if (od == 0) {
+                    // cont-163 window-3 (syncInterior): stage the CHEAP
+                    // dependency statuses of the INTERIOR — SS+REF+BIOMES —
+                    // so the inline full-chain pass (SyncGen) starts warm.
+                    // TERRAIN of the interior is NOT staged: the measured
+                    // fills ARE the window.
+                    if (st >= 2) {
+                        status = ST_BIOMES;
+                        bioCount++;
+                    } else {
+                        status = ST_SS;
+                        ssCount++;
+                    }
+                } else if (st >= 5 && od <= 1) {
                     // cont-161 stage 5: FEATURES od<=1 staging — the ring
                     // whose deco WRITES the window. Queue it with the
                     // margin pass so edge deco runs concurrently with the
@@ -189,6 +225,8 @@ public final class CoverStage {
                     // already tolerate (per-chunk RNG is independent).
                     status = ST_FEATURES;
                     ssCount++; // reuse the counter slot for the stat line
+                } else if (od == 0) {
+                    continue;
                 } else if (st >= 2 && od <= TERRAIN_RING) {
                     status = ST_TERRAIN;
                     terCount++;
@@ -386,6 +424,56 @@ public final class CoverStage {
         }
     }
 
+    /**
+     * cont-163 window-4 (direct arm): bypass the ticket-propagation pacing
+     * entirely — burst the whole rect's FULL-chain gen targets straight into
+     * the moonrise AreaDependentQueue via scheduleChunkLoad(FULL,
+     * suppressTickets=true, HIGHEST). The propagation (per-tick rhythm) was
+     * the window's pacing wall; the direct burst submits all 144 chains
+     * immediately and the workers drain them at full rate. The completion
+     * consumer counts FULL arrivals (SCHED_DONE) for the rcon probe.
+     * MUST run on the main thread (holder/task creation).
+     */
+    public static void directArm(org.bukkit.plugin.java.JavaPlugin plugin,
+                                 World world, int rx, int rz, int n) {
+        PLUGIN = plugin;
+        if (!initHandles()) {
+            lastStage = "broken (reflection init failed)";
+            return;
+        }
+        SCHED_EXPECTED.set((long) (n + 1) * (n + 1));
+        SCHED_DONE.set(0);
+        final World w = world;
+        final int frx = rx, frz = rz, fn = n;
+        org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
+            try {
+                Object scheduler = schedulerFor(w);
+                if (scheduler == null) {
+                    LOG.warning("[schedarm] scheduler resolve failed");
+                    return;
+                }
+                java.util.function.Consumer<Object> cb = ch -> SCHED_DONE.incrementAndGet();
+                for (int dz = 0; dz <= fn; dz++) {
+                    for (int dx = 0; dx <= fn; dx++) {
+                        mSchedLoad.invoke(scheduler, frx + dx, frz + dz,
+                                Boolean.TRUE, ST_FULL, Boolean.FALSE,
+                                PRIO_HIGHEST, cb);
+                    }
+                }
+                lastStage = "directArm submitted " + SCHED_EXPECTED.get() + " FULL chains";
+                LOG.info("[schedarm] " + lastStage);
+            } catch (Throwable t) {
+                broken = true;
+                LOG.warning("[schedarm] burst failed: " + t);
+            }
+        });
+    }
+
+    /** crusschedarm completion probe. */
+    public static String schedStat() {
+        return "schedarm done=" + SCHED_DONE.get() + "/" + SCHED_EXPECTED.get();
+    }
+
     /** crussyncgen-free diagnostics: appended to the crusgenstats tail by
      *  CrusstyGenPlugin (reflective, like LightDivert.statsLine). */
     public static String statsLine() {
@@ -470,6 +558,12 @@ public final class CoverStage {
                 PRIO = p;
                 PRIO_LOW = Enum.valueOf((Class<? extends Enum>) prioClass, "LOW");
                 PRIO_HIGH = Enum.valueOf((Class<? extends Enum>) prioClass, "HIGH");
+                PRIO_HIGHEST = Enum.valueOf((Class<? extends Enum>) prioClass, "HIGHEST");
+                ST_FULL = statusClass.getField("FULL").get(null);
+                mSchedLoad = schedClass.getMethod("scheduleChunkLoad",
+                        int.class, int.class, boolean.class, statusClass,
+                        boolean.class, prioClass, java.util.function.Consumer.class);
+                mSchedLoad.setAccessible(true);
                 ready = true;
                 LOG.info("[cover-stage] bridge ready (prio=" + prioName() + ")");
             } catch (Throwable t) {

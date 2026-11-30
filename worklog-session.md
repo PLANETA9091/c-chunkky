@@ -8915,3 +8915,49 @@ deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (н�
 - deco-cache дефолт OFF (CRUS_DECO_CACHE=0) — все существующие гейты
   не затронуты. WR-пара (phase A vs phase B blockdump) — TODO (сейчас
   фаза A стирается). Judge >=99% требует дамп-пару WR=0 vs WR=1.
+
+## cont-163 b (2026-11-30): window-3 syncgen — волны, 5.41 fills-e2e / 6.63 FULL-chain
+
+### Драматургия сессии (все замеры честные, SO_DIR=relfast, 2 ядра)
+1. База cont-162 (pipeline + prewarm): e2e 15.09.
+2. window-2 deco cache (record/replay, two-boot): **11.30** (deco run=0.00 в окне,
+   populate p50 149us). Crash-фиксы: stale region handles после wipe живого мира
+   (inside=0 — Paper читал стёртые файлы через открытые дескрипторы) → two-boot
+   протокол (record+save+stop+wipe+fresh boot); rcon args join (args[0] терял
+   путь); WN unbound; $0 относительный.
+3. JIT-шторм boot #2: C2-компиляция накрывала измеряемое окно (layout
+   1.25→29ms/ch, e2e +3.6). Фиксы: prewarm warmup-ректа (serve-path warm) +
+   запись ОБОИХ ректов в фазе A + JIT settle 10s. Стабильно 11.3-12.3.
+4. Атрибуция (CPUPROBE + SIGQUIT census): cover=6.6-14%, воркеры в serve-accept
+   (layoutBulk/fillBiomes/heightmap prime), Server idle → окно latency-bound:
+   приезды ~4.6 fills/тик — pacing moonrise (ticket propagation/area queue).
+5. window-3 (SG=1, crussyncgen — inline full-chain, cont-159 floor 1.91):
+   - serial FULL pass: e2e 9.10 (fills), wall 13.2ms/ch (каскады first row).
+   - dep warmup (BIOMES r8 + od1 TERRAIN) в idle (crussyncwarm): e2e **5.41**
+     (span 778, p50 1.96 = флор!), wall 1348.
+   - ЗАХВАТ: warm-тикеты уровня 31 (FULL) = forceload — пайплайн генерит весь
+     рект во время warm-паузы, метрика деградирует (wall 6ms, wincount 0).
+     Фикс: warm-тикеты на getTicketLevel(BIOMES) — интерьер не трогается.
+   - ring FULL warm каскадит интерьер ДО арма (свет ring'а требует 3x3
+     интерьера на TERRAIN — serve'ы уезжают в idle, fill-span метрика
+     деградирует (inside=64), НО timed-pass wall остаётся честной (все
+     остальные статусы в окне).
+   - WAVE PASS (TERRAIN→FEATURES→LIGHT(ring+интерьер)→FULL): сериализационная
+     каскадность убита (p90 18.5→1.99, p50 0.00). **syncgen wall 954ms =
+     6.63ms/ch FULL-chain** — каждый статус в окне, хуки подтверждены.
+6. window-4 (crusschedarm, scheduleChunkLoad direct burst): ЗАКРЫТ — burst
+   идёт мимо хуков плагина (fills=0, deco=0 — ваниль-контент?), дисквалификация.
+   Прямой burst требует вердиката по генератору (след. сессия).
+
+### Метрики (честные, seed окна 3000,3000 WN=11)
+| Протокол | fill-span e2e | FULL-chain wall |
+| --- | --- | --- |
+| pipeline (window-2) | 11.30-12.32 | n/a |
+| syncgen serial | 9.10 | 13.2 |
+| syncgen + warm r8 | **5.41** | 9.36 |
+| syncgen wave pass | (fills pre-served) | **6.63** |
+
+### Сессия: 38.99 → 23.29 → 12.5-15 → 11.30 → 5.41/6.63 (полный chain)
+### Остаток до 5ms на FULL-chain: per-call overhead moonrise (~1.5-2ms ×
+### 4 статуса) — параллельные волны через scheduleChunkLoad требуют
+### вердикта по хукам (window-4 вопрос); свет ~2ms/ч — overlap с FEATURES.

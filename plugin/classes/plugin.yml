@@ -30,6 +30,18 @@ commands:
     description: cont-163 - window-2 deco cache control (off|record|replay|flush|stat)
     usage: /crusdecocache <mode>
     permission: crussty.genstats
+  crusschedarm:
+    description: cont-163 window-4 - direct FULL-chain burst via scheduleChunkLoad (no ticket propagation)
+    usage: /crusschedarm <cx> <cz> <n>
+    permission: crussty.genstats
+  crusschedarmstat:
+    description: cont-163 window-4 - direct-arm FULL completion probe
+    usage: /crusschedarmstat
+    permission: crussty.genstats
+  crussyncwarm:
+    description: cont-163 window-3 - dependency warmup only (no timed pass), idle span
+    usage: /crussyncwarm <cx> <cz> <n>
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats

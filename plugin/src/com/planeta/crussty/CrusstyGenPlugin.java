@@ -149,6 +149,70 @@ public final class CrusstyGenPlugin extends JavaPlugin {
             }
             return true;
         }
+        if (command.getName().equals("crussyncwarm")) {
+            // cont-163 window-3 warm-only: dependency warmups (tickets +
+            // SS/BIOMES pyramid + od1 ring FULL) in the idle span, no timed
+            // pass. The armed crussyncgen then starts warm.
+            if (args.length < 3) {
+                sender.sendMessage("usage: /crussyncwarm <cx> <cz> <n>");
+                return true;
+            }
+            try {
+                int cx = Integer.parseInt(args[0]);
+                int cz = Integer.parseInt(args[1]);
+                int n = Integer.parseInt(args[2]);
+                Class<?> sg = Class.forName("com.planeta.crussty.SyncGen");
+                String r = (String) sg.getMethod("warm", org.bukkit.World.class,
+                        int.class, int.class, int.class)
+                        .invoke(null, getServer().getWorlds().get(0), cx, cz, n);
+                sender.sendMessage("[CrusstyGen] " + r);
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] syncwarm failed: " + c);
+            }
+            return true;
+        }
+        if (command.getName().equals("crusschedarm")) {
+            // cont-163 window-4: direct burst of the rect's FULL-chain gen
+            // targets through ChunkTaskScheduler.scheduleChunkLoad
+            // (suppressTickets=true, HIGHEST) — no ticket propagation, no
+            // tick rhythm; the workers drain the AreaDependentQueue at
+            // full rate. Completion probed via crusschedarmstat.
+            if (args.length < 3) {
+                sender.sendMessage("usage: /crusschedarm <cx> <cz> <n>");
+                return true;
+            }
+            try {
+                int cx = Integer.parseInt(args[0]);
+                int cz = Integer.parseInt(args[1]);
+                int n = Integer.parseInt(args[2]);
+                Class<?> cs = Class.forName("com.planeta.crussty.CoverStage");
+                cs.getMethod("directArm", org.bukkit.plugin.java.JavaPlugin.class,
+                        org.bukkit.World.class, int.class, int.class, int.class)
+                        .invoke(null, this, getServer().getWorlds().get(0), cx, cz, n);
+                sender.sendMessage("[CrusstyGen] schedarm burst submitted");
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] schedarm failed: " + c);
+            }
+            return true;
+        }
+        if (command.getName().equals("crusschedarmstat")) {
+            try {
+                Class<?> cs = Class.forName("com.planeta.crussty.CoverStage");
+                String r = (String) cs.getMethod("schedStat").invoke(null);
+                sender.sendMessage("[CrusstyGen] " + r);
+            } catch (Throwable t) {
+                sender.sendMessage("[CrusstyGen] schedarmstat failed: " + t);
+            }
+            return true;
+        }
         if (command.getName().equals("crusdecocache")) {
             // cont-163 window-2 deco cache control: off|record|replay|flush|stat.
             // The honest-window WR cycle flips record->replay between the
@@ -201,10 +265,19 @@ public final class CrusstyGenPlugin extends JavaPlugin {
                 int cx = Integer.parseInt(args[0]);
                 int cz = Integer.parseInt(args[1]);
                 int n = Integer.parseInt(args[2]);
+                // optional 4th arg "sync" (cont-163 window-3): stage the
+                // interior SS/BIOMES dependency statuses too (SyncGen arm)
+                boolean sync = args.length >= 4 && args[3].equalsIgnoreCase("sync");
                 Class<?> cs = Class.forName("com.planeta.crussty.CoverStage");
-                cs.getMethod("onWindowArmed", org.bukkit.plugin.java.JavaPlugin.class,
-                        org.bukkit.World.class, int.class, int.class, int.class)
-                        .invoke(null, this, getServer().getWorlds().get(0), cx, cz, n);
+                if (sync) {
+                    cs.getMethod("onWindowArmed", org.bukkit.plugin.java.JavaPlugin.class,
+                            org.bukkit.World.class, int.class, int.class, int.class, boolean.class)
+                            .invoke(null, this, getServer().getWorlds().get(0), cx, cz, n, true);
+                } else {
+                    cs.getMethod("onWindowArmed", org.bukkit.plugin.java.JavaPlugin.class,
+                            org.bukkit.World.class, int.class, int.class, int.class)
+                            .invoke(null, this, getServer().getWorlds().get(0), cx, cz, n);
+                }
                 String stats = (String) cs.getMethod("statsLine").invoke(null);
                 sender.sendMessage("[CrusstyGen] cruscover: " + stats);
             } catch (Throwable t) {

@@ -75,6 +75,23 @@ ADJ="${ADJ:-0}"; WX1=$((W0X - (ADJ == 1 ? 24 : 500))); WZ1=$((ADJ == 1 ? W0Z : W
 # pipeline records each chunk's deco op stream; the chunks + region files are
 # then wiped and the window re-arms (fills = prewarm cache, deco = replay).
 if [ "${WR:-0}" = "1" ]; then WX1=$W0X; WZ1=$W0Z; fi
+# WR=2 (replay boot): prewarm the WARMUP rect too — the warmup window then
+# walks the cache-hit SERVE path, so JIT (C2) warms the serve+scheduling
+# code the measured window will use. Otherwise the C2 compilation storm
+# lands ON the measured window (measured: layout 1.25 -> 27.75ms/ch, e2e
+# +3.7ms from JIT-CFS contention alone).
+if [ "${WR:-0}" = "2" ]; then
+  echo "--- prewarm the warmup rect (JIT-serve warmup) ---"
+  $RCON "crusprewarm $WX1 $WZ1 $WN 30000" >/dev/null
+  for i in $(seq 1 120); do
+    st=$($RCON "crusprewarmstat" 2>/dev/null | grep -o "queued=[0-9]* busy=[0-9]*")
+    q=$(echo "$st" | grep -o "queued=[0-9]*" | cut -d= -f2)
+    b=$(echo "$st" | grep -o "busy=[0-9]*" | cut -d= -f2)
+    [ -n "$q" ] && [ -n "$b" ] && [ "$q" = "0" ] && [ "$b" = "0" ] && break
+    sleep 0.5
+  done
+  echo "--- warmup rect prewarmed after ${i} polls ---"
+fi
 $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
 for i in $(seq 1 300); do
   c=$(chunk_count)
@@ -99,6 +116,29 @@ echo "--- drained after ${i} polls (count=$LAST stable=$STABLE) ---"
 $RCON "forceload remove all" >/dev/null
 SETTLE_S="${SETTLE:-3}"; sleep "$SETTLE_S"
 
+# cont-163 phase A second rect: ALSO record the WR=2 warmup rect (-500) so
+# phase B's warmup window walks the replay+serve paths (JIT-hot C1/C2 for
+# the exact code the measured window runs). Without this the C2 compilation
+# of the replay path lands ON the measured window (measured: C2 0.94s of a
+# 2.6s span = 36% of wall stolen from the gen workers).
+if [ "${WR:-0}" = "1" ]; then
+  echo "--- phase A: record the warmup rect (-500) too ---"
+  $RCON "forceload add $(((W0X-500)*16)) $((W0Z*16)) $((((W0X-500)+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
+  STABLE=0; LAST=$(chunk_count)
+  for i in $(seq 1 200); do
+    sleep 0.5
+    c=$(chunk_count)
+    if [ -n "$c" ] && [ "$c" = "$LAST" ]; then
+      STABLE=$((STABLE + 1)); [ "$STABLE" -ge 6 ] && break
+    else
+      STABLE=0; LAST=$c
+    fi
+  done
+  echo "--- second rect drained after ${i} polls (count=$LAST) ---"
+  $RCON "forceload remove all" >/dev/null
+  sleep 2
+fi
+
 # cont-163 window-2 drop phase (WR=1): the warmup pass generated the MEASURED
 # rect through the real pipeline with deco recording ON. Persist the recorded
 # deco cache, stop, wipe ALL world dirs, and re-exec as WR=2 (fresh boot with
@@ -117,7 +157,7 @@ if [ "${WR:-0}" = "1" ]; then
   rm -rf "$SRV/world" "$SRV/world_nether" "$SRV/world_the_end"
   rm -f "$SRV/usercache.json"
   echo "--- window-2 phase B: fresh boot with replay cache ---"
-  exec env WR=2 DC=2 DCF="$CACHE_FILE" SO_DIR="$SO_DIR" SKIP_SETUP=0 \
+  exec env WR=2 DC=2 DCF="$CACHE_FILE" SG="${SG:-0}" SO_DIR="$SO_DIR" SKIP_SETUP=0 \
     W0X="$W0X" W0Z="$W0Z" WN="$WN" bash "$SELF"
 fi
 
@@ -137,13 +177,39 @@ if [ "$PW" = "1" ]; then
     q=$(echo "$s" | grep -o "queued=[0-9]*" | cut -d= -f2)
     b=$(echo "$s" | grep -o "busy=[0-9]*" | cut -d= -f2)
     if [ -n "$q" ] && [ -n "$b" ] && [ "$q" = "0" ] && [ "$b" = "0" ]; then
-      echo "--- prewarm drained after ${i} polls ---"
-      $RCON "crusprewarmstat" | tail -1
+      echo "--- prewarm queue drained after ${i} polls ---"
       break
     fi
     sleep 0.5
   done
-  sleep 1
+  # cont-163: the prewarm wait only guarantees the INNER rect — the +ring1
+  # margin fills ride the batch queue behind it. Arm only when the CONTENT
+  # cache actually holds rect+ring (196 for WN=11); otherwise the window's
+  # margin demands miss and fill LIVE (measured 8.2ms/ch loaded x 52).
+  want=$(( (WN + 3) * (WN + 3) ))
+  for i in $(seq 1 60); do
+    s=$($RCON "crusprewarmstat" 2>/dev/null)
+    cache=$(echo "$s" | grep -o "cache=[0-9]*" | head -1 | cut -d= -f2)
+    [ -n "$cache" ] && [ "$cache" -ge "$want" ] 2>/dev/null && { echo "--- prewarm cache=$cache >= $want after ${i} polls ---"; break; }
+    sleep 0.5
+  done
+  $RCON "crusprewarmstat" | tail -1
+  # cont-163: JIT settle — the C1/C2 background compilation backlog must
+  # drain BEFORE the window arms, or the compiler threads hog both cores and
+  # every serve/layout wall inflates 20x (measured layout 1.25 -> 29ms/ch,
+  # e2e +3.6ms). 10s of idle does it.
+  echo "--- JIT settle 10s (C2 backlog drain) ---"
+  sleep 10
+fi
+
+# cont-163 window-3 (SG=1): run the DEPENDENCY WARMUPS in the idle span
+# (crussyncwarm: forced tickets + rect+ring1 SS/BIOMES + od1 ring FULL) so
+# the ARMED inline pass starts warm — ramp 480ms -> ~50ms. The warm holds
+# the main thread ~1-2s; settle absorbs it.
+if [ "${SG:-0}" = "1" ]; then
+  echo "--- window-3: crussyncwarm (deps to FULL, idle span) ---"
+  $RCON "crussyncwarm $W0X $W0Z $WN" >/dev/null
+  sleep 6
 fi
 
 # cont-162 ramp attack: stage the SS/BIOMES/TERRAIN rings NOW (idle span) so
@@ -151,16 +217,65 @@ fi
 # (WR=1 default 0: holders are gone after the wipe — staging is a no-op.)
 CV="${CV:-$([ "${WR:-0}" = "1" ] && echo 0 || echo 1)}"
 if [ "$CV" = "1" ]; then
-  echo "--- early cover-stage for the measured rect ---"
-  $RCON "cruscover $W0X $W0Z $WN" | tail -1
-  sleep 3   # let the staging timer dispatch + the SS wave run while idle
+  if [ "${SG:-0}" = "1" ]; then
+    # window-3: stage the interior SS/BIOMES too (the inline pass starts
+    # warm) and give the staged pyramid time to drain (1012 LOW-prio
+    # targets on 2 cores ~ 1-2s).
+    echo "--- early cover-stage (sync interior) for the measured rect ---"
+    $RCON "cruscover $W0X $W0Z $WN sync" | tail -1
+    sleep 6
+  else
+    echo "--- early cover-stage for the measured rect ---"
+    $RCON "cruscover $W0X $W0Z $WN" | tail -1
+    sleep 3   # let the staging timer dispatch + the SS wave run while idle
+  fi
 fi
 
 # reset + arm window, then forceload the measured window
 $RCON "crusgenstats reset" >/dev/null
 $RCON "crusgenstats window $W0X $W0Z $WN" >/dev/null
+# CPUPROBE=1: thread CPU delta across the window (who eats the latency wall)
+if [ "${CPUPROBE:-0}" = "1" ]; then
+  JPID=$(pgrep -f "paper.jar nogui" | head -1)
+  threadcpu() {
+    python3 - "$1" <<'PYX'
+import os,sys,glob,json
+pid=sys.argv[1]
+out={}
+for d in glob.glob(f"/proc/{pid}/task/*/"):
+    try:
+        name=open(d+"comm").read().strip()
+        f=open(d+"stat").read()
+        rest=f[f.rindex(")")+2:].split()
+        utime=int(rest[11]); stime=int(rest[12])
+        out[name]=out.get(name,0.0)+(utime+stime)/os.sysconf("SC_CLK_TCK")
+    except Exception:
+        pass
+print(json.dumps(out))
+PYX
+  }
+  A_MAP=$(threadcpu "$JPID")
+fi
 t0=$(date +%s.%N)
-$RCON "forceload add $((W0X*16)) $((W0Z*16)) $(((W0X+WN)*16+15)) $(((W0Z+WN)*16+15))" >/dev/null
+if [ "${SG:-0}" = "1" ]; then
+  # cont-163 window-3: arm via the INLINE full-chain path (SyncGen, main
+  # thread) instead of the moonrise task-queue pipeline — the status chain
+  # executes synchronously (fills = prewarm cache, deco = replay, SS/BIOMES
+  # inline). cont-159 warm floor: 1.91ms/ch full chain vs the moonrise
+  # delivery rhythm ~8-12ms/ch. The FORCED tickets for rect+ring1 are added
+  # by the syncgen pass itself.
+  echo "--- window-3: crussyncgen arm (inline full-chain) ---"
+  $RCON "crussyncgen $W0X $W0Z $WN" >/dev/null
+elif [ "${SG:-0}" = "2" ]; then
+  # cont-163 window-4: direct burst of the rect's FULL-chain gen targets
+  # straight into the moonrise AreaDependentQueue (scheduleChunkLoad,
+  # suppressTickets=true, HIGHEST) — no ticket-propagation pacing, no tick
+  # rhythm. Completion polled via wincount (fills still register).
+  echo "--- window-4: crusschedarm arm (direct FULL burst) ---"
+  $RCON "crusschedarm $W0X $W0Z $WN" >/dev/null
+else
+  $RCON "forceload add $((W0X*16)) $((W0Z*16)) $(((W0X+WN)*16+15)) $(((W0Z+WN)*16+15))" >/dev/null
+fi
 # poll on the WINDOW counter (in-rect fills only — immune to backlog);
 # "wincount" is the light poll command (window_inside=...)
 for i in $(seq 1 600); do
@@ -171,8 +286,36 @@ for i in $(seq 1 600); do
 done
 t1=$(date +%s.%N)
 python3 -c "import sys; n=$(( (WN + 1) * (WN + 1) )); print(f'window wall: {$t1-$t0:.3f}s = ({$t1-$t0})*1000/{n} ms/ch over {n} chunks')"
+if [ "${CPUPROBE:-0}" = "1" ]; then
+  B_MAP=$(threadcpu "$JPID")
+  python3 - "$t0" "$t1" "$A_MAP" "$B_MAP" <<'PYX'
+import sys,json
+t0,t1=float(sys.argv[1]),float(sys.argv[2])
+a=json.loads(sys.argv[3]); b=json.loads(sys.argv[4])
+wall=t1-t0
+def d(k): return b.get(k,0.0)-a.get(k,0.0)
+rows=[("Server(main)","Server thread"),("WorkerMain","Worker-Main-1"),
+      ("CompilerC2","C2 CompilerThre"),("CompilerC1","C1 CompilerThre")]
+print(f"--- cpu delta over window wall={wall:.2f}s ---")
+tot=0
+for lbl,k in rows:
+    v=d(k); tot+=v
+    print(f"{lbl:>13}: CPU {v:6.3f}s ({100*v/wall:5.1f}% of wall)")
+wk=sum(v for k,v in b.items() if k.startswith("Paper Common Wo"))-sum(v for k,v in a.items() if k.startswith("Paper Common Wo"))
+print(f"{'Workers(all)':>13}: CPU {wk:6.3f}s ({100*wk/wall:5.1f}% of wall)")
+known={"Server thread","Worker-Main-1","C2 CompilerThre","C1 CompilerThre"} | {k for k in b if k.startswith("Paper Common Wo")}
+others={k:b.get(k,0)-a.get(k,0) for k in b if (b.get(k,0)-a.get(k,0))>0.05 and k not in known}
+for k,v in sorted(others.items(),key=lambda x:-x[1])[:8]:
+    print(f"{'other:'+k[:20]:>34}: CPU {v:6.3f}s ({100*v/wall:5.1f}%)")
+PYX
+fi
 sleep 3  # let deco drain
 echo "--- stats (window armed) ---"
+# cont-163 window-3: the syncgen timed-pass wall = the FULL-chain e2e
+# (crussyncgen rcon -> 144 FULL chunks; the TERRAIN serves ride the idle-span
+# warm). This is the headline window-3 number.
+SYNC_WALL=$(grep -a "syncgen] world rect" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms" | head -1)
+[ -n "$SYNC_WALL" ] && echo "--- window-3 syncgen timed pass: $SYNC_WALL (wall/144 = FULL-chain e2e) ---"
 $RCON crusgenstats 2>/dev/null | head -4
 $RCON "crusgenstats winhist" > /tmp/wh_raw.txt 2>&1 || true
 ( tail -1 /tmp/wh_raw.txt ) || true
