@@ -212,6 +212,13 @@ impl<'a> JniLevel<'a> {
     /// upcalls disabled / exception — the trait fallback runs per-column.
     fn freeze_checks_batch_impl(&self, ox: i32, oz: i32) -> Option<[i32; 256]> {
         if self.noup() || self.mids.freeze_checks_batch.is_null() {
+            if !self.noup() {
+                static DBG_ON: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !DBG_ON.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!("[freeze-diag] batch mid NULL — per-column fallback");
+                }
+            }
             return None;
         }
         let tbl = unsafe { *self.env };
@@ -224,6 +231,14 @@ impl<'a> JniLevel<'a> {
                 ivals.as_ptr(),
             );
             if r.is_null() || ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                if ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                    static DESC_ON: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !DESC_ON.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        ((*tbl).v1_1.ExceptionDescribe)(self.env);
+                        eprintln!("[freeze-diag] batch call threw (once)");
+                    }
+                }
                 if !r.is_null() {
                     ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
                 }

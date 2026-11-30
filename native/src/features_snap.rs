@@ -1050,6 +1050,15 @@ impl crate::features_deco::EnvColScan for ChunkLevel<'_> {
 }
 
 impl DecoLevelExt for ChunkLevel<'_> {
+    fn freeze_checks_chunk(&self, ox: i32, oz: i32) -> Option<[i32; 256]> {
+        // cont-162: forward to the inner ChunkLevel batch lane (one JNI
+        // crossing + the biome-cap column skip) instead of the trait-default
+        // 256-crossing loop. The snapshot layer owns nothing the freeze batch
+        // needs (the batch is its own live-region reader/writer — verdict
+        // semantics identical to the per-column lane, cont-157).
+        self.inner.freeze_checks_chunk(ox, oz)
+    }
+
     fn is_solid_render(&self, pos: BlockPos) -> bool {
         // snapshot SOLID_RENDER flag (free palette lookup): the geode RAW-op
         // gate needs the OLD state's opacity at emit time; the JNI upcall

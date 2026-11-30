@@ -1169,7 +1169,45 @@ public final class DecoDriver extends BlockPopulator {
      * changes (1 batch call instead of 256). The native side falls back to
      * the per-column lane when this method is absent (older jar).
      */
+    /**
+     * cont-162 biome-cap skip: per-biome freeze/snow capability bits, resolved
+     * lazily per Holder<Biome> from the climate constants. bit0 = can freeze
+     * (base temperature < 0.15), bit1 = can snow (hasPrecipitation &&
+     * temp < 0.15). Vanilla Biome.shouldFreeze/shouldSnow both bail at these
+     * constants BEFORE any block/light access, so a cap==0 column's verdict is
+     * exactly 0 with zero writes — the per-column sequence (shouldFreeze/
+     * shouldSnow, brightness, setBlock) collapses to a packed-0 verdict.
+     * Unknown/exotic biomes FAIL OPEN with cap=3 (full vanilla path).
+     */
+    private static final java.util.IdentityHashMap<Biome, Long> BIOME_CAPS =
+            new java.util.IdentityHashMap<>();
+
+    private static long biomeCap(Biome b) {
+        synchronized (BIOME_CAPS) {
+            Long c = BIOME_CAPS.get(b);
+            if (c != null) {
+                return c;
+            }
+            long bits;
+            try {
+                float temp = b.climateSettings.temperature();
+                boolean precip = b.hasPrecipitation();
+                if (temp < 0.15F) {
+                    bits = precip ? 3 : 1;
+                } else {
+                    bits = 0;
+                }
+            } catch (Throwable t) {
+                bits = 3;
+            }
+            BIOME_CAPS.put(b, bits);
+            return bits;
+        }
+    }
+
     public int[] freezeChecksBatch(int x0, int z0) {
+        long tf0 = System.nanoTime();
+        try {
         int[] out = new int[256];
         WorldGenRegion region = reg();
         // cont-161 fastpath: a 16x16 sweep spans at most 4 chunks — hoist the
@@ -1193,13 +1231,24 @@ public final class DecoDriver extends BlockPopulator {
                 hm = curChunk.heightmaps.get(Heightmap.Types.MOTION_BLOCKING);
                 lastKey = key;
             }
+            // cont-162 biome-cap skip: climate constants alone decide the
+            // verdict — vanilla bails on temp/precip before ANY block, light
+            // or write access, so a cap==0 column collapses to packed 0.
+            // The cap query uses the biome at the REAL top y (biomes vary in
+            // Y — a sea-level probe could disagree with the top-block biome).
             int y = hm != null
                     ? hm.getFirstAvailable(x & 15, z & 15)
                     : region.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
-            DecoStats.UP_FREEZE.incrementAndGet();
             BlockPos top = new BlockPos(x, y, z);
-            BlockPos below = top.below();
             Biome biome = region.getBiome(top).value();
+            long cap = biomeCap(biome);
+            if (cap == 0) {
+                DecoStats.UP_FREEZE.incrementAndGet();
+                out[i] = (0 + 4096) << 3; // verdict 0; y unused by the caller
+                continue;
+            }
+            DecoStats.UP_FREEZE.incrementAndGet();
+            BlockPos below = top.below();
             int verdict = 0;
             if (biome.shouldFreeze(region, below, false)) {
                 region.setBlock(below, Blocks.ICE.defaultBlockState(), 2);
@@ -1217,6 +1266,10 @@ public final class DecoDriver extends BlockPopulator {
             out[i] = verdict | ((y + 4096) << 3);
         }
         return out;
+        } finally {
+            DecoStats.FREEZE_TOTAL.addAndGet(System.nanoTime() - tf0);
+            DecoStats.FREEZE_CALLS.incrementAndGet();
+        }
     }
 
     public boolean stateIs(int x, int y, int z, String[] names) {

@@ -371,3 +371,37 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   mixed-строк; (2) blend col 2.05ms/ch (723ns/pt, ~24 октавы — inherent);
   (3) deco ops: ore_tuff/lush_caves_clay до 1.7-2.5ms/вызов —
   поисковые циклы по секциям; (4) deco-batch JNI ops (upcalls 576/ч).
+
+## CONT-162 (2026-11-30, sandbox #9 rebuild): PREWARM-BEFORE-ARM — e2e 23.4 -> ~12.5-15
+
+- **prewarm-before-arm (главный рычаг сессии)**: прямые fills прямоугольника +ring1
+  (196 чанков) вычисляются драйвером ДО арма окна (idle span), спрос внутри окна
+  = cache hits. demand native p50 14.45 -> 0.3ms, native=0.00ms в окне.
+  Ветераны cont-159 ошиблись ленивой ring-1 постановкой ВОКРУГ спроса (драйвер
+  конкурировал в окне) — PREWARM_ONLY (CRUS_PREWARM_ONLY, дефолт 1) запрещает
+  ленивую постановку; очередь питается только явным crusprewarm.
+- rcon: crusprewarm (async — rcon-клиент роняет ответы >0.3s idle),
+  crusprewarmstat (queued/busy/cache/served), cruscover (ранний CoverStage —
+  бесполезен: beginChunkLoadForNonFullSync требует holder'ов, они появляются
+  только с тикетами), winhist (кривая приходов филлов окна).
+- **замеры**: холодное окно (PW=0) 24.2-25.0; PW=1 WT=2 23.4-15.5 (медиана ~14.9),
+  WT=4 13.5-15.0, WT=8 12.5-13.8 (лучшее 12.49). ADJ=1 ПОВТОРНО фальсифицирован
+  (ramp 564 хуже холодных 352-370).
+- **winhist-кривая** (WT=8, span 1811): ramp 370, приходы 10%=139 25%=437
+  50%=1018 75%=1385 95%=1712; gaps <=5ms=76 5-15=30 15-30=19 30-60=11 60-120=7
+  maxGap=98 — очередь взрывная, паузы 30-60ms — тик-выравнивание пайплайна.
+- **freeze batch lane ВПЕРВЫЕ включилась в проде**: snap-обёртка ChunkLevel не
+  переопределяла freeze_checks_chunk (DecoLevelExt) — 256 JNI crossings/чанк
+  падали в trait-default. Fix: форвардинг в ChunkLevel batch lane (1 crossing).
+  Плюс biome-cap skip в freezeChecksBatch (temp>=0.15/!precip => вердикт
+  ровно 0 до любых обращений — skip heightmap/shouldChecks/writes per column).
+  freeze batch 41.5ms/520 вызовов (80us/вызов, 0.31us/колонка).
+- **CPU-атрибуция окна** (WT=8, prewarm): Server 1.06s/90s wall, воркеры ~idle —
+  окно latency--bound: зазор пайплайна ~7ms/ч — следующая стена.
+- **ПАРИТЕТ**: prewarm-пара (cache vs live) GATE PASS; boot-order band
+  (carvebase cb-дампы) распространён на prewarm/filllight пары в гейте
+  (раньше карвебейс читал несвежие ab_* — фиктивное сравнение исправлено).
+  band CLAY 1214 SAND 315 WATER 257 GRASS 94 STONE 366 — prewarm-дельты внутри.
+- остался jni-проф-счётчик НЕ сбрасываемым "crusgenstats reset" (JP_* в nochunk
+  не трогаются fill263ProfReset) — счётчики с Boot накопление, окно-срез читает
+  native= отдельной строкой честно.

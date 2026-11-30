@@ -90,6 +90,9 @@ public final class DecoStats {
     static final AtomicLong UP_FLUID_IS = new AtomicLong();
     static final AtomicLong UP_IS_AIR = new AtomicLong();
     static final AtomicLong UP_FREEZE = new AtomicLong();
+    /** cont-162: freezeChecksBatch java wall (inside the native run phase). */
+    static final AtomicLong FREEZE_TOTAL = new AtomicLong();
+    static final AtomicLong FREEZE_CALLS = new AtomicLong();
     static final AtomicLong UP_CAN_SURVIVE = new AtomicLong();
     static final AtomicLong UP_OTHER = new AtomicLong();
     static final AtomicLong BIOMECHK_LOG = new AtomicLong();
@@ -184,7 +187,9 @@ public final class DecoStats {
                 SKIP_COUNT.get(),
                 upcalls, UP_HEIGHT.get(), UP_STATE_IS.get(), UP_FLUID_IS.get(),
                 UP_IS_AIR.get(), UP_CAN_SURVIVE.get(), UP_OTHER.get())
-                .concat(String.format(" snap-sec=%d/%.2fms blocks=%d snap-hm=%d planbio=%.2fms",
+                .concat(String.format(" freeze=%.2fms/%d batch=%.0fus snap-sec=%d/%.2fms blocks=%d snap-hm=%d planbio=%.2fms",
+                FREEZE_TOTAL.get() / 1e6, FREEZE_CALLS.get(),
+                FREEZE_CALLS.get() > 0 ? FREEZE_TOTAL.get() / (double) FREEZE_CALLS.get() / 1000.0 : 0.0,
                 SNAP_SECTIONS.get(), SNAP_SECTION_NS.get() / 1e6,
                 SNAP_SECTION_BLOCKS.get(), SNAP_HM.get(),
                 PLAN_BIOMES.get() / 1e6))
