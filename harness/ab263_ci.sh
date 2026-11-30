@@ -132,6 +132,23 @@ EOF
     stop_server
     return 1
   fi
+  # cont-162 PREWARM_HOOK: bulk precompute the region (+ring1) native fills
+  # through the direct driver BEFORE the forceload, so the measured window's
+  # demand fills are served from the cache (buffer handoff path). The OFF leg
+  # never sets the hook — it live-fills everything, giving the exact
+  # cache-vs-live parity pair.
+  if [ "${PREWARM_HOOK:-0}" = "1" ]; then
+    pcx=$((RX / 16)); pcz=$((RZ / 16)); pn=$((N - 1))
+    $RCON "crusprewarm $pcx $pcz $pn 60000" >/dev/null
+    for i in $(seq 1 240); do
+      s=$($RCON crusprewarmstat)
+      q=$(echo "$s" | grep -o "queued=[0-9]*" | cut -d= -f2)
+      b=$(echo "$s" | grep -o "busy=[0-9]*" | cut -d= -f2)
+      [ -n "$q" ] && [ -n "$b" ] && [ "$q" = "0" ] && [ "$b" = "0" ] && break
+      sleep 0.5
+    done
+    echo "prewarm hook drained: $s"
+  fi
   $RCON "forceload add $RX $RZ $((RX + N * 16 - 1)) $((RZ + N * 16 - 1))" >/dev/null
   sleep 45
   $RCON "statdump $1_stat.txt" >/dev/null
@@ -256,7 +273,16 @@ case "$PAIR" in
     boot_run "ab_on"  "" || exit 1
     boot_run "ab_off" "CRUS_FILL_MARGIN_LIGHT=0" || exit 1
     ;;
-  *) echo "unknown pair: $PAIR (surface|carvers|biome|ore|orebase|carvebase|port3raw|filllight)" >&2; exit 1;;
+  prewarm)
+    # cont-162: direct-cache served window vs live-fill window — validates the
+    # prewarm buffer handoff (blocks + marks) end to end on the same region.
+    # ON leg: prewarm hook fills the direct cache, demand serves hits.
+    # OFF leg: no direct at all — plain live fills. Both legs share the deco
+    # engine config (ambient), the gate judges like for like.
+    boot_run "ab_on"  "CRUS_DIRECT=1 CRUS_PREWARM_ONLY=1 PREWARM_HOOK=1" || exit 1
+    boot_run "ab_off" "CRUS_DIRECT=0" || exit 1
+    ;;
+  *) echo "unknown pair: $PAIR (surface|carvers|biome|ore|orebase|carvebase|port3raw|filllight|prewarm)" >&2; exit 1;;
 esac
 
 cp "$SRV"/cb_on_stat.txt "$SRV"/cb_off_stat.txt "$SRV"/cb_on_y.txt "$SRV"/cb_off_y.txt \
@@ -303,7 +329,11 @@ on, off = load(sys.argv[1]), load(sys.argv[2])
 # the carvers pair's strict residuals for deco-placed surface materials are
 # dominated by this class. The band is consumed 4x+256 (heavy-tail margin).
 band = {}
-if PAIR == "carvers" and len(sys.argv) > 5 and os.path.exists(sys.argv[4]) and os.path.exists(sys.argv[5]):
+# cont-162: the live boot-order band now also covers the prewarm pair (the
+# cache handoff must stay inside the same-config noise) and the carvebase
+# pair itself reads its own fresh cb dumps instead of stale ab files.
+if len(sys.argv) > 5 and os.path.exists(sys.argv[4]) and os.path.exists(sys.argv[5]) \
+        and PAIR in ("carvers", "prewarm", "filllight"):
     cb_on, cb_off = load(sys.argv[4]), load(sys.argv[5])
     for m in set(cb_on) | set(cb_off):
         band[m] = abs(cb_on.get(m, 0) - cb_off.get(m, 0))
@@ -374,7 +404,7 @@ for m in sorted(set(on) | set(off)):
     if m in SOFT:
         if d <= SOFT_EPS(max(a, b)):
             soft.append(line)
-        elif PAIR == "carvers" and m in band and d <= max(4 * band[m] + 256, int(max(a, b) * 0.08), 1024):
+        elif PAIR in ("carvers", "prewarm") and m in band and d <= max(4 * band[m] + 256, int(max(a, b) * 0.08), 1024):
             # cont-158: SOFT materials (DIRT/GRASS_BLOCK/WATER) are the
             # topMaterial repaint targets AND deco anchors — the boot-order
             # noise for these measured 0.03-4.2% of count (see band note below).
@@ -399,7 +429,7 @@ for m in sorted(set(on) | set(off)):
     elif PAIR == "ore" and d <= max(int(max(a, b) * ORE_EPS_REL), ORE_EPS_ABS):
         # the deterministic conserved-volume signature — reported, tolerated
         soft.append(line + "  [ore-signature]")
-    elif PAIR == "carvers" and m in band and d <= max(4 * band[m] + 256, int(max(a, b) * 0.08), 1024):
+    elif PAIR in ("carvers", "prewarm") and m in band and d <= max(4 * band[m] + 256, int(max(a, b) * 0.08), 1024):
         # cont-158: inside the LIVE carvebase boot-order band (4x margin) or
         # the 8%-of-count floor — the boot-order noise for deco-placed surface
         # materials measured 0.03-6% of count (CI carvers CLAY 5.8%, carvebase

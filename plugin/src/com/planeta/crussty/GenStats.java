@@ -145,8 +145,48 @@ public final class GenStats {
     private static final java.util.concurrent.atomic.AtomicLong W_N =
             new java.util.concurrent.atomic.AtomicLong();
 
-    /** cont-161: armed window rect snapshot for the deco od-skip lane
-     *  ([rx, rz, n], null = never armed / disarmed). Volatile triple read. */
+    /** cont-162 window fill-arrival curve: armed→first (ramp), arrival
+     *  percentiles of the span, gap buckets (tick-alignment evidence) and
+     *  the max gap. One line, rcon-safe. */
+    public static String winHistLine() {
+        long armed = WIN_T_ARMED;
+        long n = W_N.get();
+        if (armed == 0 || n < 2) {
+            return "winhist: no window data (armed=" + (armed != 0) + " n=" + n + ")";
+        }
+        int cnt = (int) Math.min(n, WRING);
+        long[] t = new long[cnt];
+        System.arraycopy(W_START, 0, t, 0, cnt);
+        java.util.Arrays.sort(t);
+        double ramp = (t[0] - armed) / 1e6;
+        double span = (t[cnt - 1] - t[0]) / 1e6;
+        double[] pct = {0.10, 0.25, 0.50, 0.75, 0.95, 1.00};
+        StringBuilder sb = new StringBuilder("winhist: ramp=").append(String.format("%.0f", ramp))
+                .append("ms span=").append(String.format("%.0f", span)).append("ms at");
+        for (double p : pct) {
+            int idx = (int) Math.min(cnt - 1, Math.round(p * (cnt - 1)));
+            sb.append(' ').append(String.format("%.0f", (t[idx] - t[0]) / 1e6));
+        }
+        // gap buckets between consecutive arrivals (ms)
+        int b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0;
+        double maxGap = 0;
+        for (int i = 1; i < cnt; i++) {
+            double g = (t[i] - t[i - 1]) / 1e6;
+            if (g > maxGap) maxGap = g;
+            if (g <= 5) b0++;
+            else if (g <= 15) b1++;
+            else if (g <= 30) b2++;
+            else if (g <= 60) b3++;
+            else if (g <= 120) b4++;
+            else b5++;
+        }
+        sb.append(" maxGap=").append(String.format("%.0f", maxGap))
+                .append(" gaps[<=5=").append(b0).append(" 5-15=").append(b1)
+                .append(" 15-30=").append(b2).append(" 30-60=").append(b3)
+                .append(" 60-120=").append(b4).append(" >120=").append(b5).append(']');
+        return sb.toString();
+    }
+
     static int[] windowRect() {
         int n = WIN_N;
         if (n == 0) {

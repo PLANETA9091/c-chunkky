@@ -14,6 +14,18 @@ commands:
     description: cont-138 experiment - synchronous FULL-chunk generation of an n x n rect (bypasses the moonrise task queue)
     usage: /crussyncgen <cx> <cz> <n>
     permission: crussty.genstats
+  crusprewarm:
+    description: cont-162 - bulk precompute of the rect (+ring) native fills through the direct driver, before the honest window arms (async)
+    usage: /crusprewarm <cx> <cz> <n> [timeoutMs]
+    permission: crussty.genstats
+  crusprewarmstat:
+    description: cont-162 - prewarm progress probe (queued/busy/cache/served/hit/live/batchfills)
+    usage: /crusprewarmstat
+    permission: crussty.genstats
+  cruscover:
+    description: cont-162 - fire CoverStage margin staging (SS/BIOMES/TERRAIN rings) for a rect immediately
+    usage: /cruscover <cx> <cz> <n>
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats

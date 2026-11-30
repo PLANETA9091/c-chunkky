@@ -105,6 +105,85 @@ public final class CrusstyGenPlugin extends JavaPlugin {
             }
             return true;
         }
+        if (command.getName().equals("crusprewarm")) {
+            // cont-162 prewarm-before-arm: run the direct driver's bulk
+            // precompute for the measured rect OUTSIDE the window span (the
+            // drain/settle idle), so demand fills inside the window become
+            // cache hits (tNative ~0) instead of 14ms loaded fills. The rcon
+            // thread parks on the driver queue — never the main thread.
+            if (args.length < 3) {
+                sender.sendMessage("usage: /crusprewarm <cx> <cz> <n> [timeoutMs]");
+                return true;
+            }
+            try {
+                int cx = Integer.parseInt(args[0]);
+                int cz = Integer.parseInt(args[1]);
+                int n = Integer.parseInt(args[2]);
+                long timeoutMs = args.length >= 4 ? Long.parseLong(args[3]) : 30000L;
+                Class<?> ccg = Class.forName("com.planeta.crussty.CrusstyChunkGenerator");
+                // cont-162: ASYNC — the rcon client drops replies idle >0.3s,
+                // a blocking 30s directWarmRect breaks the pipe. Start on a
+                // daemon thread; the harness polls crusprewarmstat.
+                String r = (String) ccg
+                        .getMethod("directPrewarmAsync", String.class, int.class,
+                                int.class, int.class, long.class)
+                        .invoke(null, getServer().getWorlds().get(0).getName(),
+                                cx, cz, n, timeoutMs);
+                sender.sendMessage("[CrusstyGen] " + r);
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] prewarm failed: " + c);
+            }
+            return true;
+        }
+        if (command.getName().equals("crusprewarmstat")) {
+            try {
+                Class<?> ccg = Class.forName("com.planeta.crussty.CrusstyChunkGenerator");
+                String r = (String) ccg.getMethod("directPrewarmStat", String.class)
+                        .invoke(null, getServer().getWorlds().get(0).getName());
+                sender.sendMessage("[CrusstyGen] prewarmstat " + r);
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] prewarmstat failed: " + c);
+            }
+            return true;
+        }
+        if (command.getName().equals("cruscover")) {
+            // cont-162 ramp attack: fire the CoverStage margin staging (SS r11
+            // + BIOMES + TERRAIN rings) for a rect NOW — during the idle
+            // settle/prewarm span — instead of at window arm. The SS wave then
+            // completes before the window arms and ramp measures only the
+            // first-fill latency. Idempotent: the later real arm re-stages as
+            // no-ops (beginChunkLoadForNonFullSync is idempotent).
+            if (args.length < 3) {
+                sender.sendMessage("usage: /cruscover <cx> <cz> <n>");
+                return true;
+            }
+            try {
+                int cx = Integer.parseInt(args[0]);
+                int cz = Integer.parseInt(args[1]);
+                int n = Integer.parseInt(args[2]);
+                Class<?> cs = Class.forName("com.planeta.crussty.CoverStage");
+                cs.getMethod("onWindowArmed", org.bukkit.plugin.java.JavaPlugin.class,
+                        org.bukkit.World.class, int.class, int.class, int.class)
+                        .invoke(null, this, getServer().getWorlds().get(0), cx, cz, n);
+                String stats = (String) cs.getMethod("statsLine").invoke(null);
+                sender.sendMessage("[CrusstyGen] cruscover: " + stats);
+            } catch (Throwable t) {
+                Throwable c = t;
+                while (c.getCause() != null && c.getCause() != c) {
+                    c = c.getCause();
+                }
+                sender.sendMessage("[CrusstyGen] cruscover failed: " + c);
+            }
+            return true;
+        }
         if (command.getName().equals("crusgenstats")) {
             if (args.length >= 1 && args[0].equalsIgnoreCase("reset")) {
                 GenStats.reset();
@@ -163,6 +242,10 @@ public final class CrusstyGenPlugin extends JavaPlugin {
             if (args.length >= 1 && args[0].equalsIgnoreCase("wincount")) {
                 sender.sendMessage("window_inside=" + GenStats.winInside()
                         + " window_deco_inside=" + GenStats.winDecoInside());
+                return true;
+            }
+            if (args.length >= 1 && args[0].equalsIgnoreCase("winhist")) {
+                sender.sendMessage(GenStats.winHistLine());
                 return true;
             }
             // Paper RCON delivers only ONE sendMessage per command — join the

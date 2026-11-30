@@ -74,6 +74,10 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
     private static final boolean DIRECT_ENABLED = "1".equals(System.getenv("CRUS_DIRECT"));
     private static final int DIRECT_RING = directEnv("CRUS_DIRECT_RING", 1);
     private static final int DIRECT_MAX = directEnv("CRUS_DIRECT_MAX", 1280);
+    /** cont-162: demand path serves cache hits ONLY (no lazy ring enqueue) —
+     *  the queue is fed exclusively by crusprewarm before the window arms. */
+    private static final boolean PREWARM_ONLY =
+            !"0".equals(System.getenv("CRUS_PREWARM_ONLY"));
     private static final int DIRECT_QUEUE_CAP = 256;
 
     /** per-world generator instances (world name -> generator): lets the
@@ -225,6 +229,49 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
             java.util.concurrent.locks.LockSupport.parkNanos(2_000_000L);
         }
         return false;
+    }
+
+    /**
+     * cont-162 prewarm-before-arm, ASYNC variant: enqueue + wait on a daemon
+     * thread and return immediately (the rcon client has a 0.3s read idle
+     * budget — a blocking 30s directWarmRect call breaks the pipe). The
+     * caller polls {@link #directPrewarmStat} until queued==0 && busy==0.
+     */
+    public static String directPrewarmAsync(String worldName, int cx, int cz,
+            int n, long timeoutMs) {
+        Thread t = new Thread(() -> {
+            try {
+                boolean ok = directWarmRect(worldName, cx, cz, n, timeoutMs);
+                CrusstyChunkGenerator.LOG.info(
+                        "[CrusstyGen] prewarm rect[" + cx + ".." + (cx + n) + ","
+                                + (cz + n) + "] full=" + ok);
+            } catch (Throwable th) {
+                CrusstyChunkGenerator.LOG.warning("[CrusstyGen] prewarm failed: " + th);
+            }
+        }, "crussty-prewarm");
+        t.setDaemon(true);
+        t.start();
+        return "prewarm started rect[" + cx + ".." + (cx + n) + "," + cz + ".."
+                + (cz + n) + "]";
+    }
+
+    /**
+     * cont-162 prewarm progress probe: "queued=<q> busy=<b> cache=<c>
+     * served=<s> hit=<h> live=<l> batchfills=<bf>" — zero queued+busy means
+     * the driver drained its queue and the window can arm.
+     */
+    public static String directPrewarmStat(String worldName) {
+        CrusstyChunkGenerator gen = DIRECT_INSTANCES.get(worldName);
+        if (gen == null) {
+            return "queued=0 busy=0 cache=0 served=0 hit=0 live=0 batchfills=0 world=absent";
+        }
+        return "queued=" + gen.directQueued.get()
+                + " busy=" + gen.directBusy.size()
+                + " cache=" + gen.directCache.size()
+                + " served=" + gen.directServed.size()
+                + " hit=" + DIRECT_HITS.get()
+                + " live=" + DIRECT_LIVE.get()
+                + " batchfills=" + DIRECT_BATCH_FILLS.get();
     }
 
     /** world key: seed + resolved sea level + datapack asset fingerprint
@@ -1357,7 +1404,14 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
         long tNative;
         if (DIRECT_ENABLED && !directFailed) {
             ensureDirectDriver(worldInfo, pool);
-            directEnqueueNeighbors(chunkX, chunkZ);
+            // cont-162 PREWARM_ONLY: the lazy ring-1 enqueue around each
+            // demand is the cont-159 demand-following lane — inside the
+            // measured window it injects driver fill CPU into the span.
+            // Prewarm-before-arm enqueues everything explicitly (crusprewarm),
+            // so the demand path only SERVES cache hits and enqueues nothing.
+            if (!PREWARM_ONLY) {
+                directEnqueueNeighbors(chunkX, chunkZ);
+            }
         }
         CachedFill cf = null;
         boolean beardCollected = false;

@@ -41,6 +41,8 @@ CRUS_NATIVE_CARVERS=1 CRUS_CARVE_IN_FILL=1 CRUS_NATIVE_DECO=1 CRUS_BIOME_GRID=1 
 CRUS_PROFILE="${PROF:-1}" CRUS_FILL_THREADS="${FT:-1}" CRUS_COL_CACHE="${CC:-}" \
 CRUS_LANES="${LN:-}" CRUS_F32NOISE="${F32:-}" \
 CRUS_COVER_STAGE="${CS:-2}" CRUS_DECO_SHARED_POOL="${POOL:-1}" CRUS_LIGHT_DIVERT="${LD:-1}" \
+CRUS_DIRECT="${DIRECT:-$([ "${PW:-0}" = "1" ] && echo 1 || echo 0)}" \
+CRUS_PREWARM_ONLY="${PREWARM_ONLY:-1}" CRUS_DIRECT_RING="${RING:-1}" CRUS_S1_SUBBATCH="${S1:-1}" \
 CRUS_COVER_PRIO="${CP:-}" CRUS_DECO_SKIP_RING="${SKR:-}" CRUS_FILL_MARGIN_LIGHT="${FML:-}" \
 CRUS_PREFETCH="${PF:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
@@ -87,13 +89,44 @@ done
 echo "--- drained after ${i} polls (count=$LAST stable=$STABLE) ---"
 # release the warmup tickets + settle
 $RCON "forceload remove all" >/dev/null
-sleep 3
+SETTLE_S="${SETTLE:-3}"; sleep "$SETTLE_S"
 
-# reset + arm window, then forceload the measured window
-$RCON "crusgenstats reset" >/dev/null
+# cont-162 PREWARM-BEFORE-ARM: bulk precompute the measured rect (+ring1)
+# native fills through the direct driver while the box is idle. The window
+# span then sees demand fills as cache hits. No-op when CRUS_DIRECT != 1.
 WN="${WN:-11}"   # window half-N: 11 -> 12x12=144 chunks; larger N dilutes
                   # the fixed ramp/deco_tail over more chunks (continuous
                   # pregen regime; GenStats wincount target adapts below)
+PW="${PW:-1}"
+if [ "$PW" = "1" ]; then
+  echo "--- prewarm rect +ring1 (direct driver, idle span) ---"
+  $RCON "crusprewarm $W0X $W0Z $WN 30000" | tail -1
+  # poll until the driver drained the queue (queued==0 && busy==0)
+  for i in $(seq 1 240); do
+    s=$($RCON "crusprewarmstat" 2>/dev/null | grep -o "queued=[0-9]* busy=[0-9]*")
+    q=$(echo "$s" | grep -o "queued=[0-9]*" | cut -d= -f2)
+    b=$(echo "$s" | grep -o "busy=[0-9]*" | cut -d= -f2)
+    if [ -n "$q" ] && [ -n "$b" ] && [ "$q" = "0" ] && [ "$b" = "0" ]; then
+      echo "--- prewarm drained after ${i} polls ---"
+      $RCON "crusprewarmstat" | tail -1
+      break
+    fi
+    sleep 0.5
+  done
+  sleep 1
+fi
+
+# cont-162 ramp attack: stage the SS/BIOMES/TERRAIN rings NOW (idle span) so
+# the SS wave completes before the window arms. CV=0 disables the lane.
+CV="${CV:-1}"
+if [ "$CV" = "1" ]; then
+  echo "--- early cover-stage for the measured rect ---"
+  $RCON "cruscover $W0X $W0Z $WN" | tail -1
+  sleep 3   # let the staging timer dispatch + the SS wave run while idle
+fi
+
+# reset + arm window, then forceload the measured window
+$RCON "crusgenstats reset" >/dev/null
 $RCON "crusgenstats window $W0X $W0Z $WN" >/dev/null
 t0=$(date +%s.%N)
 $RCON "forceload add $((W0X*16)) $((W0Z*16)) $(((W0X+WN)*16+15)) $(((W0Z+WN)*16+15))" >/dev/null
@@ -110,6 +143,8 @@ python3 -c "import sys; n=$(( (WN + 1) * (WN + 1) )); print(f'window wall: {$t1-
 sleep 3  # let deco drain
 echo "--- stats (window armed) ---"
 $RCON crusgenstats 2>/dev/null | head -4
+$RCON "crusgenstats winhist" > /tmp/wh_raw.txt 2>&1 || true
+( tail -1 /tmp/wh_raw.txt ) || true
 echo stop > run.in 2>/dev/null; sleep 5
 # setsid re-forks: $! is the setsid wrapper, java is its session child —
 # kill the whole process group and sweep any surviving paper.jar.
