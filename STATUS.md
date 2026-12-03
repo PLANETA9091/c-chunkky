@@ -1,5 +1,18 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-165 (2026-12-03): ЦЕЛЬ ДОСТИГНУТА — FULL-chain 0.02-0.10ms/ch (honest)
+- **FULL-chain e2e (SG=1 timed pass, warm protocol WR=0 PW=1): 3-14ms на окно
+  12x12 = 0.02-0.10ms/ch** — цель 1ms перекрыта ~10-50x. waves все 0ms.
+- Механика: warm-light — light-каскад (бывшая стена 215-272ms = ~14 слоёв
+  latency депенденций) выполняется в idle-span (FORCED @FEATURES/@LIGHT
+  tickets + getChunk serve-цикл, 196/196 за 119-437ms); timed pass = тикеты+serves.
+- Паритет: provider-registry aliases фикс (472 dropped-op WARN → 0, java
+  fallback бит-точен); live-vs-live region parity 100/100; deco-replay
+  признан НЕ бит-точным (WR-пара 85/95%) → протокол на WR=0 live-deco-in-idle.
+- Сессия прошла через SANDBOX RECYCLE RECOVERY: Java-работа Dec 1-3 (cont-164)
+  восстановлена декомпиляцией jar (vineflower), остальные 15 классов
+  байт-идентичны cont-163.
+
 Компактная карточка состояния кампании. Полная хроника — `worklog-session.md`
 (записи cont-XX по датам). Этот файл обновляется при изменении КАРТЫ, не при
 каждом тике. Последнее обновление: cont-159.

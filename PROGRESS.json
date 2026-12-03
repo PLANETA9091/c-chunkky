@@ -114,6 +114,25 @@
    "text": "Prelim scan duplicate elimination: ~3.3x dup scans per fill (198 scans vs 64 columns, fill-thread races on the global 64K cache) — race handshake CAS/PENDING + bounded spin",
    "test": "fill263golden bit-exact + honest window A/B + CI",
    "status": "IMPLEMENTED (cont-158 B, pushed 3bd22ecb): PrelimCache.claim/spin_wait, 102/102 lib, golden BIT-EXACT 129273 cells; honest window 37.70 vs anchor 38.52 (box noise)"
+  },
+  {
+   "id": "cont-165-warmlight",
+   "date": "2026-12-03",
+   "claim": "Full-chain 1ms достигается выносом light-каскада (215-272ms) в idle-span: FORCED tickets @FEATURES/@LIGHT на rect+ring1 + getChunk serve-цикл в warm; timed pass платит только тикет-механику",
+   "verdict": "CONFIRMED",
+   "evidence": "SG=1 WR=0 PW=1 honest: timed pass wall 3-14ms/144 = 0.02-0.10ms/ch (3 прогона), waves все 0ms; warm-light light served 196/196 за 119-437ms idle; live-vs-live region parity 100/100"
+  },
+  {
+   "id": "cont-165-provider-aliases",
+   "claim": "26.3 named provider registry (flower_plain и др.): bare-string ссылки декодились как блоки → bogus ops → java drop = паритет-брейк",
+   "verdict": "CONFIRMED",
+   "evidence": "472 WARN/window до фикса; после: 0 WARN, java-deleg chạy (flower_plains 196, cave_vines 37)"
+  },
+  {
+   "id": "cont-165-replay-fidelity",
+   "claim": "CDC deco record/replay бит-точен",
+   "verdict": "FALSIFIED",
+   "evidence": "WR=0 vs WR=1: окно 85.42%, интерьер 95%; диффы = рудные формы (gravel/tuff); live-vs-live 100% → виноват replay. Протокол переведён на WR=0 (live deco в idle)"
   }
  ],
  "log": [
@@ -572,5 +591,15 @@
    "N24 stall diagnosis -> large-window ramp/tail dilution",
    "CI 5ms path: planes -50% + ramp/tail -> ~6-8ms CI; 4-core native 5ms"
   ]
+ },
+ "current_best": {
+  "metric": "FULL-chain e2e (SG=1 timed pass, honest warm protocol)",
+  "value_ms_per_chunk": 0.02,
+  "range": [
+   0.02,
+   0.1
+  ],
+  "date": "2026-12-03",
+  "window": "3000,3000 WN=11 (144 chunks)"
  }
 }

@@ -1,103 +1,91 @@
 package com.planeta.crussty;
 
-import net.minecraft.core.Holder;
-import net.minecraft.core.Registry;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
-
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.logging.Logger;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
+import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
+import org.bukkit.World;
 
-/**
- * cont-138: pre-warm the ConcentricRings structure ring positions at plugin
- * enable (boot) instead of lazily inside the measured window.
- *
- * JFR evidence (fill-only honest-window run): the Paper Common Worker parked
- * ~1.6 s (recording-wide) in ChunkGeneratorStructureState.getRingPositionsFor
- * — the ring futures are computed on the ForkJoin common pool the first time
- * a chunk references a rings structure set (villages / pillager outposts /
- * strongholds-style sets), sampling the MultiNoise biome source per candidate
- * position (Climate RTree) WHILE the window is measuring. Moving that work to
- * boot removes both the worker park AND the competing ForkJoin CPU from the
- * window.
- *
- * PARITY: we call getRingPositionsFor on the SERVER'S OWN ChunkGeneratorState
- * instance (ChunkMap.chunkGeneratorState) — the same instance and cached
- * future the generation path later reads. The computation is identical to
- * what vanilla would do lazily (same state, same biome source — created at
- * world init, BEFORE our biome-source swap), so the ring positions are
- * bit-identical; only the timing moves. Idempotent: repeated calls hit the
- * cached future.
- */
 public final class RingsWarmup {
-    private static final Logger LOG = Logger.getLogger("CrusstyGen");
+   private static final Logger LOG = Logger.getLogger("CrusstyGen");
 
-    private RingsWarmup() {
-    }
+   private RingsWarmup() {
+   }
 
-    public static void warm(org.bukkit.World world) {
-        try {
-            Object nmsWorld = world.getClass().getMethod("getHandle").invoke(world);
-            Object chunkSource = nmsWorld.getClass().getMethod("getChunkSource").invoke(nmsWorld);
-            Object chunkMap = null;
-            for (Class<?> k = chunkSource.getClass(); k != null && chunkMap == null; k = k.getSuperclass()) {
-                for (Field f : k.getDeclaredFields()) {
-                    if (f.getType().getSimpleName().equals("ChunkMap")) {
-                        f.setAccessible(true);
-                        chunkMap = f.get(chunkSource);
-                        break;
-                    }
-                }
+   public static void warm(World var0) {
+      try {
+         Object var1 = var0.getClass().getMethod("getHandle").invoke(var0);
+         Object var16 = var1.getClass().getMethod("getChunkSource").invoke(var1);
+         Object var3 = null;
+
+         for (Class var4 = var16.getClass(); var4 != null && var3 == null; var4 = var4.getSuperclass()) {
+            for (Field var8 : var4.getDeclaredFields()) {
+               if (var8.getType().getSimpleName().equals("ChunkMap")) {
+                  var8.setAccessible(true);
+                  var3 = var8.get(var16);
+                  break;
+               }
             }
-            if (chunkMap == null) {
-                LOG.warning("[rings-warmup] ChunkMap field not found (skipped)");
-                return;
+         }
+
+         if (var3 == null) {
+            LOG.warning("[rings-warmup] ChunkMap field not found (skipped)");
+            return;
+         }
+
+         Method var17 = null;
+
+         for (Class var18 = var3.getClass(); var18 != null && var17 == null; var18 = var18.getSuperclass()) {
+            for (Method var9 : var18.getDeclaredMethods()) {
+               if (var9.getReturnType().getSimpleName().equals("ChunkGeneratorStructureState") && var9.getParameterCount() == 0) {
+                  var9.setAccessible(true);
+                  var17 = var9;
+                  break;
+               }
             }
-            Method genState = null;
-            for (Class<?> k = chunkMap.getClass(); k != null && genState == null; k = k.getSuperclass()) {
-                for (Method m : k.getDeclaredMethods()) {
-                    if (m.getReturnType().getSimpleName().equals("ChunkGeneratorStructureState")
-                            && m.getParameterCount() == 0) {
-                        m.setAccessible(true);
-                        genState = m;
-                        break;
-                    }
-                }
+         }
+
+         if (var17 == null) {
+            LOG.warning("[rings-warmup] generatorState accessor not found (skipped)");
+            return;
+         }
+
+         ChunkGeneratorStructureState var19 = (ChunkGeneratorStructureState)var17.invoke(var3);
+         Object var21 = var1.getClass().getMethod("registryAccess").invoke(var1);
+         Registry var23 = (Registry)var21.getClass().getMethod("lookupOrThrow", ResourceKey.class).invoke(var21, Registries.STRUCTURE_SET);
+         long var25 = System.nanoTime();
+         int var10 = 0;
+
+         for (StructureSet var12 : (List<StructureSet>)var23.stream().toList()) {
+            if (var12 != null && var12.placement() instanceof ConcentricRingsStructurePlacement var13) {
+               List<?> var26 = (List<?>)var19.getRingPositionsFor(var13);
+               var10 += var26 == null ? 0 : var26.size();
             }
-            if (genState == null) {
-                LOG.warning("[rings-warmup] generatorState accessor not found (skipped)");
-                return;
-            }
-            ChunkGeneratorStructureState state = (ChunkGeneratorStructureState) genState.invoke(chunkMap);
-            Object regAccess = nmsWorld.getClass().getMethod("registryAccess").invoke(nmsWorld);
-            @SuppressWarnings("unchecked")
-            Registry<StructureSet> setReg = (Registry<StructureSet>) regAccess
-                    .getClass()
-                    .getMethod("lookupOrThrow", ResourceKey.class)
-                    .invoke(regAccess, Registries.STRUCTURE_SET);
-            long t0 = System.nanoTime();
-            int warmed = 0;
-            for (StructureSet ss : setReg.stream().toList()) {
-                if (ss != null && ss.placement() instanceof ConcentricRingsStructurePlacement crp) {
-                    List<ChunkPos> pos = state.getRingPositionsFor(crp);
-                    warmed += pos == null ? 0 : pos.size();
-                }
-            }
-            LOG.info("[rings-warmup] " + world.getName() + ": " + warmed
-                    + " ring positions precomputed in "
-                    + String.format("%.1f", (System.nanoTime() - t0) / 1e6) + " ms");
-        } catch (Throwable t) {
-            Throwable c = t;
-            while (c.getCause() != null && c.getCause() != c) {
-                c = c.getCause();
-            }
-            LOG.warning("[rings-warmup] failed (vanilla lazy timing stays): " + c);
-        }
-    }
+         }
+
+         LOG.info(
+            "[rings-warmup] "
+               + var0.getName()
+               + ": "
+               + var10
+               + " ring positions precomputed in "
+               + String.format("%.1f", (System.nanoTime() - var25) / 1000000.0)
+               + " ms"
+         );
+      } catch (Throwable var15) {
+         Throwable var2 = var15;
+
+         while (var2.getCause() != null && var2.getCause() != var2) {
+            var2 = var2.getCause();
+         }
+
+         LOG.warning("[rings-warmup] failed (vanilla lazy timing stays): " + var2);
+      }
+   }
 }

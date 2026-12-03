@@ -1,99 +1,66 @@
 package com.planeta.crussty;
 
-import java.util.List;
-
 import com.mojang.serialization.MapCodec;
-
+import java.lang.reflect.Field;
+import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.feature.AbstractOreFeature;
 import net.minecraft.world.level.levelgen.feature.BlockReplacement;
-import net.minecraft.world.level.levelgen.feature.Feature;
-import net.minecraft.world.level.levelgen.feature.OreFeature;
+import net.minecraft.world.level.levelgen.structure.templatesystem.RuleTest;
+import net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest;
 
-/**
- * cont-99 front 3 — ore hook replacement instance, swapped into the placed
- * features' Feature holders at world load (OreHook.swapFeatures, Unsafe
- * write on Holder.Reference.value). The vanilla decorate loop invokes
- * place() here AFTER the placement modifiers consumed their draws from the
- * shared WorldgenRandom; the expansion delegates to the native ore engine
- * (ChunkGenNative.oreRunConfigured) which CONTINUES that exact RNG stream
- * from the raw Xoroshiro128PlusPlus engine state.
- *
- * 26.3 worldgen shape: Feature is an interface, the config fields
- * (targetStates/size/discardChance) live on the feature instance itself
- * (AbstractOreFeature), and there is no ConfiguredFeature layer — the hook
- * binds the FEATURE registry name ("minecraft:ore_dirt") and keeps the
- * ORIGINAL instance for the vanilla fallback (every non-success path calls
- * vanilla.place(...) with the Java RNG untouched — bit-exact by
- * construction).
- */
 public final class CrusstyOreFeature extends AbstractOreFeature {
+   public final String featureName;
+   public final int oreSize;
+   public final float oreDiscard;
+   public final String[] targetTags;
+   public final String[] targetStates;
+   private final AbstractOreFeature vanilla;
 
-    /** Feature registry name this instance replaced ("minecraft:ore_dirt")
-     *  — the native registry lookup key (placed or configured). */
-    public final String featureName;
+   CrusstyOreFeature(String var1, AbstractOreFeature var2) {
+      super(List.of(), 0, 0.0F);
+      this.featureName = var1;
+      this.vanilla = var2;
+      this.oreSize = var2.size();
+      this.oreDiscard = var2.discardChanceOnAirExposure();
+      List var3 = var2.targetStates();
+      this.targetTags = new String[var3.size()];
+      this.targetStates = new String[var3.size()];
 
-    /** The original 26.3 config fields (the trace shadow needs size/discard
-     *  without touching the original instance's private state). */
-    public final int oreSize;
-    public final float oreDiscard;
-    /** Per-target audit info: the tag id (TagMatchTest) or rule class name,
-     *  and the written block identity. */
-    public final String[] targetTags;
-    public final String[] targetStates;
-
-    /** The original registry-bound feature instance — the vanilla fallback
-     *  path (super.place() is abstract here; the exact original instance
-     *  carries the original config fields). */
-    private final AbstractOreFeature vanilla;
-
-    CrusstyOreFeature(String featureName, AbstractOreFeature vanilla) {
-        super(List.<BlockReplacement>of(), 0, 0.0f);
-        this.featureName = featureName;
-        this.vanilla = vanilla;
-        this.oreSize = vanilla.size();
-        this.oreDiscard = vanilla.discardChanceOnAirExposure();
-        var ts = vanilla.targetStates();
-        this.targetTags = new String[ts.size()];
-        this.targetStates = new String[ts.size()];
-        for (int i = 0; i < ts.size(); i++) {
-            net.minecraft.world.level.levelgen.feature.BlockReplacement br = ts.get(i);
-            net.minecraft.world.level.levelgen.structure.templatesystem.RuleTest rt = br.target();
-            if (rt instanceof net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest t) {
-                try {
-                    java.lang.reflect.Field tf = net.minecraft.world.level.levelgen.structure.templatesystem.TagMatchTest.class
-                            .getDeclaredField("tag");
-                    tf.setAccessible(true);
-                    net.minecraft.tags.TagKey<?> tk = (net.minecraft.tags.TagKey<?>) tf.get(t);
-                    targetTags[i] = tk.location().toString();
-                } catch (Throwable tt) {
-                    targetTags[i] = "TagMatchTest?";
-                }
-            } else {
-                targetTags[i] = rt.getClass().getSimpleName();
+      for (int var4 = 0; var4 < var3.size(); var4++) {
+         BlockReplacement var5 = (BlockReplacement)var3.get(var4);
+         RuleTest var6 = var5.target();
+         if (var6 instanceof TagMatchTest var7) {
+            try {
+               Field var8 = TagMatchTest.class.getDeclaredField("tag");
+               var8.setAccessible(true);
+               TagKey var9 = (TagKey)var8.get(var7);
+               this.targetTags[var4] = var9.location().toString();
+            } catch (Throwable var10) {
+               this.targetTags[var4] = "TagMatchTest?";
             }
-            targetStates[i] = br.state().toString();
-        }
-    }
+         } else {
+            this.targetTags[var4] = var6.getClass().getSimpleName();
+         }
 
-    @Override
-    public MapCodec<? extends AbstractOreFeature> codec() {
-        return vanilla.codec();
-    }
+         this.targetStates[var4] = var5.state().toString();
+      }
+   }
 
-    @Override
-    public boolean place(WorldGenLevel level, ChunkGenerator gen,
-                         RandomSource random, BlockPos origin) {
-        if (!OreHook.on()) {
-            return vanilla.place(level, gen, random, origin);
-        }
-        Boolean r = OreHook.place(featureName, oreSize, oreDiscard, targetTags, targetStates, level, gen, random, origin);
-        if (r == null) {
-            return vanilla.place(level, gen, random, origin);
-        }
-        return r;
-    }
+   public MapCodec<? extends AbstractOreFeature> codec() {
+      return this.vanilla.codec();
+   }
+
+   public boolean place(WorldGenLevel var1, ChunkGenerator var2, RandomSource var3, BlockPos var4) {
+      if (!OreHook.on()) {
+         return this.vanilla.place(var1, var2, var3, var4);
+      } else {
+         Boolean var5 = OreHook.place(this.featureName, this.oreSize, this.oreDiscard, this.targetTags, this.targetStates, var1, var2, var3, var4);
+         return var5 == null ? this.vanilla.place(var1, var2, var3, var4) : var5;
+      }
+   }
 }

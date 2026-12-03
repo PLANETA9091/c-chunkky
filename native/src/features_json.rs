@@ -6,6 +6,8 @@ use crate::features_deco::*;
 use crate::features_placement::{Anchor, FloatProv, HeightProvider as HP, IntProvider as IP, Modifier as PM};
 use crate::json::{self, Json};
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
 // Config model
@@ -647,6 +649,29 @@ fn decode_anchor_val(j: &Json) -> Option<Anchor> {
     None
 }
 
+/// Provider-registry names (vanilla 26.3 + pack block_state_provider assets).
+/// A bare string state-provider reference matching one of these is a NAMED
+/// provider, not a block shorthand — see decode_state_provider.
+pub static PROVIDER_ALIAS_NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+pub static PACK_PROVIDER_NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+
+const VANILLA_PROVIDER_ALIASES: &[&str] = &[
+    "minecraft:cave_vines_body",
+    "minecraft:cave_vines_head",
+    "minecraft:flower_flower_forest",
+    "minecraft:flower_meadow",
+    "minecraft:flower_plain",
+    "minecraft:mangrove_propagule",
+    "minecraft:podzol_beneath_tree",
+    "minecraft:soil_beneath_tree",
+];
+
+fn provider_aliases() -> &'static HashSet<String> {
+    PROVIDER_ALIAS_NAMES.get_or_init(|| {
+        VANILLA_PROVIDER_ALIASES.iter().map(|s| s.to_string()).collect()
+    })
+}
+
 fn decode_state_provider(j: &Json) -> Option<StateSrc> {
     // RuleBasedBlockStateProvider wrapper: {"fallback": provider, "rules":
     // [{"if_true": predicate, "then": provider}]} (no "type" key). Only used
@@ -664,7 +689,29 @@ fn decode_state_provider(j: &Json) -> Option<StateSrc> {
         return Some(StateSrc::RuleBased { fallback: Box::new(fb), rules });
     }
     // 26.3 flat block-state shorthand (BlockState codec, no provider wrapper):
-    // {"id": "ns:block", "properties": {...}} or a bare "ns:block" string
+    // {"id": "ns:block", "properties": {...}} or a bare "ns:block" string.
+    // 26.3 ALSO introduced a NAMED provider registry (vanilla
+    // data/minecraft/worldgen/block_state_provider/*.json + pack dirs): a
+    // bare string may reference a named PROVIDER (flower_plain,
+    // soil_beneath_tree, terralith:fungal_cave_patch, ...) instead of a
+    // block. Treating those as block ids made the native emit bogus ops that
+    // the Java deco lane dropped ("state parse failed 'minecraft:flower_plain'"
+    // x472/window) — a silent parity break. Known provider-registry names
+    // route the whole feature to the Java deco fallback (bit-exact by
+    // construction); the pack side is seeded by features_master from the
+    // scanned worldgen/block_state_provider/ assets.
+    if j.as_str().is_some() && j.get("id").is_none() {
+        if let Some(s) = j.as_str() {
+            if provider_aliases().contains(s) {
+                return Some(StateSrc::Unsupported("state_provider"));
+            }
+            if let Some(pk) = PACK_PROVIDER_NAMES.get() {
+                if pk.contains(s) {
+                    return Some(StateSrc::Unsupported("state_provider"));
+                }
+            }
+        }
+    }
     if j.get("id").and_then(|v| v.as_str()).is_some() || j.as_str().is_some() {
         return Some(StateSrc::Simple(state_string(j)?));
     }

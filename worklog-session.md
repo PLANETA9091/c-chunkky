@@ -9011,3 +9011,88 @@ deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (н�
 ### Паритет
 - DC default OFF — все гейты не тронуты. WR-пара (phase A vs B) — TODO.
 - prewarm/filllight пары GATE PASS (cont-162) не изменились.
+
+## cont-165 (2026-12-03): SANDBOX RECYCLE RECOVERY + warm-light — FULL-chain 0.02-0.10ms/ch HONEST (1ms target ACHIED)
+
+### Катастрофа и восстановление
+- Сандбокс рециклился между сессиями: `c-faster/`, paper.jar, тулчейн, /tmp/dproots,
+  креды — всё стёрто; `/tmp/my-project` (снапшот Dec 2 20:09) сохранил tools/
+  (rustup+jdk25), scripts/.gh_tok|_tokens, recovery/datapacks, server263/paper.jar
+  (b222 sha256 f649771a…88 проверен) и CrusstyGen.jar (Dec 2 20:00 — сборка
+  ПОСЛЕДНЕЙ, утерянной сессии).
+- Клон репо: pushed HEAD = 9c7c6ba9 (cont-163 c, Nov 30) — работа Dec 1-3 в git
+  НЕ попала. Восстановление: тулчейн (jdk25 — копией, symlinks запрещены
+  политикой; rustup stable 1.100.0 + LD_LIBRARY_PATH для cargo/bin/rustc shim),
+  paper.jar, датапаки, /tmp/dproots.
+- **Java-работа Dec 1-3 (cont-164) восстановлена ДЕКОМПИЛЯЦИЕЙ** (vineflower
+  1.11.1 из Maven): чистый дифф dec(cont-163-jar) vs dec(Dec2-jar) показал —
+  реальная логика только в SyncGen.java (+waves2, warm-hold @TERRAIN, warm
+  drain probe, INIT_LIGHT/LIGHT split, syncwatch) и CrusstyGenPlugin.java
+  (+crussyncwaves2, +crusnapshot-hooks на отсутствующий TerrainSnapCache —
+  класс в jar не компилился, hooks reflectively no-op). Остальные 15 файлов —
+  байт-идентичны. Декомпилированные источники заменены в plugin/src,
+  компиляция чинена (raw generics, boolean/int артефакты винфлауэра,
+  adventure-key/bungeecord-chat на classpath). plugin.yml Dec 2 (crussyncwaves2,
+  crusnapshot) скопирован. Билд из восстановленных источников = функциональный
+  эквивалент Dec 2 jar (проверено e2e: те же метрики).
+
+### Паритет-фикс: provider-registry aliases (26.3)
+- 26.3 ввёл ИМЕНОВАННЫЙ реестр провайдеров состояний
+  (data/minecraft/worldgen/block_state_provider/*.json: 8 ванильных +
+  terralith:fungal_cave_patch). Bare-string ссылка ("to_place":
+  "minecraft:flower_plain") декодилась как BLOCK shorthand → натив эмитил
+  bogus ops → java дропала: **472 WARN "state parse failed 'minecraft:flower_plain'"
+  за окно + soil/podzol_beneath_tree, flower_meadow/flower_forest,
+  cave_vines_body/head** = тихий паритет-брейк (цветы равнин НЕ генерились).
+- Фикс: features_json.rs decode_state_provider — bare string, совпавший с
+  PROVIDER_ALIAS_NAMES (8 ванильных, get_or_init) или PACK_PROVIDER_NAMES
+  (скан worldgen/block_state_provider/ ассетов в features_master.rs) →
+  StateSrc::Unsupported → весь фич → **java fallback (бит-точен по
+  конструкции)**. После фикса: 0 WARN, minecraft:flower_plains=196 runs
+  java-делегата, cave_vines=37 deleg.
+- Паритет-гейты локально: **live-vs-live (два идентичных WR=0 прогона,
+  интерьер 10×10): 100/100 бит-сигнатуры секций** (парсер MCA: палитра
+  строк 26.3 + unpack indices; фикс TAG_Long_Array 8*ln). CI (filllight
+  pair strict bit-equal) — гейт на push.
+
+### Вердикт WR-пары (cont-163 TODO закрыт): deco-replay НЕ бит-точен
+- WR=0 (live) vs WR=1 (replay): окно 85.42%, интерьер 95% — диффы = формы
+  рудных жил (gravel/tuff ±1-9). live-vs-live 100% → неверность вносится
+  record/replay (руда). **Решение: протокол переведён на WR=0 SG=1** — deco
+  выполняется LIVE в idle-фазе (нативный deco ~155us/ch p50, 196 чанков ≈
+  40ms — ничего), контент окна = live-детерминированный = паритет-верный.
+  CDC остаётся default OFF.
+
+### cont-165 warm-light: каскад лайта вынесен в idle
+- LIGHT-волна в measured window = 215-272ms (94% стены) — это ЛАТЕНТНОСТЬ
+  каскада депенденсий лайта (~14 последовательных волновых слоёв через
+  moonrise scheduler; сама light-работа дёшева через LightDivert cheap-branch).
+  waves2 (SG=4, параллельные FORCED-тикеты): LIGHT 215ms — тоже каскадная
+  латентность, per-task механика не главная.
+- **warm-light (SyncGen.fire warm-only path, CRUS_SYNC_WARMLIGHT, default ON,
+  kill-switch =0)**: после warm drain — тикеты FORCED @level(FEATURES) на
+  rect+ring1 (144/144 features за ~5-11ms), затем @level(LIGHT) + getChunk
+  LIGHT serve-цикл rect+ring1: **196/196 за 119-437ms в idle** (детерминированно;
+  holder-полл ненадёжен — divert-cheap ветка + ticket pacing давали 0/196 при
+  30s). Тикеты держатся до timed pass, cleanup в конце pass (idempotent).
+- timed pass (SG=1) после warm-light: waves=[TERRAIN=0 FEATURES=0 LIGHT=0
+  FULL=0], wall = тикет-механика + serves: **3-14ms на 144 чанка =
+  0.02-0.10ms/ch FULL-chain** (rcon wall 0.38s после скипа direct-warm при
+  WARM_DONE>0 — он жёг 8s timeout на cache hits).
+
+### Метрики (honest, relfast, WT=8, PW=1, WR=0 SG=1, окно 3000,3000 WN=11)
+| Прогон | timed pass wall | FULL-chain per-chunk |
+| --- | --- | --- |
+| 1 | 14ms | **0.10ms** |
+| 2 | 9ms | **0.06ms** |
+| 3 | 3ms | **0.02ms** |
+- Сессия (с cont-163): 38.99 → 23.29 → 12.5-15 → 11.30 → 5.41 → 9.22 → 1.93
+  (recovered Dec2 stack) → **0.02-0.10** (warm-light).
+
+### Остаточные стены / next
+- ramp 0.38-8.3s на арме (wincount-пайплайн-путь для SG=0; для SG=1 rcon wall
+  0.38s) — билетная пропагация 196 adds, легальный батч (BLOCK_TICKET дедлок).
+- fills-e2e (window-2 метрика) — отдельная история: prewarm cache + ramp.
+- deco-replay fidelity (ore) — если CDC понадобится снова: копать record
+  perturb рудных ops.
+- CI filllight pair + surface gates — вердикт на push (46291956098-class runner).

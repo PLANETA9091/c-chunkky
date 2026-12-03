@@ -50,6 +50,14 @@ commands:
     description: cont-163 window-5 - parallel status-wave burst (FEATURES/LIGHT/FULL via scheduleChunkLoad)
     usage: /crussyncwaves <cx> <cz> <n>
     permission: crussty.genstats
+  crussyncwaves2:
+    description: cont-164 window-6 - ticket-level parallel waves (TERRAIN/FEATURES/LIGHT/FULL via FORCED ticket upgrades)
+    usage: /crussyncwaves2 <cx> <cz> <n>
+    permission: crussty.genstats
+  crusnapshot:
+    description: cont-164 - TERRAIN snapshot cache control (save|load|stat)
+    usage: /crusnapshot save <path> | load <path> | stat
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats

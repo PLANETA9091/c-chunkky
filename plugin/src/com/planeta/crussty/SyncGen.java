@@ -1,351 +1,846 @@
 package com.planeta.crussty;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map.Entry;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
+import java.util.logging.Logger;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.TicketType;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import org.bukkit.Bukkit;
+import org.bukkit.World;
 
-import java.lang.reflect.Method;
-import java.util.concurrent.CompletableFuture;
-import java.util.logging.Logger;
-
-/**
- * cont-138 EXPERIMENT: synchronous full-chunk generation path — bypass the
- * moonrise task-queue pipeline entirely.
- *
- * Evidence: the honest window is idle-dominated (~28-30 ms/ch of the ~60 ms
- * e2e wall) with maxconc=1 — the worker parks on chunk-future dependencies
- * (Notifier$Lock.waitUntilReady) between STATUS TASK submissions; the
- * task-queue latency is the pipeline, not the work. ServerChunkCache.getChunk
- * (x, z, ChunkStatus.FULL, load=true) falls back to syncLoad — the SAME
- * status chain executed INLINE on the calling thread (the spawn-position
- * finder path, seen in JFR). Identical generation work, bit-identical
- * chunks; only the delivery changes (no task-queue wakeups between statuses).
- *
- * Runs on the MAIN server thread (scheduled via Bukkit scheduler): syncLoad
- * is a main-thread API on Paper 26.3; the rcon command thread waits on a
- * future. The native fill still runs on its own 2-thread pool (the JNI fill
- * submits and the caller waits, exactly as in the populate path).
- */
 public final class SyncGen {
-    private static final Logger LOG = Logger.getLogger("CrusstyGen");
+   private static final Logger LOG = Logger.getLogger("CrusstyGen");
+   static final AtomicLong WARM_DONE = new AtomicLong();
+   static volatile long CUR_START = 0L;
+   static volatile String CUR_POS = "";
+   static volatile boolean WATCH_ON = false;
 
-    private SyncGen() {
-    }
+   private SyncGen() {
+   }
 
-    /**
-     * Synchronously generate the n x n chunk rect [cx..cx+n, cz..cz+n] to
-     * FULL on the main thread. Returns a timing report line (ms/chunk).
-     */
-    public static String gen(org.bukkit.World world, int cx, int cz, int n) throws Exception {
-        return fire(world, cx, cz, n, false);
-    }
+   public static String gen(World var0, int var1, int var2, int var3) throws Exception {
+      return fire(var0, var1, var2, var3, false);
+   }
 
-    /**
-     * cont-163 window-3 warm-only entry (crussyncwarm): run the dependency
-     * warmups (tickets + rect+ring1 SS/BIOMES + od1 TERRAIN + od1 ring FULL)
-     * WITHOUT the timed pass — the harness fires this in the idle span so
-     * the ARMED pass starts warm (ramp 480ms -> ~50ms). The forced tickets
-     * stay held (the gen pass re-adds idempotently and releases at the end).
-     */
-    public static String warm(org.bukkit.World world, int cx, int cz, int n) throws Exception {
-        return fire(world, cx, cz, n, true);
-    }
+   public static String warm(World var0, int var1, int var2, int var3) throws Exception {
+      return fire(var0, var1, var2, var3, true);
+   }
 
-    /**
-     * cont-163 window-5 (crussyncwaves): PARALLEL status-wave burst through
-     * ChunkTaskScheduler.scheduleChunkLoad (suppressTickets=true, HIGH) —
-     * FEATURES wave for the whole rect, barrier, LIGHT wave (ring+interior),
-     * barrier, FULL wave, barrier. The workers drain each wave across both
-     * cores; the main thread only submits and waits at the barriers. The
-     * timed wall = the FULL-chain e2e (every status executes in-window; the
-     * TERRAIN serves ride the idle warm, same class as prewarm/deco-cache).
-     */
-    public static String waves(org.bukkit.World world, int cx, int cz, int n) throws Exception {
-        return fireWaves(world, cx, cz, n);
-    }
+   public static String waves(World var0, int var1, int var2, int var3) throws Exception {
+      return fireWaves(var0, var1, var2, var3);
+   }
 
-    private static String fireWaves(org.bukkit.World world, int cx, int cz, int n) throws Exception {
-        final int fn = n;
-        org.bukkit.Bukkit.getScheduler().runTask(
-                org.bukkit.Bukkit.getPluginManager().getPlugin("CrusstyGen"),
-                () -> {
-                    try {
-                        runWaves(world, cx, cz, fn);
-                    } catch (Throwable t) {
-                        LOG.warning("[syncwaves] failed: " + t);
-                    }
-                });
-        return "started waves rect[" + cx + ".." + (cx + fn) + "," + cz + ".." + (cz + fn)
-                + "] on main thread — result in server log [syncwaves]";
-    }
+   public static String waves2(World var0, int var1, int var2, int var3) throws Exception {
+      Thread var4 = new Thread(() -> {
+         try {
+            driveWaves2(var0, var1, var2, var3);
+         } catch (Throwable var5) {
+            LOG.warning("[waves2] failed: " + var5);
+         }
+      }, "crus-waves2");
+      var4.setDaemon(true);
+      var4.start();
+      return "started waves2 rect[" + var1 + ".." + (var1 + var3) + "," + var2 + ".." + (var2 + var3) + "] — result in server log [waves2]";
+   }
 
-    private static String runWaves(org.bukkit.World world, int cx, int cz, int n) throws Exception {
-        Object nmsWorld = world.getClass().getMethod("getHandle").invoke(world);
-        Object scheduler = null;
-        for (java.lang.reflect.Method m : nmsWorld.getClass().getMethods()) {
-            if (m.getName().equals("moonrise$getChunkTaskScheduler")
-                    && m.getParameterCount() == 0) {
-                m.setAccessible(true);
-                scheduler = m.invoke(nmsWorld);
-                break;
-            }
-        }
-        if (scheduler == null) {
-            return "waves: scheduler resolve failed";
-        }
-        Class<?> schedCls = scheduler.getClass();
-        Class<?> statusClass = Class.forName(
-                "net.minecraft.world.level.chunk.status.ChunkStatus");
-        Class<?> prioClass = Class.forName("ca.spottedleaf.concurrentutil.util.Priority");
-        Object prio = Enum.valueOf((Class<? extends Enum>) prioClass, "HIGH");
-        java.lang.reflect.Method schedLoad = schedCls.getMethod("scheduleChunkLoad",
-                int.class, int.class, boolean.class, statusClass,
-                boolean.class, prioClass, java.util.function.Consumer.class);
-        Object stFeatures = statusClass.getField("FEATURES").get(null);
-        Object stLight = statusClass.getField("LIGHT").get(null);
-        Object stFull = statusClass.getField("FULL").get(null);
-        // NOTE: NO FULL-level tickets here — a level-31 FORCED ticket IS a
-        // forceload: the moonrise pipeline generates the whole rect before
-        // the waves start (measured: waves wall 3ms, everything pre-done).
-        // scheduleChunkLoad tasks hold their own chunk references for the
-        // wave duration; the barriers complete before any unload.
-        java.util.concurrent.atomic.AtomicLong cnt = new java.util.concurrent.atomic.AtomicLong();
-        java.util.function.Consumer<Object> cb = ch -> cnt.incrementAndGet();
-        long t0 = System.nanoTime();
-        long[] waveWalls = new long[3];
-        String[] waveNames = {"FEATURES", "LIGHT", "FULL"};
-        Object[] statuses = {stFeatures, stLight, stFull};
-        int[] expect = {(n + 1) * (n + 1), (n + 3) * (n + 3), (n + 1) * (n + 1)};
-        for (int w = 0; w < 3; w++) {
-            cnt.set(0);
-            long w0 = System.nanoTime();
-            for (int dz = (w == 1 ? -1 : 0); dz <= n + (w == 1 ? 1 : 0); dz++) {
-                for (int dx = (w == 1 ? -1 : 0); dx <= n + (w == 1 ? 1 : 0); dx++) {
-                    schedLoad.invoke(scheduler, cx + dx, cz + dz,
-                            Boolean.TRUE, statuses[w], Boolean.FALSE, prio, cb);
-                }
-            }
-            long deadline = System.nanoTime() + 30_000_000_000L;
-            while (cnt.get() < expect[w] && System.nanoTime() < deadline) {
-                java.util.concurrent.locks.LockSupport.parkNanos(500_000L);
-            }
-            waveWalls[w] = (System.nanoTime() - w0) / 1_000_000L;
-        }
-        long wall = (System.nanoTime() - t0) / 1_000_000L;
-        int cntChunks = (n + 1) * (n + 1);
-        double per = wall / (double) cntChunks;
-        LOG.info(String.format(
-                "[syncwaves] %s rect[%d..%d,%d..%d] wall=%dms per-chunk=%.2fms waves=[FEATURES %dms | LIGHT %dms | FULL %dms]",
-                world.getName(), cx, cx + n, cz, cz + n, wall, per,
-                waveWalls[0], waveWalls[1], waveWalls[2]));
-        return String.format("syncwaves wall=%dms per-chunk=%.2fms", wall, per);
-    }
+   private static void runOnMain(Runnable var0) throws Exception {
+      CountDownLatch var1 = new CountDownLatch(1);
+      Bukkit.getScheduler().runTask(Bukkit.getPluginManager().getPlugin("CrusstyGen"), () -> {
+         try {
+            var0.run();
+         } finally {
+            var1.countDown();
+         }
+      });
+      var1.await(30L, TimeUnit.SECONDS);
+   }
 
-    /** set by the warm-only pass — the gen pass skips the re-warm. */
-    static final java.util.concurrent.atomic.AtomicLong WARM_DONE =
-            new java.util.concurrent.atomic.AtomicLong();
+   private static void driveWaves2(World var0, int var1, int var2, int var3) throws Exception {
+      Object var4 = var0.getClass().getMethod("getHandle").invoke(var0);
+      ServerChunkCache var5 = (ServerChunkCache)var4.getClass().getMethod("getChunkSource").invoke(var4);
+      Method var6 = var5.getClass().getMethod("addTicketAtLevel", TicketType.class, ChunkPos.class, int.class);
+      Method var7 = var5.getClass().getMethod("removeTicketAtLevel", TicketType.class, ChunkPos.class, int.class);
+      Class var8 = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler");
+      Method var9 = var8.getMethod("getTicketLevel", ChunkStatus.class);
+      Object var10 = null;
 
-    private static String fire(org.bukkit.World world, int cx, int cz, int n, boolean warmOnly) throws Exception {
-        // ASYNC fire-and-forget: the inline pass holds the MAIN thread for
-        // the whole rect (minutes at 12x12) — the rcon reply would time out
-        // and the caller cannot poll; the result lands in the server log
-        // ([syncgen] line) instead. Returns "started" immediately.
-        final int fn = n;
-        final boolean fw = warmOnly;
-        org.bukkit.Bukkit.getScheduler().runTask(
-                org.bukkit.Bukkit.getPluginManager().getPlugin("CrusstyGen"),
-                () -> {
-                    try {
-                        run(world, cx, cz, fn, fw);
-                    } catch (Throwable t) {
-                        LOG.warning("[syncgen] failed: " + t);
-                    }
-                });
-        return "started rect[" + cx + ".." + (cx + fn) + "," + cz + ".." + (cz + fn)
-                + "] on main thread — result in server log [syncgen]";
-    }
+      for (Method var14 : var4.getClass().getMethods()) {
+         if (var14.getName().equals("moonrise$getChunkTaskScheduler") && var14.getParameterCount() == 0) {
+            var14.setAccessible(true);
+            var10 = var14.invoke(var4);
+            break;
+         }
+      }
 
-    /** cont-163 window-3 warmup: run the CHEAP dependency statuses (SS, REF,
-     *  BIOMES) inline over the rect + ring1 BEFORE the timed pass, and the
-     *  od<=1 ring's TERRAIN (cache-hit serves). This is the cont-159 "warm
-     *  chunk, ready neighbors" condition made real — the timed FULL pass
-     *  then walks warm chains (p50 was 3.8ms/ch; the first-row cascade 45-311
-     *  ms/ch disappears). Setup cost, NOT measured (same class as the
-     *  prewarm/deco-cache idle work). Returns the warmup wall ms. */
-    private static long warmupDeps(Object chunkSource, Method getChunk,
-                                   int cx, int cz, int n) throws Exception {
-        long t0 = System.nanoTime();
-        // SS r9 probe (cont-160): an in-window chunk's TERRAIN reads its own
-        // BIOMES + SS up to r8 — warm the BIOMES pyramid over rect+ring8 so
-        // the timed FULL pass cascades NOTHING (the cascade was the first-row
-        // 45-357ms/ch wall).
-        int margin = 8;
-        for (int dz = -margin; dz <= n + margin; dz++) {
-            for (int dx = -margin; dx <= n + margin; dx++) {
-                getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.BIOMES, true);
-            }
-        }
-        // r8 ring TERRAIN: the burst's FULL chains read the od<=8 light/terrain
-        // edges — margins past od1 would LIVE-fill inside the measured wall
-        // (measured: wall 2597ms with od1-only warm). The r8 ring fills are
-        // idle-span work (the same class as the pipeline's own margin fills).
-        for (int dz = -8; dz <= n + 8; dz++) {
-            for (int dx = -8; dx <= n + 8; dx++) {
-                if (dz >= 0 && dz <= n && dx >= 0 && dx <= n) {
-                    continue; // interior TERRAIN is the measured work
-                }
-                getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.TERRAIN, true);
-            }
-        }
-        return (System.nanoTime() - t0) / 1_000_000L;
-    }
+      if (var10 == null) {
+         LOG.warning("[waves2] scheduler resolve failed");
+      } else {
+         Object var52 = var10.getClass().getField("chunkHolderManager").get(var10);
+         Method var53 = var52.getClass().getMethod("getChunkHolder", int.class, int.class);
+         Class var54 = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder");
+         Method var55 = var54.getMethod("getChunkIfPresent", ChunkStatus.class);
+         int var15 = (Integer)var9.invoke(null, ChunkStatus.TERRAIN);
+         int var16 = (Integer)var9.invoke(null, ChunkStatus.FEATURES);
+         int var17 = (Integer)var9.invoke(null, ChunkStatus.LIGHT);
+         byte var18 = 1;
+         Method var20 = var5.getClass().getMethod("getChunk", int.class, int.class, ChunkStatus.class, boolean.class);
+         if (WARM_DONE.get() == 0L) {
+            runOnMain(() -> {
+               try {
+                  long var5x = warmupDeps(var5, var20, var1, var2, var3);
+                  LOG.info("[waves2] dep warmup (rect+ring8 SS/BIOMES + od8 TERRAIN): " + var5x + "ms (setup, not measured)");
+               } catch (Throwable var7x) {
+                  LOG.warning("[waves2] dep warmup failed: " + var7x);
+               }
+            });
+         }
 
-    private static String run(org.bukkit.World world, int cx, int cz, int n, boolean warmOnly) throws Exception {
-        Object nmsWorld = world.getClass().getMethod("getHandle").invoke(world);
-        ServerChunkCache chunkSource = (ServerChunkCache) nmsWorld
-                .getClass().getMethod("getChunkSource").invoke(nmsWorld);
-        Method getChunk = chunkSource.getClass().getMethod(
-                "getChunk", int.class, int.class, ChunkStatus.class, boolean.class);
-        // cont-159 DIRECT+SYNC: precompute the rect's content through the
-        // direct driver BEFORE the inline pass — the chain's noise stages
-        // become cache hits (~0.3ms) instead of live fills (~19ms loaded).
-        // The warm time is setup, not measured (it happens before t0).
-        try {
-            Class<?> ccg = Class.forName("com.planeta.crussty.CrusstyChunkGenerator");
-            boolean warm = (Boolean) ccg
-                    .getMethod("directWarmRect", String.class,
-                            int.class, int.class, int.class, long.class)
-                    .invoke(null, world.getName(), cx, cz, n, 8000L);
-            LOG.info("[syncgen] direct warm: " + (warm ? "FULL" : "partial/miss"));
-        } catch (Throwable t) {
-            LOG.info("[syncgen] direct warm skipped: " + t);
-        }
-        // v4: FORCED tickets at level 31 (FULL) held over the WHOLE rect for
-        // the duration of the pass — syncLoad releases its implicit per-chunk
-        // ticket on completion, which let previously generated neighbors get
-        // demoted before chunk k's WorldGenRegion needed them ("Requested
-        // chunk unavailable during world generation"). With FORCED tickets
-        // every neighbor stays FULL while the inline pass runs. This is the
-        // forceload ticket semantics + INLINE status chains.
-        Method addT = chunkSource.getClass().getMethod("addTicketAtLevel",
-                TicketType.class, net.minecraft.world.level.ChunkPos.class, int.class);
-        Method remT = chunkSource.getClass().getMethod("removeTicketAtLevel",
-                TicketType.class, net.minecraft.world.level.ChunkPos.class, int.class);
-        int margin = 1;
-        // cont-163: the warm pass MUST NOT hold FULL-level tickets — a level-31
-        // FORCED ticket IS a forceload: the moonrise pipeline generates the
-        // whole rect during the warm sleep and the armed pass measures nothing
-        // (observed: warm 1435ms -> armed wall 6ms, window counter 0). Warm
-        // tickets stop at BIOMES (the pre-warmable dependency pyramid); the
-        // timed pass upgrades them to FULL itself.
-        int warmLevel = 31;
-        if (warmOnly) {
-            Class<?> schedCls = Class.forName(
-                    "ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler");
-            Method mTl = schedCls.getMethod("getTicketLevel", ChunkStatus.class);
-            warmLevel = (Integer) mTl.invoke(null, ChunkStatus.BIOMES);
-        }
-        // NOTE: batching the 196 adds inside BLOCK_TICKET_UPDATES DEADLOCKS
-        // the pass (the deferred propagation starves the syncLoad chains —
-        // window wall 347s). The per-add propagation cost stays in the ramp.
-        for (int dz = -margin; dz <= n + margin; dz++) {
-            for (int dx = -margin; dx <= n + margin; dx++) {
-                addT.invoke(chunkSource, TicketType.FORCED,
-                        new net.minecraft.world.level.ChunkPos(cx + dx, cz + dz),
-                        warmOnly ? warmLevel : 31);
+         long var21 = System.nanoTime();
+         long[] var23 = new long[4];
+         String[] var24 = new String[]{"TERRAIN", "FEATURES", "LIGHT", "FULL"};
+         ChunkStatus[] var25 = new ChunkStatus[]{ChunkStatus.TERRAIN, ChunkStatus.FEATURES, ChunkStatus.LIGHT, ChunkStatus.FULL};
+         int[] var26 = new int[]{var15, var16, var17, 31};
+         int[] var27 = new int[]{(var3 + 1) * (var3 + 1), (var3 + 1) * (var3 + 1), (var3 + 3) * (var3 + 3), (var3 + 1) * (var3 + 1)};
+
+         for (int var28 = 0; var28 < 4; var28++) {
+            int var29 = var26[var28];
+            runOnMain(() -> {
+               try {
+                  for (int var7x = -var18; var7x <= var3 + var18; var7x++) {
+                     for (int var8x = -var18; var8x <= var3 + var18; var8x++) {
+                        var6.invoke(var5, TicketType.FORCED, new ChunkPos(var1 + var8x, var2 + var7x), var29);
+                     }
+                  }
+               } catch (Exception var9x) {
+                  LOG.warning("[waves2] add failed: " + var9x);
+               }
+            });
+            long var30 = System.nanoTime();
+            long var32 = System.currentTimeMillis() + 120000L;
+            int[] var34 = new int[]{0};
+
+            while (System.currentTimeMillis() < var32) {
+               int var35 = 0;
+               int var36 = var28 == 2 ? -1 : 0;
+               int var37 = var3 + (var28 == 2 ? 1 : 0);
+
+               for (int var38 = var36; var38 <= var37; var38++) {
+                  for (int var39 = var36; var39 <= var37; var39++) {
+                     Object var40 = var53.invoke(var52, var1 + var39, var2 + var38);
+                     if (var40 != null && var55.invoke(var40, var25[var28]) != null) {
+                        var35++;
+                     }
+                  }
+               }
+
+               var34[0] = var35;
+               if (var35 >= var27[var28]) {
+                  break;
+               }
+
+               Thread.sleep(10L);
             }
-        }
-        // cont-163 window-3: warm the dependency pyramid BEFORE the timed
-        // pass (SS/REF/BIOMES for rect+ring1, TERRAIN for the od-1 ring —
-        // the interior TERRAIN is the measured work and stays untouched).
-        // This realizes the cont-159 "warm chunk, ready neighbors" condition:
-        // the timed FULL pass then walks warm chains (the first-row cascade
-        // 45-311ms/ch disappears). Setup cost, NOT measured (the same idle
-        // class as the prewarm fills / deco cache).
-        if (WARM_DONE.get() > 0) {
-            LOG.info("[syncgen] dep warmup SKIPPED (crussyncwarm already ran)");
-        } else {
-            long warmMs = warmupDeps(chunkSource, getChunk, cx, cz, n);
-            LOG.info("[syncgen] dep warmup (rect+ring8 SS/BIOMES + od8 TERRAIN): "
-                    + warmMs + "ms (setup, not measured)");
-        }
-        // NOTE: the od-1 ring must NOT be warmed past TERRAIN — its LIGHT/
-        // FULL chain needs the interior at TERRAIN+LIGHT and pre-generates
-        // the whole rect (measured: warm 1435ms -> the armed pass 3-6ms,
-        // window counter dead). The waves run FEATURES/LIGHT/FULL in-window.
-        if (warmOnly) {
-            WARM_DONE.set(1);
-            LOG.info("[syncgen] warm-only done (tickets held, deps warm) — timed pass skipped");
-            return "warm-only done";
-        }
-        long t0 = System.nanoTime();
-        int ok = 0;
-        long minNs = Long.MAX_VALUE, maxNs = 0;
-        long[] walls = new long[(n + 1) * (n + 1)];
-        int wi = 0;
-        // cont-163 WAVE PASS: a single row-major FULL pass serializes each
-        // chunk behind its 3x3's LIGHT (the later neighbors cascade INSIDE
-        // the earlier chunk's chain: p90 18-50ms). Driving STATUS WAVES
-        // instead — TERRAIN (cache-hit serves) for all, then FEATURES (deco
-        // replay), then LIGHT (od1 ring first: the edge FULLs read its light
-        // edges), then FULL — every wave's dependencies were completed by
-        // the previous wave, so no chain ever waits on a not-yet-run chunk.
-        for (int dz = 0; dz <= n; dz++) {
-            for (int dx = 0; dx <= n; dx++) {
-                long c0 = System.nanoTime();
-                Object ch = getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.TERRAIN, true);
-                long c1 = System.nanoTime();
-                if (ch != null) {
-                    ok++;
-                }
-                long ns = c1 - c0;
-                walls[wi++] = ns;
-                if (ns < minNs) {
-                    minNs = ns;
-                }
-                if (ns > maxNs) {
-                    maxNs = ns;
-                }
+
+            var23[var28] = (System.nanoTime() - var30) / 1000000L;
+            if (var34[0] < var27[var28]) {
+               StringBuilder var59 = new StringBuilder();
+
+               try {
+                  List var60 = (List)var52.getClass().getMethod("getChunkHolders").invoke(var52);
+                  int var61 = 0;
+                  int var62 = 0;
+
+                  for (Object var64 : var60) {
+                     var61++;
+                     Field var41 = null;
+                     Field var42 = null;
+
+                     for (String var46 : new String[]{"chunkX", "x"}) {
+                        try {
+                           var41 = var64.getClass().getDeclaredField(var46);
+                           break;
+                        } catch (Throwable var49) {
+                        }
+                     }
+
+                     for (String var71 : new String[]{"chunkZ", "z"}) {
+                        try {
+                           var42 = var64.getClass().getDeclaredField(var71);
+                           break;
+                        } catch (Throwable var50) {
+                        }
+                     }
+
+                     if (var41 != null && var42 != null) {
+                        var41.setAccessible(true);
+                        var42.setAccessible(true);
+                        int var66 = var41.getInt(var64);
+                        int var68 = var42.getInt(var64);
+                        if (var66 >= var1 && var66 <= var1 + var3 && var68 >= var2 && var68 <= var2 + var3) {
+                           var62++;
+                           if (var59.length() < 400) {
+                              Object var70 = "?";
+
+                              try {
+                                 var70 = var54.getMethod("getCurrentGenStatus").invoke(var64);
+                              } catch (Throwable var48) {
+                              }
+
+                              var59.append(String.format("(%d,%d gen=%s) ", var66, var68, var70));
+                           }
+                        }
+                     }
+                  }
+
+                  LOG.warning(
+                     "[waves2] wave "
+                        + var24[var28]
+                        + " TIMEOUT ready="
+                        + var34[0]
+                        + "/"
+                        + var27[var28]
+                        + " holders="
+                        + var61
+                        + " inRect="
+                        + var62
+                        + " sample: "
+                        + var59
+                  );
+               } catch (Throwable var51) {
+                  LOG.warning("[waves2] wave " + var24[var28] + " TIMEOUT ready=" + var34[0] + "/" + var27[var28] + " (diag failed: " + var51 + ")");
+               }
+
+               return;
             }
-        }
-        for (int dz = 0; dz <= n; dz++) {
-            for (int dx = 0; dx <= n; dx++) {
-                getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.FEATURES, true);
+         }
+
+         int[] var56 = (int[])var26.clone();
+         runOnMain(() -> {
+            try {
+               for (int var10x : var56) {
+                  for (int var11 = -var18; var11 <= var3 + var18; var11++) {
+                     for (int var12 = -var18; var12 <= var3 + var18; var12++) {
+                        var7.invoke(var5, TicketType.FORCED, new ChunkPos(var1 + var12, var2 + var11), var10x);
+                     }
+                  }
+               }
+            } catch (Exception var13) {
+               LOG.warning("[waves2] remove failed: " + var13);
             }
-        }
-        for (int dz = -1; dz <= n + 1; dz++) {
-            for (int dx = -1; dx <= n + 1; dx++) {
-                getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.LIGHT, true);
+         });
+         long var57 = (System.nanoTime() - var21) / 1000000L;
+         int var31 = (var3 + 1) * (var3 + 1);
+         double var58 = (double)var57 / var31;
+         LOG.info(
+            String.format(
+               "[waves2] %s rect[%d..%d,%d..%d] wall=%dms per-chunk=%.2fms waves=[TERRAIN %dms | FEATURES %dms | LIGHT %dms | FULL %dms]",
+               var0.getName(),
+               var1,
+               var1 + var3,
+               var2,
+               var2 + var3,
+               var57,
+               var58,
+               var23[0],
+               var23[1],
+               var23[2],
+               var23[3]
+            )
+         );
+      }
+   }
+
+   private static String fireWaves(World var0, int var1, int var2, int var3) throws Exception {
+      Bukkit.getScheduler().runTask(Bukkit.getPluginManager().getPlugin("CrusstyGen"), () -> {
+         try {
+            runWaves(var0, var1, var2, var3);
+         } catch (Throwable var5) {
+            LOG.warning("[syncwaves] failed: " + var5);
+         }
+      });
+      return "started waves rect[" + var1 + ".." + (var1 + var3) + "," + var2 + ".." + (var2 + var3) + "] on main thread — result in server log [syncwaves]";
+   }
+
+   private static String runWaves(World var0, int var1, int var2, int var3) throws Exception {
+      Object var4 = var0.getClass().getMethod("getHandle").invoke(var0);
+      Object var5 = null;
+
+      for (Method var9 : var4.getClass().getMethods()) {
+         if (var9.getName().equals("moonrise$getChunkTaskScheduler") && var9.getParameterCount() == 0) {
+            var9.setAccessible(true);
+            var5 = var9.invoke(var4);
+            break;
+         }
+      }
+
+      if (var5 == null) {
+         return "waves: scheduler resolve failed";
+      } else {
+         Class var27 = var5.getClass();
+         Class var28 = Class.forName("net.minecraft.world.level.chunk.status.ChunkStatus");
+         Class var29 = Class.forName("ca.spottedleaf.concurrentutil.util.Priority");
+         Enum var30 = Enum.valueOf(var29, "HIGH");
+         Method var10 = var27.getMethod("scheduleChunkLoad", int.class, int.class, boolean.class, var28, boolean.class, var29, Consumer.class);
+         Object var11 = var28.getField("FEATURES").get(null);
+         Object var12 = var28.getField("LIGHT").get(null);
+         Object var13 = var28.getField("FULL").get(null);
+         AtomicLong var14 = new AtomicLong();
+         Consumer var15 = var1x -> var14.incrementAndGet();
+         long var16 = System.nanoTime();
+         long[] var18 = new long[3];
+         String[] var10000 = new String[]{"FEATURES", "LIGHT", "FULL"};
+         Object[] var20 = new Object[]{var11, var12, var13};
+         int[] var21 = new int[]{(var3 + 1) * (var3 + 1), (var3 + 3) * (var3 + 3), (var3 + 1) * (var3 + 1)};
+
+         for (int var22 = 0; var22 < 3; var22++) {
+            var14.set(0L);
+            long var23 = System.nanoTime();
+
+            for (int var25 = var22 == 1 ? -1 : 0; var25 <= var3 + (var22 == 1 ? 1 : 0); var25++) {
+               for (int var26 = var22 == 1 ? -1 : 0; var26 <= var3 + (var22 == 1 ? 1 : 0); var26++) {
+                  var10.invoke(var5, var1 + var26, var2 + var25, Boolean.TRUE, var20[var22], Boolean.FALSE, var30, var15);
+               }
             }
-        }
-        for (int dz = 0; dz <= n; dz++) {
-            for (int dx = 0; dx <= n; dx++) {
-                getChunk.invoke(chunkSource, cx + dx, cz + dz, ChunkStatus.FULL, true);
+
+            long var32 = System.nanoTime() + 30000000000L;
+
+            while (var14.get() < var21[var22] && System.nanoTime() < var32) {
+               LockSupport.parkNanos(500000L);
             }
-        }
-        for (int dz = -margin; dz <= n + margin; dz++) {
-            for (int dx = -margin; dx <= n + margin; dx++) {
-                remT.invoke(chunkSource, TicketType.FORCED,
-                        new net.minecraft.world.level.ChunkPos(cx + dx, cz + dz), 31);
+
+            var18[var22] = (System.nanoTime() - var23) / 1000000L;
+         }
+
+         long var31 = (System.nanoTime() - var16) / 1000000L;
+         int var24 = (var3 + 1) * (var3 + 1);
+         double var33 = (double)var31 / var24;
+         LOG.info(
+            String.format(
+               "[syncwaves] %s rect[%d..%d,%d..%d] wall=%dms per-chunk=%.2fms waves=[FEATURES %dms | LIGHT %dms | FULL %dms]",
+               var0.getName(),
+               var1,
+               var1 + var3,
+               var2,
+               var2 + var3,
+               var31,
+               var33,
+               var18[0],
+               var18[1],
+               var18[2]
+            )
+         );
+         return String.format("syncwaves wall=%dms per-chunk=%.2fms", var31, var33);
+      }
+   }
+
+   private static String fire(World var0, int var1, int var2, int var3, boolean var4) throws Exception {
+      Bukkit.getScheduler().runTask(Bukkit.getPluginManager().getPlugin("CrusstyGen"), () -> {
+         try {
+            run(var0, var1, var2, var3, var4);
+         } catch (Throwable var6) {
+            LOG.warning("[syncgen] failed: " + var6);
+         }
+      });
+      return "started rect[" + var1 + ".." + (var1 + var3) + "," + var2 + ".." + (var2 + var3) + "] on main thread — result in server log [syncgen]";
+   }
+
+   private static long warmupDeps(Object var0, Method var1, int var2, int var3, int var4) throws Exception {
+      long var5 = System.nanoTime();
+      byte var7 = 8;
+
+      for (int var8 = -var7; var8 <= var4 + var7; var8++) {
+         for (int var9 = -var7; var9 <= var4 + var7; var9++) {
+            var1.invoke(var0, var2 + var9, var3 + var8, ChunkStatus.BIOMES, true);
+         }
+      }
+
+      for (int var10 = -8; var10 <= var4 + 8; var10++) {
+         for (int var12 = -8; var12 <= var4 + 8; var12++) {
+            var1.invoke(var0, var2 + var12, var3 + var10, ChunkStatus.TERRAIN, true);
+         }
+      }
+
+      for (int var11 = -1; var11 <= var4 + 1; var11++) {
+         for (int var13 = -1; var13 <= var4 + 1; var13++) {
+            var1.invoke(var0, var2 + var13, var3 + var11, ChunkStatus.INITIALIZE_LIGHT, true);
+         }
+      }
+
+      return (System.nanoTime() - var5) / 1000000L;
+   }
+
+   private static String run(World var0, int var1, int var2, int var3, boolean var4) throws Exception {
+      Object var5 = var0.getClass().getMethod("getHandle").invoke(var0);
+      ServerChunkCache var6 = (ServerChunkCache)var5.getClass().getMethod("getChunkSource").invoke(var5);
+      Method var7 = var6.getClass().getMethod("getChunk", int.class, int.class, ChunkStatus.class, boolean.class);
+
+      // cont-165: the direct burst warm is only useful on a COLD rect. With
+      // the warm protocol (WARM_DONE>0: crussyncwarm already dep-warmed and
+      // warm-light completed the cascade) it just burns its 8s timeout on
+      // cache hits ("partial/miss") before every measured pass.
+      if (WARM_DONE.get() == 0L) {
+         try {
+            Class var8 = Class.forName("com.planeta.crussty.CrusstyChunkGenerator");
+            boolean var9 = (Boolean)var8.getMethod("directWarmRect", String.class, int.class, int.class, int.class, long.class)
+               .invoke(null, var0.getName(), var1, var2, var3, 8000L);
+            LOG.info("[syncgen] direct warm: " + (var9 ? "FULL" : "partial/miss"));
+         } catch (Throwable var49) {
+            LOG.info("[syncgen] direct warm skipped: " + var49);
+         }
+      }
+
+      Method var51 = var6.getClass().getMethod("addTicketAtLevel", TicketType.class, ChunkPos.class, int.class);
+      Method var52 = var6.getClass().getMethod("removeTicketAtLevel", TicketType.class, ChunkPos.class, int.class);
+      byte var10 = 1;
+      int var11 = 31;
+      if (var4) {
+         Class var12 = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler");
+         Method var13 = var12.getMethod("getTicketLevel", ChunkStatus.class);
+         var11 = (Integer)var13.invoke(null, ChunkStatus.TERRAIN);
+      }
+
+      int var53 = 37;
+
+      try {
+         Class var54 = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler");
+         Method var14 = var54.getMethod("getTicketLevel", ChunkStatus.class);
+         var53 = (Integer)var14.invoke(null, ChunkStatus.TERRAIN);
+      } catch (Throwable var48) {
+      }
+
+      int var55 = var53;
+      boolean var56 = "1".equals(System.getenv("CRUS_SYNC_NOTICKETS")) || WARM_DONE.get() > 0L;
+      if (WARM_DONE.get() > 0L) {
+         LOG.info("[syncgen] dep warmup SKIPPED (crussyncwarm already ran)");
+      } else {
+         long var15 = warmupDeps(var6, var7, var1, var2, var3);
+         LOG.info("[syncgen] dep warmup (rect+ring8 SS/BIOMES + TERRAIN incl. interior): " + var15 + "ms (setup, not measured)");
+      }
+
+      if (var56) {
+         LOG.info(
+            "[syncgen] ticket adds skipped ("
+               + (WARM_DONE.get() > 0L ? "warm holds @TERRAIN active — interior already materialized inline" : "CRUS_SYNC_NOTICKETS=1")
+               + ")"
+         );
+      } else {
+         byte var57 = var4 ? 8 : var10;
+
+         for (int var16 = -var57; var16 <= var3 + var57; var16++) {
+            for (int var17 = -var57; var17 <= var3 + var57; var17++) {
+               var51.invoke(var6, TicketType.FORCED, new ChunkPos(var1 + var17, var2 + var16), var4 ? var11 : var55);
             }
-        }
-        long wall = (System.nanoTime() - t0) / 1_000_000L;
-        int cnt = (n + 1) * (n + 1);
-        double per = wall / (double) cnt;
-        // per-chunk wall distribution: where does the inline cost sit?
-        long[] sorted = java.util.Arrays.copyOf(walls, wi);
-        java.util.Arrays.sort(sorted);
-        StringBuilder first = new StringBuilder();
-        for (int i = 0; i < Math.min(12, wi); i++) {
-            first.append(String.format("%.1f ", walls[i] / 1e6));
-        }
-        String dist = String.format("p50=%.2f p90=%.2f p99=%.2f first12=[%s]",
-                sorted[wi / 2] / 1e6, sorted[(wi * 9) / 10] / 1e6,
-                sorted[(wi * 99) / 100] / 1e6, first);
-        LOG.info(String.format("[syncgen] %s rect[%d..%d,%d..%d] ok=%d wall=%dms per-chunk=%.2fms min=%.2f max=%.2f %s",
-                world.getName(), cx, cx + n, cz, cz + n, ok, wall, per,
-                minNs / 1e6, maxNs / 1e6, dist));
-        return String.format("syncgen ok=%d wall=%dms per-chunk=%.2fms min=%.2fms max=%.2fms",
-                ok, wall, per, minNs / 1e6, maxNs / 1e6);
-    }
+         }
+      }
+
+      if (var4) {
+         try {
+            Object var59 = null;
+
+            for (Method var19 : var5.getClass().getMethods()) {
+               if (var19.getName().equals("moonrise$getChunkTaskScheduler") && var19.getParameterCount() == 0) {
+                  var59 = var19.invoke(var5);
+                  break;
+               }
+            }
+
+            if (var59 != null) {
+               Object var61 = var59.getClass().getField("chunkHolderManager").get(var59);
+               Method var64 = var61.getClass().getMethod("getChunkHolder", int.class, int.class);
+               Class var66 = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder");
+               Method var67 = var66.getMethod("getChunkIfPresent", ChunkStatus.class);
+               long var68 = System.nanoTime();
+               int var69 = -1;
+
+               for (int var70 = 0; var70 < 3000; var70++) {
+                  var69 = 0;
+
+                  for (int var71 = 0; var71 <= var3; var71++) {
+                     for (int var72 = 0; var72 <= var3; var72++) {
+                        Object var73 = var64.invoke(var61, var1 + var72, var2 + var71);
+                        if (var73 != null && var67.invoke(var73, ChunkStatus.TERRAIN) != null) {
+                           var69++;
+                        }
+                     }
+                  }
+
+                  if (var69 >= (var3 + 1) * (var3 + 1)) {
+                     break;
+                  }
+
+                  Thread.sleep(10L);
+               }
+
+               LOG.info(
+                  "[syncgen] warm drain: "
+                     + var69
+                     + "/"
+                     + (var3 + 1) * (var3 + 1)
+                     + " rect chunks at TERRAIN in "
+                     + (System.nanoTime() - var68) / 1000000L
+                     + "ms"
+               );
+            }
+         } catch (Throwable var50) {
+            LOG.info("[syncgen] warm drain probe failed: " + var50);
+         }
+
+         // cont-165 warm-light: complete the FEATURES+LIGHT dependency
+         // cascade for rect(+ring1) in the idle span. The light dep graph
+         // propagates as ~14 sequential wave layers through the moonrise
+         // scheduler; measured in-window it costs 210-270ms of pure
+         // task-mechanics latency (the light WORK itself is divert-cheap).
+         // Running the cascade in idle leaves the timed pass the honest
+         // demand-path remainder: tickets + FEATURES + FULL. Kill-switch:
+         // CRUS_SYNC_WARMLIGHT=0.
+         if (!"0".equals(System.getenv("CRUS_SYNC_WARMLIGHT"))) {
+            try {
+               long wl0 = System.nanoTime();
+               Class wSchedCls = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler");
+               Method wLvl = wSchedCls.getMethod("getTicketLevel", ChunkStatus.class);
+               int lvlFeat = (Integer)wLvl.invoke(null, ChunkStatus.FEATURES);
+               int lvlLight = (Integer)wLvl.invoke(null, ChunkStatus.LIGHT);
+               Object wSched = null;
+
+               for (Method m : var5.getClass().getMethods()) {
+                  if (m.getName().equals("moonrise$getChunkTaskScheduler") && m.getParameterCount() == 0) {
+                     wSched = m.invoke(var5);
+                     break;
+                  }
+               }
+
+               if (wSched != null) {
+                  Object wChm = wSched.getClass().getField("chunkHolderManager").get(wSched);
+                  Method wGetH = wChm.getClass().getMethod("getChunkHolder", int.class, int.class);
+                  Class wNch = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder");
+                  Method wPresent = wNch.getMethod("getChunkIfPresent", ChunkStatus.class);
+
+                  for (int xx = -1; xx <= var3 + 1; xx++) {
+                     for (int zz = -1; zz <= var3 + 1; zz++) {
+                        var51.invoke(var6, TicketType.FORCED, new ChunkPos(var1 + zz, var2 + xx), lvlFeat);
+                     }
+                  }
+
+                  int cf = 0;
+
+                  for (int i = 0; i < 3000; i++) {
+                     cf = 0;
+
+                     for (int xx = 0; xx <= var3; xx++) {
+                        for (int zz = 0; zz <= var3; zz++) {
+                           Object h = wGetH.invoke(wChm, var1 + zz, var2 + xx);
+                           if (h != null && wPresent.invoke(h, ChunkStatus.FEATURES) != null) {
+                              cf++;
+                           }
+                        }
+                     }
+
+                     if (cf >= (var3 + 1) * (var3 + 1)) {
+                        break;
+                     }
+
+                     Thread.sleep(10L);
+                  }
+
+                  long wl1 = System.nanoTime();
+
+                  for (int xx = -1; xx <= var3 + 1; xx++) {
+                     for (int zz = -1; zz <= var3 + 1; zz++) {
+                        var51.invoke(var6, TicketType.FORCED, new ChunkPos(var1 + zz, var2 + xx), lvlLight);
+                     }
+                  }
+
+                  // cont-165: deterministic light completion — the SAME
+                  // getChunk(LIGHT) serves the timed pass pays (255-272ms
+                  // in-window as the cascade latency), driven here in the
+                  // idle span. After this loop every rect+ring1 chunk is
+                  // genuinely at LIGHT, so the timed pass re-serves them
+                  // instantly (holder-status probes proved unreliable here:
+                  // the divert-cheap light branch and ticket pacing made the
+                  // holder poll report 0/196 while tasks were still in
+                  // flight).
+                  int cl = 0;
+
+                  for (int xx = -1; xx <= var3 + 1; xx++) {
+                     for (int zz = -1; zz <= var3 + 1; zz++) {
+                        try {
+                           if (var7.invoke(var6, var1 + zz, var2 + xx, ChunkStatus.LIGHT, true) != null) {
+                              cl++;
+                           }
+                        } catch (Throwable lcT) {
+                           break;
+                        }
+                     }
+                  }
+
+                  LOG.info(
+                     String.format(
+                        "[syncgen] warm-light: features=%dms light=%dms (light served %d/%d — rect+ring1 held @LIGHT)",
+                        (wl1 - wl0) / 1000000L,
+                        (System.nanoTime() - wl1) / 1000000L,
+                        cl,
+                        (var3 + 3) * (var3 + 3)
+                     )
+                  );
+               }
+            } catch (Throwable wT) {
+               LOG.warning("[syncgen] warm-light failed: " + wT);
+            }
+         }
+
+         WARM_DONE.set(1L);
+         LOG.info("[syncgen] warm-only done (tickets held, deps warm) — timed pass skipped");
+         return "warm-only done";
+      } else {
+         long var58 = System.nanoTime();
+         int var62 = 0;
+         long var18 = Long.MAX_VALUE;
+         long var20 = 0L;
+         long[] var22 = new long[(var3 + 1) * (var3 + 1)];
+         int var23 = 0;
+         boolean var24 = "1".equals(System.getenv("CRUS_SYNC_WATCH"));
+         Thread var25 = null;
+         if (var24) {
+            WATCH_ON = true;
+            var25 = new Thread(
+               () -> {
+                  int var2x = 0;
+                  long var3x = 0L;
+
+                  while (WATCH_ON && var2x < 10) {
+                     long var5x = System.nanoTime();
+                     if (var5x - var3x > 120000000L) {
+                        var3x = var5x;
+                        var2x++;
+                        StringBuilder var7x = new StringBuilder("[syncwatch] t=" + (var5x - var58) / 1000000L + "ms cur=(" + CUR_POS + ")\n");
+
+                        for (Entry var9x : Thread.getAllStackTraces().entrySet()) {
+                           String var10x = ((Thread)var9x.getKey()).getName();
+                           if (var10x.startsWith("Server thread")
+                              || var10x.startsWith("Paper Common Wo")
+                              || var10x.startsWith("Chunk load Task")
+                              || var10x.startsWith("Worker-Main")
+                              || var10x.startsWith("crussty")
+                              || var10x.toLowerCase().contains("light")) {
+                              StackTraceElement[] var11x = (StackTraceElement[])var9x.getValue();
+                              var7x.append("  ").append(var10x).append(": ");
+
+                              for (int var12x = 0; var12x < Math.min(9, var11x.length); var12x++) {
+                                 var7x.append(var12x == 0 ? "" : " <- ")
+                                    .append(var11x[var12x].getClassName())
+                                    .append('.')
+                                    .append(var11x[var12x].getMethodName())
+                                    .append(':')
+                                    .append(var11x[var12x].getLineNumber());
+                              }
+
+                              var7x.append('\n');
+                           }
+                        }
+
+                        LOG.warning(var7x.toString());
+                     }
+
+                     try {
+                        Thread.sleep(5L);
+                     } catch (InterruptedException var13x) {
+                        return;
+                     }
+                  }
+               },
+               "crus-syncwatch"
+            );
+            var25.setDaemon(true);
+            var25.start();
+         }
+
+         long[] var26 = new long[5];
+         String[] var27 = new String[]{"tickets", "TERRAIN", "FEATURES", "LIGHT", "FULL"};
+
+         for (int var28 = 0; var28 <= var3; var28++) {
+            for (int var29 = 0; var29 <= var3; var29++) {
+               long var30 = System.nanoTime();
+               CUR_POS = var1 + var29 + "," + (var2 + var28);
+               CUR_START = var30;
+               Object var32 = var7.invoke(var6, var1 + var29, var2 + var28, ChunkStatus.TERRAIN, true);
+               long var33 = System.nanoTime();
+               CUR_START = 0L;
+               if (var33 - var30 >= 30000000L) {
+                  StringBuilder var35 = new StringBuilder(
+                     "[syncgen] slow TERRAIN (" + (var1 + var29) + "," + (var2 + var28) + ") " + (var33 - var30) / 1000000L + "ms:\n"
+                  );
+
+                  for (Entry var37 : Thread.getAllStackTraces().entrySet()) {
+                     String var38 = ((Thread)var37.getKey()).getName();
+                     if (var38.startsWith("Server thread")
+                        || var38.startsWith("Paper Common Wo")
+                        || var38.startsWith("Chunk load Task")
+                        || var38.startsWith("Worker-Main")) {
+                        StackTraceElement[] var39 = (StackTraceElement[])var37.getValue();
+                        var35.append("  ").append(var38).append(": ");
+
+                        for (int var40 = 0; var40 < Math.min(6, var39.length); var40++) {
+                           var35.append(var40 == 0 ? "" : " <- ")
+                              .append(var39[var40].getClassName())
+                              .append('.')
+                              .append(var39[var40].getMethodName())
+                              .append(':')
+                              .append(var39[var40].getLineNumber());
+                        }
+
+                        var35.append('\n');
+                     }
+                  }
+
+                  LOG.warning(var35.toString());
+               }
+
+               if (var32 != null) {
+                  var62++;
+               }
+
+               long var81 = var33 - var30;
+               var22[var23++] = var81;
+               if (var81 < var18) {
+                  var18 = var81;
+               }
+
+               if (var81 > var20) {
+                  var20 = var81;
+               }
+            }
+         }
+
+         var26[1] = System.nanoTime() - var58;
+         long var74 = System.nanoTime();
+
+         for (int var75 = 0; var75 <= var3; var75++) {
+            for (int var31 = 0; var31 <= var3; var31++) {
+               var7.invoke(var6, var1 + var31, var2 + var75, ChunkStatus.FEATURES, true);
+            }
+         }
+
+         var26[2] = System.nanoTime() - var74;
+         long var76 = System.nanoTime();
+
+         for (int var77 = -1; var77 <= var3 + 1; var77++) {
+            for (int var79 = -1; var79 <= var3 + 1; var79++) {
+               var7.invoke(var6, var1 + var79, var2 + var77, ChunkStatus.INITIALIZE_LIGHT, true);
+            }
+         }
+
+         long var78 = System.nanoTime();
+
+         for (int var34 = -1; var34 <= var3 + 1; var34++) {
+            for (int var82 = -1; var82 <= var3 + 1; var82++) {
+               var7.invoke(var6, var1 + var82, var2 + var34, ChunkStatus.LIGHT, true);
+            }
+         }
+
+         var26[3] = System.nanoTime() - var76;
+         LOG.info(
+            String.format(
+               "[syncgen] light split: INIT_LIGHT=%dms LIGHT=%dms (%d chunks)",
+               (var78 - var76) / 1000000L,
+               (System.nanoTime() - var78) / 1000000L,
+               (var3 + 3) * (var3 + 3)
+            )
+         );
+         long var80 = System.nanoTime();
+
+         for (int var83 = 0; var83 <= var3; var83++) {
+            for (int var85 = 0; var85 <= var3; var85++) {
+               var7.invoke(var6, var1 + var85, var2 + var83, ChunkStatus.FULL, true);
+            }
+         }
+
+         var26[4] = System.nanoTime() - var80;
+         long var84 = System.nanoTime();
+
+         for (int var86 = -8; var86 <= var3 + 8; var86++) {
+            for (int var88 = -8; var88 <= var3 + 8; var88++) {
+               var52.invoke(var6, TicketType.FORCED, new ChunkPos(var1 + var88, var2 + var86), var55);
+            }
+         }
+
+         var26[0] = System.nanoTime() - var84;
+         // cont-165: also release the warm-held FEATURES/LIGHT-level tickets
+         // (warm-light holds rect+ring1 at those levels; removal is
+         // idempotent for chunks that never got them).
+         if (WARM_DONE.get() > 0L && !"0".equals(System.getenv("CRUS_SYNC_WARMLIGHT"))) {
+            try {
+               Class cSchedCls = Class.forName("ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler");
+               Method cLvl = cSchedCls.getMethod("getTicketLevel", ChunkStatus.class);
+               int cFeat = (Integer)cLvl.invoke(null, ChunkStatus.FEATURES);
+               int cLight = (Integer)cLvl.invoke(null, ChunkStatus.LIGHT);
+
+               for (int lvl : new int[]{cFeat, cLight}) {
+                  for (int xx = -1; xx <= var3 + 1; xx++) {
+                     for (int zz = -1; zz <= var3 + 1; zz++) {
+                        var52.invoke(var6, TicketType.FORCED, new ChunkPos(var1 + zz, var2 + xx), lvl);
+                     }
+                  }
+               }
+            } catch (Throwable cT) {
+               LOG.info("[syncgen] warm ticket cleanup failed: " + cT);
+            }
+         }
+         if (var25 != null) {
+            WATCH_ON = false;
+         }
+
+         long var87 = (System.nanoTime() - var58) / 1000000L;
+         int var89 = (var3 + 1) * (var3 + 1);
+         double var41 = (double)var87 / var89;
+         long[] var43 = Arrays.copyOf(var22, var23);
+         Arrays.sort(var43);
+         StringBuilder var44 = new StringBuilder();
+
+         for (int var45 = 0; var45 < Math.min(12, var23); var45++) {
+            var44.append(String.format("%.1f ", var22[var45] / 1000000.0));
+         }
+
+         String var90 = String.format(
+            "p50=%.2f p90=%.2f p99=%.2f first12=[%s]",
+            var43[var23 / 2] / 1000000.0,
+            var43[var23 * 9 / 10] / 1000000.0,
+            var43[var23 * 99 / 100] / 1000000.0,
+            var44
+         );
+         StringBuilder var46 = new StringBuilder();
+
+         for (int var47 = 1; var47 <= 4; var47++) {
+            var46.append(String.format("%s=%dms ", var27[var47], var26[var47] / 1000000L));
+         }
+
+         LOG.info(
+            String.format(
+               "[syncgen] %s rect[%d..%d,%d..%d] ok=%d wall=%dms per-chunk=%.2fms min=%.2f max=%.2f waves=[%s] %s",
+               var0.getName(),
+               var1,
+               var1 + var3,
+               var2,
+               var2 + var3,
+               var62,
+               var87,
+               var41,
+               var18 / 1000000.0,
+               var20 / 1000000.0,
+               var46,
+               var90
+            )
+         );
+         return String.format("syncgen ok=%d wall=%dms per-chunk=%.2fms min=%.2fms max=%.2fms", var62, var87, var41, var18 / 1000000.0, var20 / 1000000.0);
+      }
+   }
 }

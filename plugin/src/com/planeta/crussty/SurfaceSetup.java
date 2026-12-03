@@ -1,138 +1,137 @@
 package com.planeta.crussty;
 
-import net.minecraft.core.Holder;
+import java.lang.reflect.Field;
+import java.util.Optional;
+import java.util.logging.Logger;
+import net.minecraft.core.DefaultedRegistry;
 import net.minecraft.core.Registry;
+import net.minecraft.core.Holder.Reference;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.Property;
+import org.bukkit.World;
 
-/**
- * Mojmap-compiled companion: completes the native surface engine handshake.
- * resolveBlockState + extendPalette need the mojmap server jar (the block
- * state registry + property system), so they live here — compiled together
- * with BiomeSwap and friends by plugin/build.sh when the server jar is
- * present.
- */
 public final class SurfaceSetup {
+   public static void apply(long[] var0, World var1, String[] var2) throws Exception {
+      Logger var3 = Logger.getLogger("CrusstyGen");
+      var3.info("surface handshake: " + var2.length + " states -> " + var0.length + " pool ctxs");
+      short[] var4 = CrusstyChunkGenerator.extendPalette(var2, var0x -> {
+         try {
+            return resolveBlockState(var0x);
+         } catch (Exception var2x) {
+            throw new RuntimeException(var2x);
+         }
+      });
+      if (var4 == null) {
+         var3.warning("surface handshake: extendPalette returned null (bulk palette unavailable)");
+         throw new IllegalStateException("palette unavailable (bulk init failed)");
+      } else {
+         String[] var5 = ChunkGenNative.ctxBiomeNames(var0[0]);
+         if (var5 != null && var5.length != 0) {
+            Object var6 = var1.getClass().getMethod("getHandle").invoke(var1);
+            Object var7 = var6.getClass().getMethod("registryAccess").invoke(var6);
+            Object var8 = var7.getClass().getMethod("lookupOrThrow", ResourceKey.class).invoke(var7, Registries.BIOME);
+            Registry var9 = (Registry)var8;
+            float[] var10 = new float[var5.length];
+            boolean[] var11 = new boolean[var5.length];
+            int var12 = 0;
 
-    public static void apply(long[] ctxs, org.bukkit.World world, String[] states) throws Exception {
-        java.util.logging.Logger HLOG = java.util.logging.Logger.getLogger("CrusstyGen");
-        HLOG.info("surface handshake: " + states.length + " states -> "
-                + ctxs.length + " pool ctxs");
-        short[] ids = CrusstyChunkGenerator.extendPalette(states, (String st) -> {
-            try {
-                return resolveBlockState(st);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
+            for (int var13 = 0; var13 < var5.length; var13++) {
+               Optional var14 = var9.get(Identifier.parse(var5[var13]));
+               if (var14.isEmpty()) {
+                  var12++;
+               } else {
+                  Biome var15 = (Biome)((Reference)var14.get()).value();
+                  var10[var13] = var15.getBaseTemperature();
+                  Field var16 = Biome.class.getDeclaredField("climateSettings");
+                  var16.setAccessible(true);
+                  Object var17 = var16.get(var15);
+                  Field var18 = var17.getClass().getDeclaredField("temperatureModifier");
+                  var18.setAccessible(true);
+                  Object var19 = var18.get(var17);
+                  var11[var13] = var19 != null && "FROZEN".equals(var19.toString());
+               }
             }
-        });
-        if (ids == null) {
-            // Distinct, greppable reason: extendPalette returns null only when
-            // the bulk palette globals are unusable (initBulk failed).
-            HLOG.warning("surface handshake: extendPalette returned null"
-                    + " (bulk palette unavailable)");
-            throw new IllegalStateException("palette unavailable (bulk init failed)");
-        }
-        String[] names = ChunkGenNative.ctxBiomeNames(ctxs[0]);
-        if (names == null || names.length == 0) {
+
+            if (var12 > 0) {
+               throw new IllegalStateException("biome names unresolved: " + var12);
+            } else {
+               for (long var23 : var0) {
+                  int var24 = ChunkGenNative.surfaceSetIds(var23, var4);
+                  if (var24 != 0) {
+                     throw new IllegalStateException("surfaceSetIds rc=" + var24);
+                  }
+
+                  var24 = ChunkGenNative.surfaceSetTemps(var23, var10, var11);
+                  if (var24 != 0) {
+                     throw new IllegalStateException("surfaceSetTemps rc=" + var24);
+                  }
+               }
+            }
+         } else {
             throw new IllegalStateException("no native biome names");
-        }
-        Object nmsWorld = world.getClass().getMethod("getHandle").invoke(world);
-        Object regAccess = nmsWorld.getClass().getMethod("registryAccess").invoke(nmsWorld);
-        Object biomeRegistry = regAccess.getClass()
-                .getMethod("lookupOrThrow", ResourceKey.class)
-                .invoke(regAccess, Registries.BIOME);
-        @SuppressWarnings("unchecked")
-        Registry<Biome> biomeReg = (Registry<Biome>) biomeRegistry;
-        float[] temps = new float[names.length];
-        boolean[] frozen = new boolean[names.length];
-        int misses = 0;
-        for (int i = 0; i < names.length; i++) {
-            java.util.Optional<Holder.Reference<Biome>> hOpt =
-                    biomeReg.get(Identifier.parse(names[i]));
-            if (hOpt.isEmpty()) {
-                misses++;
-                continue;
-            }
-            Biome b = hOpt.get().value();
-            temps[i] = b.getBaseTemperature();
-            java.lang.reflect.Field fCs = Biome.class.getDeclaredField("climateSettings");
-            fCs.setAccessible(true);
-            Object cs = fCs.get(b);
-            java.lang.reflect.Field fMod =
-                    cs.getClass().getDeclaredField("temperatureModifier");
-            fMod.setAccessible(true);
-            Object mod = fMod.get(cs);
-            frozen[i] = mod != null && "FROZEN".equals(mod.toString());
-        }
-        if (misses > 0) {
-            throw new IllegalStateException("biome names unresolved: " + misses);
-        }
-        // every pool ctx must carry the ids+temps — fills acquire arbitrary
-        // ctxs and a bare ctx silently skips the native surface tail
-        for (long c : ctxs) {
-            int rc = ChunkGenNative.surfaceSetIds(c, ids);
-            if (rc != 0) {
-                throw new IllegalStateException("surfaceSetIds rc=" + rc);
-            }
-            rc = ChunkGenNative.surfaceSetTemps(c, temps, frozen);
-            if (rc != 0) {
-                throw new IllegalStateException("surfaceSetTemps rc=" + rc);
-            }
-        }
-    }
+         }
+      }
+   }
 
-    /** Parses "minecraft:grass_block[snowy=false]" into the NMS BlockState
-     *  (default state + property assignments via the state definition). */
-    private static Object resolveBlockState(String s) throws Exception {
-        String name = s;
-        String props = null;
-        int b = s.indexOf('[');
-        if (b >= 0) {
-            name = s.substring(0, b);
-            props = s.substring(b + 1, s.length() - 1);
-        }
-        Registry<Block> reg = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
-        final String fname = name;
-        Block blk = reg.getOptional(Identifier.parse(name))
-                .orElseThrow(() -> new IllegalStateException("block not found: " + fname));
-        BlockState st = blk.defaultBlockState();
-        if (props != null && !props.isEmpty()) {
-            BlockState cur = st;
-            var def = blk.getStateDefinition();
-            for (String kv : props.split(",")) {
-                int eq = kv.indexOf('=');
-                if (eq <= 0) {
-                    throw new IllegalStateException("bad prop " + kv + " in " + s);
-                }
-                String pk = kv.substring(0, eq);
-                String pv = kv.substring(eq + 1);
-                var prop = def.getProperty(pk);
-                if (prop == null) {
-                    throw new IllegalStateException("no prop " + pk + " on " + name);
-                }
-                BlockState st2 = setProp(cur, prop, pv);
-                if (st2 == null) {
-                    throw new IllegalStateException("no value " + pv + " for prop " + pk + " on " + name);
-                }
-                cur = st2;
-            }
-            st = cur;
-        }
-        return st;
-    }
+   private static Object resolveBlockState(String var0) throws Exception {
+      String var1 = var0;
+      String var2 = null;
+      int var3 = var0.indexOf(91);
+      if (var3 >= 0) {
+         var1 = var0.substring(0, var3);
+         var2 = var0.substring(var3 + 1, var0.length() - 1);
+      }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static BlockState setProp(BlockState st, net.minecraft.world.level.block.state.properties.Property prop, String pv) {
-        for (Object o : prop.getPossibleValues()) {
-            Comparable v = (Comparable) o;
-            if (prop.getName(v).equals(pv)) {
-                return st.setValue((net.minecraft.world.level.block.state.properties.Property) prop, v);
+      DefaultedRegistry var4 = BuiltInRegistries.BLOCK;
+      String var5 = var1;
+      Block var6 = (Block)((java.util.Optional<?>)var4.getOptional(Identifier.parse(var1))).orElseThrow(() -> new IllegalStateException("block not found: " + var5));
+      BlockState var7 = var6.defaultBlockState();
+      if (var2 != null && !var2.isEmpty()) {
+         BlockState var8 = var7;
+         StateDefinition var9 = var6.getStateDefinition();
+
+         for (String var13 : var2.split(",")) {
+            int var14 = var13.indexOf(61);
+            if (var14 <= 0) {
+               throw new IllegalStateException("bad prop " + var13 + " in " + var0);
             }
-        }
-        return null;
-    }
+
+            String var15 = var13.substring(0, var14);
+            String var16 = var13.substring(var14 + 1);
+            Property var17 = var9.getProperty(var15);
+            if (var17 == null) {
+               throw new IllegalStateException("no prop " + var15 + " on " + var1);
+            }
+
+            BlockState var18 = setProp(var8, var17, var16);
+            if (var18 == null) {
+               throw new IllegalStateException("no value " + var16 + " for prop " + var15 + " on " + var1);
+            }
+
+            var8 = var18;
+         }
+
+         var7 = var8;
+      }
+
+      return var7;
+   }
+
+   private static BlockState setProp(BlockState var0, Property var1, String var2) {
+      for (Object var4 : var1.getPossibleValues()) {
+         Comparable var5 = (Comparable)var4;
+         if (var1.getName(var5).equals(var2)) {
+            return (BlockState)var0.setValue(var1, var5);
+         }
+      }
+
+      return null;
+   }
 }

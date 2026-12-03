@@ -1,2037 +1,1777 @@
 package com.planeta.crussty;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.Map.Entry;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.Direction.Axis;
+import net.minecraft.core.Holder.Reference;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.WorldGenRegion;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
+import net.minecraft.util.BitStorage;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.RandomizableContainer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.Identifier;
-import net.minecraft.server.level.WorldGenRegion;
-import net.minecraft.tags.BlockTags;
-import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RotatedPillarBlock;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.SpawnerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.PalettedContainerRO;
+import net.minecraft.world.level.chunk.Palette;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainer.Data;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.RandomSupport;
-import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
-import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.level.levelgen.GenerationStep.Decoration;
+import net.minecraft.world.level.levelgen.Heightmap.Types;
+import net.minecraft.world.level.levelgen.placement.FeaturePlacer;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.world.level.StructureManager;
-import net.minecraft.core.Registry;
-import net.minecraft.world.level.levelgen.GenerationStep;
-import net.minecraft.core.SectionPos;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.chunk.PalettedContainer;
-import net.minecraft.world.level.chunk.Palette;
-import net.minecraft.world.level.chunk.PalettedContainer.Data;
-import net.minecraft.util.BitStorage;
-import java.util.stream.Collectors;
-
-import net.minecraft.world.level.levelgen.placement.FeaturePlacer;
-import net.minecraft.world.level.levelgen.placement.PlacedFeature;
-import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.generator.CraftLimitedRegion;
-import org.bukkit.generator.LimitedRegion;
 import org.bukkit.generator.BlockPopulator;
+import org.bukkit.generator.LimitedRegion;
+import org.bukkit.generator.WorldInfo;
+import sun.misc.Unsafe;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.function.Consumer;
-
-/**
- * Stage F1 native decoration driver (NMS companion, mojmap-mapped).
- *
- * Vanilla addVanillaDecorations replacement protocol:
- *   - shouldGenerateDecorations() = false on the generator (opt-in via
- *     CRUS_NATIVE_DECO=1): Paper skips addVanillaDecorations (structures AND
- *     features — see CustomChunkGenerator.applyBiomeDecoration) but still
- *     runs world populators, which live OUTSIDE that gate. This populator is
- *     the decoration entry point.
- *   - the master loop (steps x sorted feature indexes) is driven here; each
- *     feature is expanded natively (ChunkGenNative.decoRunFeature) with the
- *     exact vanilla seeding, level-dependent queries upcall back into
- *     {@link #height}/{@link #stateIs}/... over the 3x3 WorldGenRegion, and
- *     the returned ops are written with vanilla setBlock(pos, state, 2).
- *
- * Ordering contract: ops of feature k are applied BEFORE feature k+1 expands
- * (the level reads must see earlier writes) — that is why the loop stays in
- * Java across the per-feature JNI boundary.
- */
 public final class DecoDriver extends BlockPopulator {
+   private static volatile String[] STATES;
+   private static volatile BlockState[] STATE_FAST;
+   private static volatile String[][] PLAN;
+   private static volatile Map<String, Set<String>> BIOME_FEATURES;
+   private static volatile Set<String> POSSIBLE_BIOMES;
+   private static final Map<String, BlockState> STATE_CACHE = new HashMap<>();
+   private static volatile boolean ACTIVE = false;
+   private static final Types[] TYPES = new Types[]{
+      Types.WORLD_SURFACE_WG, Types.WORLD_SURFACE, Types.OCEAN_FLOOR_WG, Types.OCEAN_FLOOR, Types.MOTION_BLOCKING, Types.MOTION_BLOCKING_NO_LEAVES
+   };
+   private static final Direction[] DIRS = new Direction[6];
+   private static final Axis[] AXES = new Axis[]{Axis.X, Axis.Y, Axis.Z};
+   private static final Logger LOG;
+   private static final ThreadLocal<int[]> OPS_BUF;
+   private static final ThreadLocal<int[]> DROP_BUF;
+   private static final ThreadLocal<int[]> RUNS_BUF;
+   private static final ThreadLocal<int[]> PER_RUN_BUF;
+   private static final ThreadLocal<int[]> META_BUF;
+   private static final boolean S1_SUBBATCH;
+   private static volatile boolean S1_BATCH_BROKEN;
+   private static final ConcurrentHashMap<String, Reference<PlacedFeature>> DELEGATE_HOLDER;
+   private static final Set<String> DELEGATE_MISSING;
+   private static volatile int CACHE_MODE;
+   private static final ConcurrentHashMap<Long, DecoDriver.CachedDeco> DECO_CACHE;
+   private final World world;
+   private final ThreadLocal<WorldGenRegion> REG = new ThreadLocal<>();
+   private static volatile ChunkGenerator NMS_GEN;
+   private static volatile DecoDriver ORE_BRIDGE;
+   private static final int SKIP_RING;
+   private static volatile boolean FIRST_LOGGED;
+   private static volatile boolean FLAGS_SENT;
+   private static volatile Map<Integer, List<Structure>> STRUCT_BY_STEP;
+   private static volatile Map<Structure, String> STRUCT_NAMES;
+   private final HashMap<Long, Set<String>> CHUNK_BIOMES = new HashMap<>();
+   private final HashMap<Biome, String> BIOME_KEY_CACHE = new HashMap<>();
+   private static final IdentityHashMap<Biome, Long> BIOME_CAPS;
+   private static final boolean SURVIVE_HIST_ON;
+   private static final Field F_STORAGE;
+   private static final Field F_PALETTE;
+   private static final Field F_BIOMES;
+   private static final ConcurrentHashMap<BlockState, DecoDriver.StateMeta> STATE_META;
+   private static final ThreadLocal<ByteBuffer> RANGE_BUF;
+   private static final Unsafe U;
+   private static final long L_BASE;
+   private static final long B_BASE;
+   private static final ThreadLocal<ByteBuffer> SNAP_BUF;
 
-    /** decoStates table (index -> canonical state string). */
-    private static volatile String[] STATES;
-    /** stateIdx -> resolved BlockState (built at setup; null entries for
-     *  unparseable states keep the drop semantics of applyOp) */
-    private static volatile BlockState[] STATE_FAST;
-    /** featuresPerStep (FeatureSorter order, index within step = vanilla i3). */
-    private static volatile String[][] PLAN;
-    /** biome name -> union of placed feature refs (BiomeFilter source). */
-    private static volatile Map<String, Set<String>> BIOME_FEATURES;
-    /** possibleBiomes (native multi_noise source order — only names matter). */
-    private static volatile Set<String> POSSIBLE_BIOMES;
-    /** parse cache: state string -> BlockState. */
-    private static final Map<String, BlockState> STATE_CACHE = new HashMap<>();
+   private static int cacheModeEnv() {
+      try {
+         String var0 = System.getenv("CRUS_DECO_CACHE");
+         return var0 == null ? 0 : Integer.parseInt(var0.trim());
+      } catch (Throwable var1) {
+         return 0;
+      }
+   }
 
-    private static volatile boolean ACTIVE = false;
+   public static String cacheControl(String var0) {
+      if (var0 == null) {
+         var0 = "stat";
+      }
 
-    /** Heightmap.Types in the native HeightmapTy ordinal order
-     *  (WorldSurfaceWg, WorldSurface, OceanFloorWg, OceanFloor,
-     *   MotionBlocking, MotionBlockingNoLeaves). */
-    private static final Heightmap.Types[] TYPES = {
-            Heightmap.Types.WORLD_SURFACE_WG,
-            Heightmap.Types.WORLD_SURFACE,
-            Heightmap.Types.OCEAN_FLOOR_WG,
-            Heightmap.Types.OCEAN_FLOOR,
-            Heightmap.Types.MOTION_BLOCKING,
-            Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-    };
-    private static final Direction[] DIRS = new Direction[6];
-    private static final Direction.Axis[] AXES = {
-            Direction.Axis.X, Direction.Axis.Y, Direction.Axis.Z
-    };
-
-    static {
-        for (int i = 0; i < 6; i++) {
-            DIRS[i] = Direction.from3DDataValue(i);
-        }
-    }
-
-    private static final java.util.logging.Logger LOG =
-            java.util.logging.Logger.getLogger("CrusstyGen");
-
-    /** Per-thread reusable ops buffer (65536 ops x 6 i32). */
-    private static final ThreadLocal<int[]> OPS_BUF = new ThreadLocal<>();
-    /** Per-thread dropped-op coord buffer (x,y,z triples). */
-    private static final ThreadLocal<int[]> DROP_BUF = new ThreadLocal<>();
-    /** cont-135 (Q2): per-thread reusable plan-runs buffer (PLAN_TOTAL*2+16). */
-    private static final ThreadLocal<int[]> RUNS_BUF = new ThreadLocal<>();
-    /** cont139 (S1): per-thread per-run op counts for the batched lane. */
-    private static final ThreadLocal<int[]> PER_RUN_BUF = new ThreadLocal<>();
-    /** cont139 (S1): per-thread batch meta buffer [completed, kind, opsWritten]. */
-    private static final ThreadLocal<int[]> META_BUF = new ThreadLocal<>();
-
-    /**
-     * S1 sub-batch lane (cont139, H4): the batched deco lane — ONE
-     * decoRunBatch JNI crossing expands consecutive runs between flush
-     * boundaries (vanilla delegates, native freeze_top_layer, ops-buffer
-     * full) instead of one crossing per feature. DEFAULT ON since cont-139:
-     * production-buffer op stream byte-identical (92/92 incl. the
-     * s1_batch_parity test), crossings 55.4 -> ~6.5/ch measured, paired
-     * honest windows show no regression, CI judge gates block parity.
-     * Kill-switch: CRUS_S1_SUBBATCH=0 restores the exact pre-cont139
-     * per-feature protocol (decoRunFeature per run).
-     */
-    private static final boolean S1_SUBBATCH =
-            !"0".equals(System.getenv("CRUS_S1_SUBBATCH"));
-    /** Set when the batch lane proves unusable at runtime (old .so without
-     *  decoRunBatch / UnsatisfiedLinkError): the session stays per-feature. */
-    private static volatile boolean S1_BATCH_BROKEN = false;
-
-    /** Delegate holder cache (parse+registry walk once per placed name).
-     * Concurrent populate threads: CHM + Set are the safe scope. */
-    private static final java.util.concurrent.ConcurrentHashMap<String, Holder.Reference<PlacedFeature>> DELEGATE_HOLDER =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.Set<String> DELEGATE_MISSING =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    // ------------------------------------------------------------------
-    // cont-163 window-2 deco cache (record / replay)
-    //
-    // The honest window pays the native deco run (~9ms/ch p50) inside the
-    // measured span. Window-2: a warmup pass generates the MEASURED rect
-    // through the real pipeline (bit-exact parity source by construction);
-    // populate() RECORDS the applied op stream + delegate positions per
-    // chunk. The chunks + region files are then dropped and the window is
-    // re-armed: fills come from the prewarm result cache, deco comes from
-    // this cache — populate() REPLAYS the recorded ops through the exact
-    // same applyOpStatic path (no native run, no plan, no upcalls). The
-    // replayed content equals the record pass content up to the documented
-    // boot-order band class (cross-chunk write-conflict order).
-    //
-    // Modes (rcon /crusdecocache off|record|replay|stat|flush, env default
-    // CRUS_DECO_CACHE): 0=off (zero delta, all existing gates unaffected),
-    // 1=record (transparent: live run AND store), 2=replay (cache hit ->
-    // skip native run entirely; miss -> live run as usual).
-    // ------------------------------------------------------------------
-    /** Mode: 0=off, 1=record, 2=replay (see class doc). */
-    private static volatile int CACHE_MODE = cacheModeEnv();
-    /** Per-chunk recorded deco timeline (key = (cx,cz) packed). */
-    private static final java.util.concurrent.ConcurrentHashMap<Long, CachedDeco> DECO_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
-    private static int cacheModeEnv() {
-        try {
-            String v = System.getenv("CRUS_DECO_CACHE");
-            return v == null ? 0 : Integer.parseInt(v.trim());
-        } catch (Throwable t) {
-            return 0;
-        }
-    }
-
-    /** Vanilla-lane delegate slot in the recorded timeline. */
-    private static final class DelegRec {
-        final String name;
-        final int step;
-        final int gid;
-        DelegRec(String name, int step, int gid) {
-            this.name = name;
-            this.step = step;
-            this.gid = gid;
-        }
-    }
-
-    /** Recorded deco stream of one chunk: op segments + delegate slots in
-     *  apply order. Ops are (x,y,z,stateIdx,flags,aux) 6-int groups — the
-     *  exact arrays applyOpStatic consumed during the record pass. */
-    private static final class CachedDeco {
-        final java.util.ArrayList<Object> timeline = new java.util.ArrayList<>();
-        volatile int opsTotal;
-    }
-
-    /** rcon control: set mode / flush / save / load / stats. Returns the status line.
-     *  save/load take a path argument ("save /tmp/x.bin", "load /tmp/x.bin"). */
-    public static String cacheControl(String arg) {
-        if (arg == null) {
-            arg = "stat";
-        }
-        String head = arg.split(" ", 2)[0];
-        String rest = arg.length() > head.length() + 1
-                ? arg.substring(head.length() + 1) : null;
-        switch (head) {
-            case "off" -> CACHE_MODE = 0;
-            case "record" -> CACHE_MODE = 1;
-            case "replay" -> CACHE_MODE = 2;
-            case "flush" -> DECO_CACHE.clear();
-            case "save" -> {
-                if (rest == null || rest.isBlank()) {
-                    return "save: path required";
-                }
-                return cacheSave(rest);
+      String var1 = var0.split(" ", 2)[0];
+      String var2 = var0.length() > var1.length() + 1 ? var0.substring(var1.length() + 1) : null;
+      switch (var1) {
+         case "off":
+            CACHE_MODE = 0;
+            break;
+         case "record":
+            CACHE_MODE = 1;
+            break;
+         case "replay":
+            CACHE_MODE = 2;
+            break;
+         case "flush":
+            DECO_CACHE.clear();
+            break;
+         case "save":
+            if (var2 != null && !var2.isBlank()) {
+               return cacheSave(var2);
             }
-            case "load" -> {
-                if (rest == null || rest.isBlank()) {
-                    return "load: path required";
-                }
-                return cacheLoad(rest);
-            }
-            default -> { }
-        }
-        int chunks = DECO_CACHE.size();
-        long ops = 0;
-        for (CachedDeco c : DECO_CACHE.values()) {
-            ops += c.opsTotal;
-        }
-        return "mode=" + CACHE_MODE + " chunks=" + chunks + " ops=" + ops;
-    }
 
-    /** cont-163: persist the recorded deco cache (two-boot window-2: boot #1
-     *  records + saves, boot #2 loads + replays; the world dirs are wiped
-     *  between so pass 2 REGENERATES instead of loading). GZIP binary:
-     *  CDC1 | nChunks | per chunk {key, nEntries, entries{tag, payload}}. */
-    public static String cacheSave(String path) {
-        try (java.io.DataOutputStream out = new java.io.DataOutputStream(
-                new java.util.zip.GZIPOutputStream(new java.io.FileOutputStream(path), 1 << 16))) {
-            synchronized (DECO_CACHE) {
-                out.writeInt(0x43444331);
-                out.writeInt(DECO_CACHE.size());
-                for (var e : DECO_CACHE.entrySet()) {
-                    out.writeLong(e.getKey());
-                    var tl = e.getValue().timeline;
-                    out.writeInt(tl.size());
-                    for (Object o : tl) {
-                        if (o instanceof int[] seg) {
-                            out.writeByte(0);
-                            out.writeInt(seg.length / 6);
-                            for (int v : seg) {
-                                out.writeInt(v);
-                            }
-                        } else if (o instanceof DelegRec d) {
-                            out.writeByte(1);
-                            out.writeUTF(d.name);
-                            out.writeInt(d.step);
-                            out.writeInt(d.gid);
+            return "save: path required";
+         case "load":
+            if (var2 != null && !var2.isBlank()) {
+               return cacheLoad(var2);
+            }
+
+            return "load: path required";
+      }
+
+      int var3 = DECO_CACHE.size();
+      long var8 = 0L;
+
+      for (DecoDriver.CachedDeco var7 : DECO_CACHE.values()) {
+         var8 += var7.opsTotal;
+      }
+
+      return "mode=" + CACHE_MODE + " chunks=" + var3 + " ops=" + var8;
+   }
+
+   public static String cacheSave(String var0) {
+      try (DataOutputStream var1 = new DataOutputStream(new GZIPOutputStream(new FileOutputStream(var0), 65536))) {
+         synchronized (DECO_CACHE) {
+            var1.writeInt(1128547121);
+            var1.writeInt(DECO_CACHE.size());
+
+            for (Entry var4 : DECO_CACHE.entrySet()) {
+               var1.writeLong((Long)var4.getKey());
+               ArrayList var5 = ((DecoDriver.CachedDeco)var4.getValue()).timeline;
+               var1.writeInt(var5.size());
+
+               for (Object var7 : var5) {
+                  if (var7 instanceof int[] var8) {
+                     var1.writeByte(0);
+                     var1.writeInt(var8.length / 6);
+
+                     for (int var13 : var8) {
+                        var1.writeInt(var13);
+                     }
+                  } else if (var7 instanceof DecoDriver.DelegRec var9) {
+                     var1.writeByte(1);
+                     var1.writeUTF(var9.name);
+                     var1.writeInt(var9.step);
+                     var1.writeInt(var9.gid);
+                  }
+               }
+            }
+         }
+      } catch (Throwable var18) {
+         return "save FAILED: " + var18;
+      }
+
+      return "saved " + DECO_CACHE.size() + " chunks -> " + var0;
+   }
+
+   public static String cacheLoad(String var0) {
+      ConcurrentHashMap var1 = new ConcurrentHashMap();
+
+      try {
+         label65: {
+            String var3;
+            try (DataInputStream var2 = new DataInputStream(new GZIPInputStream(new FileInputStream(var0), 65536))) {
+               if (var2.readInt() == 1128547121) {
+                  int var17 = var2.readInt();
+                  int var4 = 0;
+
+                  while (true) {
+                     if (var4 >= var17) {
+                        break label65;
+                     }
+
+                     long var5 = var2.readLong();
+                     DecoDriver.CachedDeco var7 = new DecoDriver.CachedDeco();
+                     int var8 = var2.readInt();
+
+                     for (int var9 = 0; var9 < var8; var9++) {
+                        int var10 = var2.readUnsignedByte();
+                        if (var10 == 0) {
+                           int var11 = var2.readInt();
+                           int[] var12 = new int[var11 * 6];
+
+                           for (int var13 = 0; var13 < var12.length; var13++) {
+                              var12[var13] = var2.readInt();
+                           }
+
+                           var7.timeline.add(var12);
+                           var7.opsTotal += var11;
+                        } else {
+                           String var18 = var2.readUTF();
+                           int var19 = var2.readInt();
+                           int var20 = var2.readInt();
+                           var7.timeline.add(new DecoDriver.DelegRec(var18, var19, var20));
                         }
-                    }
-                }
+                     }
+
+                     var1.put(var5, var7);
+                     var4++;
+                  }
+               }
+
+               var3 = "load FAILED: bad magic";
             }
-        } catch (Throwable t) {
-            return "save FAILED: " + t;
-        }
-        return "saved " + DECO_CACHE.size() + " chunks -> " + path;
-    }
 
-    /** cont-163: load a saved deco cache (replaces the current one). */
-    public static String cacheLoad(String path) {
-        var loaded = new java.util.concurrent.ConcurrentHashMap<Long, CachedDeco>();
-        try (java.io.DataInputStream in = new java.io.DataInputStream(
-                new java.util.zip.GZIPInputStream(new java.io.FileInputStream(path), 1 << 16))) {
-            if (in.readInt() != 0x43444331) {
-                return "load FAILED: bad magic";
-            }
-            int n = in.readInt();
-            for (int c = 0; c < n; c++) {
-                long key = in.readLong();
-                CachedDeco cd = new CachedDeco();
-                int entries = in.readInt();
-                for (int t = 0; t < entries; t++) {
-                    int tag = in.readUnsignedByte();
-                    if (tag == 0) {
-                        int ops = in.readInt();
-                        int[] seg = new int[ops * 6];
-                        for (int i = 0; i < seg.length; i++) {
-                            seg[i] = in.readInt();
-                        }
-                        cd.timeline.add(seg);
-                        cd.opsTotal += ops;
-                    } else {
-                        String name = in.readUTF();
-                        int step = in.readInt();
-                        int gid = in.readInt();
-                        cd.timeline.add(new DelegRec(name, step, gid));
-                    }
-                }
-                loaded.put(key, cd);
-            }
-        } catch (Throwable t) {
-            return "load FAILED: " + t;
-        }
-        DECO_CACHE.clear();
-        DECO_CACHE.putAll(loaded);
-        return "loaded " + loaded.size() + " chunks <- " + path;
-    }
-
-    /** Boot-time auto-load for the two-boot window-2 protocol: when
-     *  CRUS_DECO_CACHE_FILE is set, load the cache and honor CRUS_DECO_CACHE
-     *  (1=record, 2=replay) as the initial mode. Called from onEnable. */
-    public static String bootInit() {
-        String file = System.getenv("CRUS_DECO_CACHE_FILE");
-        String mode = System.getenv("CRUS_DECO_CACHE");
-        String r = "boot: file=" + (file == null ? "none" : file)
-                + " mode=" + (mode == null ? "unset" : mode);
-        if (file != null && !file.isBlank()) {
-            try {
-                java.io.File f = new java.io.File(file);
-                if (f.exists()) {
-                    r += " | " + cacheLoad(file);
-                } else {
-                    r += " | file missing (fresh record boot)";
-                }
-            } catch (Throwable t) {
-                r += " | load error " + t;
-            }
-        }
-        return r;
-    }
-
-    private final World world;
-    /** per-populate region handle — ThreadLocal: the driver is ONE world-level
-     *  instance and with parallel chunk gen (CRUS_WORKER_THREADS=4) populate
-     *  runs on up to 4 workers at once; a plain field raced (wrong-region
-     *  deco writes / NPE between set and remove). */
-    private final ThreadLocal<WorldGenRegion> REG = new ThreadLocal<>();
-
-    /** Thread-local populate region accessor (all upcall paths). */
-    private WorldGenRegion reg() {
-        return REG.get();
-    }
-    /** NMS generator (hybrid delegate runs vanilla PlacedFeature with it). */
-    private static volatile ChunkGenerator NMS_GEN;
-
-    private DecoDriver(World world) {
-        this.world = world;
-    }
-
-    /**
-     * World-load handshake: store the native plan + biome features, register
-     * the populator. Called from CrusstyChunkGenerator.setupDeco after
-     * decoStates/decoPlan succeeded (ctx has a native deco engine).
-     */
-    public static void setup(World world, String[] states, String[][] plan,
-                             Map<String, Set<String>> biomeFeatures, Set<String> possibleBiomes,
-                             Object nmsGenRaw) {
-        STATES = states;
-        // ops carry a stateIdx: pre-resolve every state string once at setup
-        // (the per-op HashMap<String,..> SipHash in applyOp was measurable at
-        // ~168 ops/chunk).
-        BlockState[] fast = new BlockState[states.length];
-        for (int i = 0; i < states.length; i++) {
-            fast[i] = state(states[i]);
-        }
-        STATE_FAST = fast;
-        PLAN = plan;
-        BIOME_FEATURES = biomeFeatures;
-        POSSIBLE_BIOMES = possibleBiomes;
-        // raw from the reflection handoff (CrusstyChunkGenerator has no mojmap)
-        NMS_GEN = nmsGenRaw instanceof ChunkGenerator g ? g : null;
-        world.getPopulators().add(new DecoDriver(world));
-        ACTIVE = true;
-    }
-
-    public static boolean active() {
-        return ACTIVE;
-    }
-
-    // ------------------------------------------------------------------
-    // Ore-hook tables (cont-99 front 3, deco=0 side): the vanilla decorate
-    // loop stays in charge; only OreFeature.place() calls are intercepted by
-    // the swapped CrusstyOreFeature instances. That path needs ONLY the
-    // state tables (ops apply) and a bridge instance for the native upcalls
-    // — the populator machinery (plan/biome-features/ACTIVE) stays off.
-    // Gated by CRUS_NATIVE_ORE=1 (CrusstyChunkGenerator.setupOre).
-    // ------------------------------------------------------------------
-
-    /** World-level bridge instance for the ore-hook upcalls (null until
-     *  setupOreTables ran; upcalls read via the per-thread REG). */
-    private static volatile DecoDriver ORE_BRIDGE;
-
-    /** Ore-hook table setup: STATES/STATE_FAST (+ parse cache warm) and a
-     *  bridge instance. Does NOT register the populator nor flip ACTIVE —
-     *  vanilla decorations keep running (the hook is surgical). */
-    public static synchronized void setupOreTables(World world, String[] states) {
-        STATES = states;
-        BlockState[] fast = new BlockState[states.length];
-        for (int i = 0; i < states.length; i++) {
-            fast[i] = state(states[i]);
-        }
-        STATE_FAST = fast;
-        ORE_BRIDGE = new DecoDriver(world);
-    }
-
-    /** Audit access: the decoStates table entry for an op stateIdx. */
-    static String stateAt(int idx) {
-        String[] st = STATES;
-        return st != null && idx >= 0 && idx < st.length ? st[idx] : "idx" + idx;
-    }
-
-    /** The ore-hook bridge (null = ore hook not set up). */
-    static DecoDriver oreBridge() {
-        return ORE_BRIDGE;
-    }
-
-    /** Per-thread region for the ore-hook bridge: the hook sets the
-     *  decorate WorldGenRegion before every native ore call and clears it
-     *  after (mirrors populate()'s REG lifecycle). */
-    void hookRegion(WorldGenRegion region) {
-        if (region == null) {
-            REG.remove();
-        } else {
-            REG.set(region);
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Populator entry (the native decoration master loop)
-    // ------------------------------------------------------------------
-
-    /**
-     * cont-161 margin deco skip (CRUS_DECO_SKIP_RING, default 2; 0 = off).
-     * Paper drags the od<=3 BIOMES wave to FEATURES, so populate() fires for
-     * 324 chunks per 12x12 window; FEATURES writeRadius is 1, so only od<=1
-     * runs can ever write a chunk the server keeps (the forceload window).
-     * od>=2 runs write only unsaved ProtoChunk state — and a ProtoChunk is
-     * never persisted, a later real load regenerates it from EMPTY with the
-     * same per-chunk RNG. Skipping them keeps the window content bit-exact
-     * and cuts ~128/324 deco runs plus the deco_tail those runs dominate.
-     */
-    private static final int SKIP_RING = skipRing();
-
-    private static int skipRing() {
-        try {
-            return Integer.parseInt(
-                    java.util.Objects.requireNonNullElse(
-                            System.getenv("CRUS_DECO_SKIP_RING"), "2").trim());
-        } catch (Throwable t) {
-            return 2;
-        }
-    }
-
-    /** true when (cx,cz) is outside the armed window by >= SKIP_RING chunks
-     *  (Chebyshev outside-distance). */
-    private static boolean decoSkippable(int cx, int cz) {
-        if (SKIP_RING <= 0) {
-            return false;
-        }
-        int[] w = GenStats.windowRect();
-        if (w == null) {
-            return false;
-        }
-        int dx = cx < w[0] ? w[0] - cx : Math.max(0, cx - (w[0] + w[2]));
-        int dz = cz < w[1] ? w[1] - cz : Math.max(0, cz - (w[1] + w[2]));
-        return Math.max(dx, dz) >= SKIP_RING;
-    }
-
-    @Override
-    public void populate(org.bukkit.generator.WorldInfo info, java.util.Random random,
-                         int cx, int cz, LimitedRegion limited) {
-        if (!ACTIVE || STATES == null || PLAN == null) {
-            return;
-        }
-        if (decoSkippable(cx, cz)) {
-            DecoStats.SKIP_COUNT.incrementAndGet();
-            return;
-        }
-        WorldGenRegion region;
-        try {
-            region = (WorldGenRegion) ((CraftLimitedRegion) limited).getHandle();
-        } catch (Throwable t) {
-            ACTIVE = false;
-            LOG.warning("deco: region unwrap failed, native deco disabled: " + t);
-            return;
-        }
-        // cont-163 window-2 replay lane: cache hit -> the recorded op stream
-        // + delegate slots, through the EXACT applyOpStatic path; no native
-        // run, no plan, no upcalls. Cache miss (or mode off/record) -> the
-        // normal live path below.
-        if (CACHE_MODE == 2) {
-            CachedDeco cd = DECO_CACHE.get(chunkKey(cx, cz));
-            if (cd != null) {
-                REG.set(region);
-                try {
-                    long tw0 = System.nanoTime();
-                    replayDeco(cd, cx, cz);
-                    DecoStats.recordChunk(System.nanoTime() - tw0);
-                    DecoStats.REPLAY_COUNT.incrementAndGet();
-                } catch (Throwable t) {
-                    LOG.warning("deco: replay chunk " + cx + "," + cz + " failed: " + t);
-                } finally {
-                    REG.remove();
-                }
-                return;
-            }
-            DecoStats.REPLAY_MISS.incrementAndGet();
-        }
-        REG.set(region);
-        java.util.concurrent.locks.ReentrantLock[] lockBox =
-                new java.util.concurrent.locks.ReentrantLock[1];
-        long ctx = CrusstyChunkGenerator.decoAcquire(lockBox);
-        if (ctx == 0) {
-            return;
-        }
-        try {
-            long tw0 = System.nanoTime();
-            CachedDeco rec = CACHE_MODE == 1 ? new CachedDeco() : null;
-            runChunk(ctx, cx, cz, limited, rec);
-            DecoStats.recordChunk(System.nanoTime() - tw0);
-            if (rec != null) {
-                DECO_CACHE.put(chunkKey(cx, cz), rec);
-            }
-        } catch (Throwable t) {
-            LOG.warning("deco: chunk " + cx + "," + cz + " failed: " + t);
-        } finally {
-            CrusstyChunkGenerator.decoRelease(lockBox);
-            REG.remove();
-        }
-    }
-
-    /** cont-163: replay a recorded deco timeline (window-2 cache hit). The
-     *  ops are the record pass' applied stream; delegates re-run the vanilla
-     *  lane with the same decoSeed slots (deterministic). */
-    private void replayDeco(CachedDeco cd, int cx, int cz) {
-        int ox = cx << 4;
-        int oz = cz << 4;
-        int oy = reg().getMinY();
-        long l = ChunkGenNative.decoDecoSeed(world.getSeed(), ox, oz);
-        long t0 = System.nanoTime();
-        int applied = 0;
-        java.util.ArrayList<Object> tl = cd.timeline;
-        for (int t = 0, sz = tl.size(); t < sz; t++) {
-            Object e = tl.get(t);
-            if (e instanceof int[] seg) {
-                int n = seg.length / 6;
-                for (int i = 0; i < n; i++) {
-                    applyOpStatic(reg(), ox, oz, seg, i * 6);
-                }
-                applied += n;
-            } else if (e instanceof DelegRec d) {
-                delegateVanilla(d.name, d.step, d.gid, l, ox, oy, oz);
-            }
-        }
-        DecoStats.REPLAY_APPLY.addAndGet(System.nanoTime() - t0);
-        DecoStats.REPLAY_OPS.addAndGet(applied);
-    }
-
-    /** Record helper: append an op segment copy (record mode only). */
-    private static void recordSeg(CachedDeco rec, int[] ops, int from, int count) {
-        if (rec == null || count <= 0) {
-            return;
-        }
-        int[] seg = java.util.Arrays.copyOfRange(ops, from, from + count * 6);
-        rec.timeline.add(seg);
-        rec.opsTotal += count;
-    }
-
-    /** Record helper: append a delegate slot (record mode only). */
-    private static void recordDeleg(CachedDeco rec, String placedName, int step, int gid) {
-        if (rec == null) {
-            return;
-        }
-        rec.timeline.add(new DelegRec(placedName, step, gid));
-    }
-
-    private static volatile boolean FIRST_LOGGED = false;
-    /** decoSetFlags sent once (states resolved -> per-state flag bytes). */
-    private static volatile boolean FLAGS_SENT = false;
-
-    /** One-time decoStates tail: resolve every state string once (the
-     *  STATE_FAST array is built anyway) and send bit0=isAir bit1=blocksMotion
-     *  per state — the native WG heightmap update-on-write needs the exact
-     *  vanilla predicates (1.21.8: WS_WG=NOT_AIR, OF_WG=blocksMotion). */
-    private static void sendStateFlags(long ctx) {
-        try {
-            byte[] flags = new byte[STATES.length];
-            for (int i = 0; i < STATES.length; i++) {
-                BlockState st = state(STATES[i]);
-                if (st != null) {
-                    flags[i] = (byte) ((st.isAir() ? 1 : 0)
-                            | (st.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) ? 2 : 0)); // 26.3: tag replaces blocksMotion()
-                }
-            }
-            ChunkGenNative.decoSetFlags(ctx, flags);
-        } catch (Throwable t) {
-            LOG.warning("deco: state-flags handshake failed (WG hm update-on-write off): " + t);
-        }
-    }
-
-    private void runChunk(long ctx, int cx, int cz, LimitedRegion limited, CachedDeco rec) {
-        if (!FLAGS_SENT) {
-            FLAGS_SENT = true;
-            sendStateFlags(ctx);
-        }
-        final boolean first = !FIRST_LOGGED;
-        FIRST_LOGGED = true;
-        int ox = cx << 4;
-        int oz = cz << 4;
-        int oy = reg().getMinY();
-        int maxY = reg().getMaxY();
-        long seed = world.getSeed();
-        long l = ChunkGenNative.decoDecoSeed(seed, ox, oz);
-        // chunk-scoped overlay + snapshot reset (Rust side) — must precede
-        // the feature loop so the snapshot reflects the pre-deco region and
-        // the overlay starts empty
-        // BiomeManager.getBiome zoom seed (obfuscated world seed): the deco
-        // biome queries zoom over 8 quart neighbors with this fiddle seed
-        long zoomSeed;
-        try {
-            zoomSeed = net.minecraft.world.level.biome.BiomeManager
-                    .obfuscateSeed(seed);
-        } catch (Throwable t) {
-            zoomSeed = 0;
-        }
-        ChunkGenNative.decoChunkBegin(ctx, cx, cz, reg().getMinSectionY(), zoomSeed);
-
-        long tp0 = System.nanoTime();
-        long tb0 = System.nanoTime();
-        String[] biomes = regionBiomes(cx, cz);
-        DecoStats.PLAN_BIOMES.addAndGet(System.nanoTime() - tb0);
-        // cont-135 (Q2, deco-wrapper audit): runsBuf reused via ThreadLocal —
-        // was a fresh int[PLAN_TOTAL*2+16] per chunk (~64 features/step-plan
-        // plans = several KB of GC churn per chunk). Sized up if PLAN grows
-        // (reload); never shrinks.
-        int runsNeed = PLAN_TOTAL() * 2 + 16;
-        int[] runsBuf = RUNS_BUF.get();
-        if (runsBuf == null || runsBuf.length < runsNeed) {
-            runsBuf = new int[Math.max(runsNeed, runsBuf == null ? 0 : runsBuf.length * 2)];
-            RUNS_BUF.set(runsBuf);
-        }
-        int runs = ChunkGenNative.decoChunkPlan(ctx, biomes, runsBuf);
-        DecoStats.PLAN_TOTAL.addAndGet(System.nanoTime() - tp0);
-        if (first) {
-            StringBuilder bs = new StringBuilder();
-            for (String b : biomes) bs.append(b).append(' ');
-            LOG.info("[deco-dbg] biomes(" + biomes.length + ")=" + bs + " runs=" + runs);
-        }
-
-        // Reused ops buffer (ThreadLocal): 1.5MB per chunk-deco allocated 332x
-        // per pregen = 500MB GC churn. Same protocol: [n*6] ints, trailing
-        // garbage ignored. Threads populate concurrently — TL is the safe scope.
-        int[] ops = OPS_BUF.get();
-        if (ops == null) {
-            ops = new int[6 * 65536];
-            OPS_BUF.set(ops);
-        }
-        int[] drops = DROP_BUF.get();
-        if (drops == null) {
-            drops = new int[3072];
-            DROP_BUF.set(drops);
-        }
-        int totalOps = 0;
-        long ts0 = System.nanoTime();
-        runStructures(l, cx, cz);
-        DecoStats.STRUCT_TOTAL.addAndGet(System.nanoTime() - ts0);
-        if (S1_SUBBATCH && !S1_BATCH_BROKEN) {
-            totalOps = runChunkBatched(ctx, l, ox, oy, oz, maxY, runsBuf, runs, ops, drops, first, rec);
-        } else {
-            totalOps = runPerFeature(ctx, l, ox, oy, oz, maxY, runsBuf, runs, 0, ops, drops, first, rec);
-        }
-        DecoStats.OPS_TOTAL.addAndGet(totalOps);
-        if (first) {
-            LOG.info("[deco-dbg] totalOps=" + totalOps);
-        }
-    }
-
-    /**
-     * The pre-S1 per-feature protocol (one decoRunFeature crossing per run):
-     * the kill-switch OFF lane AND the fallback for runs[from..runs) after a
-     * native batch failure. Bit-identical to the pre-cont139 master loop.
-     * Returns the total ops applied (drop counting matches the old loop).
-     */
-    private int runPerFeature(long ctx, long l, int ox, int oy, int oz, int maxY,
-                              int[] runsBuf, int runs, int from,
-                              int[] ops, int[] drops, boolean first, CachedDeco rec) {
-        int totalOps = 0;
-        long tr = 0;
-        long ta = 0;
-        for (int k = from; k < runs; k++) {
-            int step = runsBuf[k * 2];
-            int gid = runsBuf[k * 2 + 1];
-            if (step < 0) {
-                break; // runs truncated (buffer too small) — logged below
-            }
-            DecoStats.FEATURES_TOTAL.incrementAndGet();
-            long tr0 = System.nanoTime();
-            int n = ChunkGenNative.decoRunFeature(ctx, l, -1L, ox, oy, oz, maxY,
-                    step, gid, this, ops);
-            long runNs = System.nanoTime() - tr0;
-            tr += runNs;
-            // cont-77: per-placed-feature run split (names the run= mass)
-            DecoStats.RUN_BY_NAME.merge(PLAN[step][gid], new long[]{runNs, 1L},
-                    (a, b) -> {
-                        a[0] += b[0];
-                        a[1] += b[1];
-                        return a;
-                    });
-            if (n == -2) {
-                // hybrid delegate: the placed feature's configured graph has an
-                // unsupported node (tree, vegetation_patch, ...) — run it
-                // ENTIRELY on the vanilla path with the same RNG slot.
-                long td0 = System.nanoTime();
-                recordDeleg(rec, PLAN[step][gid], step, gid);
-                delegateVanilla(PLAN[step][gid], step, gid, l, ox, oy, oz);
-                // the vanilla feature wrote via the region — the native
-                // snapshot cannot see those blocks: invalidate (lazy reload)
-                ChunkGenNative.decoDelegateMark(ctx);
-                DecoStats.DELEGATE_TOTAL.addAndGet(System.nanoTime() - td0);
-                DecoStats.DELEGATE_COUNT.incrementAndGet();
-                DecoStats.DELEGATE_NAMES.merge(PLAN[step][gid], 1L, Long::sum);
-                continue;
-            }
-            if (first && (n < 0 || k == 0)) {
-                LOG.info("[deco-dbg] run k=" + k + " step=" + step + " gid=" + gid + " -> n=" + n);
-            }
-            if (n > 0) {
-                totalOps += n;
-                recordSeg(rec, ops, 0, n);
-            }
-            long ta0 = System.nanoTime();
-            int ndrop = 0;
-            for (int i = 0; i < n; i++) {
-                if (!applyOpStatic(reg(), ox, oz, ops, i * 6)) {
-                    // dropped: (x,y,z) triple for the native overlay sync
-                    if (ndrop * 3 + 2 >= drops.length) {
-                        drops = java.util.Arrays.copyOf(drops, drops.length * 2);
-                    }
-                    drops[ndrop * 3] = ops[i * 6];
-                    drops[ndrop * 3 + 1] = ops[i * 6 + 1];
-                    drops[ndrop * 3 + 2] = ops[i * 6 + 2];
-                    ndrop++;
-                }
-            }
-            if (ndrop > 0) {
-                ChunkGenNative.decoOpsDropped(ctx, drops, ndrop);
-            }
-            ta += System.nanoTime() - ta0;
-        }
-        DecoStats.RUN_TOTAL.addAndGet(tr);
-        DecoStats.APPLY_TOTAL.addAndGet(ta);
-        return totalOps;
-    }
-
-    /**
-     * S1 sub-batch lane (CRUS_S1_SUBBATCH=1): ONE decoRunBatch JNI crossing
-     * expands consecutive runs between flush boundaries (vanilla delegates,
-     * native freeze_top_layer, ops-buffer full). Ops are applied per run
-     * segment so the per-run drop sync stays exact; delegates + snapshot
-     * marks happen at the boundaries exactly like the per-feature lane. Any
-     * native failure falls back to {@link #runPerFeature} for the remaining
-     * runs of this chunk.
-     */
-    private int runChunkBatched(long ctx, long l, int ox, int oy, int oz, int maxY,
-                                int[] runsBuf, int runs, int[] ops, int[] drops, boolean first,
-                                CachedDeco rec) {
-        int totalOps = 0;
-        long tr = 0;
-        long ta = 0;
-        int[] perRun = PER_RUN_BUF.get();
-        if (perRun == null || perRun.length < runs) {
-            perRun = new int[Math.max(runs, 64)];
-            PER_RUN_BUF.set(perRun);
-        }
-        int[] meta = META_BUF.get();
-        if (meta == null) {
-            meta = new int[3];
-            META_BUF.set(meta);
-        }
-        int i = 0;
-        while (i < runs) {
-            long tb0 = System.nanoTime();
-            int n;
-            try {
-                n = ChunkGenNative.decoRunBatch(ctx, l, -1L, ox, oy, oz, maxY,
-                        runsBuf, runs, i, this, ops, perRun, meta);
-            } catch (Throwable t) {
-                // old .so without decoRunBatch / broken env: park the lane for
-                // the session, finish THIS chunk on the per-feature protocol
-                // (nothing was applied for runs[i..) yet)
-                S1_BATCH_BROKEN = true;
-                LOG.warning("deco: decoRunBatch unavailable, S1 lane off for this session: " + t);
-                break;
-            }
-            long runNs = System.nanoTime() - tb0;
-            int done = meta[0];
-            int kind = meta[1];
-            int valid = meta[2];
-            if (n == -1 || done < 0 || done > runs - i || valid < 0) {
-                // hard failure before any op of this call was applied
-                LOG.warning("deco: decoRunBatch hard failure (n=" + n + " done=" + done
-                        + ") — per-feature fallback at run " + i);
-                break;
-            }
-            tr += runNs;
-            DecoStats.S1_BATCHES.incrementAndGet();
-            DecoStats.S1_BATCH_RUNS.addAndGet(done);
-            // apply the batch ops per run segment (stats + per-run drop sync)
-            long ta0 = System.nanoTime();
-            int off = 0;
-            // carry-drain continuation: done==0 with valid>0 ops means the ops
-            // are the (partial) drain of run i's overflowed feature — apply
-            // them as one segment attributed to run i (no i advance; the run
-            // completes on a later call)
-            boolean partialDrain = done == 0 && valid > 0;
-            int segCount = partialDrain ? 1 : done;
-            for (int k = 0; k < segCount; k++) {
-                int runIdx = i + k;
-                int step = runsBuf[runIdx * 2];
-                int gid = runsBuf[runIdx * 2 + 1];
-                int c = partialDrain ? valid : perRun[k];
-                DecoStats.FEATURES_TOTAL.incrementAndGet();
-                // cont-77 per-feature split: batch wall shared across the runs
-                DecoStats.RUN_BY_NAME.merge(PLAN[step][gid],
-                        new long[]{segCount > 0 ? runNs / segCount : 0L, 1L},
-                        (a, b) -> {
-                            a[0] += b[0];
-                            a[1] += b[1];
-                            return a;
-                        });
-                if (first && runIdx == 0) {
-                    LOG.info("[deco-dbg] batch run 0 step=" + step + " gid=" + gid
-                            + " -> n=" + c + " (S1 lane)");
-                }
-                int ndrop = 0;
-                for (int q = 0; q < c; q++) {
-                    if (!applyOpStatic(reg(), ox, oz, ops, (off + q) * 6)) {
-                        // dropped: (x,y,z) triple for the native overlay sync
-                        if (ndrop * 3 + 2 >= drops.length) {
-                            drops = java.util.Arrays.copyOf(drops, drops.length * 2);
-                        }
-                        drops[ndrop * 3] = ops[(off + q) * 6];
-                        drops[ndrop * 3 + 1] = ops[(off + q) * 6 + 1];
-                        drops[ndrop * 3 + 2] = ops[(off + q) * 6 + 2];
-                        ndrop++;
-                    }
-                }
-                if (ndrop > 0) {
-                    ChunkGenNative.decoOpsDropped(ctx, drops, ndrop);
-                }
-                off += c;
-            }
-            ta += System.nanoTime() - ta0;
-            totalOps += valid;
-            recordSeg(rec, ops, 0, valid);
-            i += done;
-            if (kind == 1) {
-                // the run at i is a vanilla delegate: vanilla lane + mark, then
-                // the batch resumes after it (the mark invalidates the native
-                // overlay/snapshot exactly like the per-feature lane)
-                long td0 = System.nanoTime();
-                int step = runsBuf[i * 2];
-                int gid = runsBuf[i * 2 + 1];
-                recordDeleg(rec, PLAN[step][gid], step, gid);
-                delegateVanilla(PLAN[step][gid], step, gid, l, ox, oy, oz);
-                ChunkGenNative.decoDelegateMark(ctx);
-                DecoStats.DELEGATE_TOTAL.addAndGet(System.nanoTime() - td0);
-                DecoStats.DELEGATE_COUNT.incrementAndGet();
-                DecoStats.DELEGATE_NAMES.merge(PLAN[step][gid], 1L, Long::sum);
-                i++;
-            } else if (kind == 4) {
-                // native panic: the run at i was consumed but failed — skip it
-                // (the per-feature lane skips a panicked run the same way)
-                LOG.warning("deco: batch panic at run " + i + " — skipped, batch continues");
-                i++;
-            }
-            if (done == 0 && (kind == 0 || (kind == 3 && valid == 0))) {
-                // no progress and nothing applied: protocol stall guard
-                LOG.warning("deco: S1 batch stall (done=" + done + " kind=" + kind
-                        + ") — per-feature fallback at run " + i);
-                break;
-            }
-        }
-        DecoStats.RUN_TOTAL.addAndGet(tr);
-        DecoStats.APPLY_TOTAL.addAndGet(ta);
-        if (i < runs) {
-            totalOps += runPerFeature(ctx, l, ox, oy, oz, maxY, runsBuf, runs, i, ops, drops, first, rec);
-        }
-        return totalOps;
-    }
-
-    /**
-     * Vanilla-lane execution of one placed feature (F3 hybrid delegate).
-     * Exact vanilla protocol for a single feature slot:
-     *   rng.setFeatureSeed(decoSeed, gid, step);
-     *   placedFeature.placeWithBiomeCheck(reg, generator, rng, origin);
-     * The RNG is fresh: setFeatureSeed fully defines the state (vanilla keeps
-     * ONE shared WorldgenRandom, but every feature re-seeds before place).
-     * NOTE: Paper featureSeeds override (config != -1) would need
-     * rng.setDecorationSeed(configSeed, ox, oz) first — no pack here uses it;
-     * the native path ignores it too (paperSeed == -1 always today).
-     */
-    private void delegateVanilla(String placedName, int step, int gid, long decoSeed,
-                                 int ox, int oy, int oz) {
-        if (NMS_GEN == null || reg() == null) {
-            return;
-        }
-        try {
-            // Holder cache: registryAccess().lookupOrThrow(...).get(
-            // ResourceLocation.parse(name)) parsed the name + walked the
-            // registry PER DELEGATE (8206 tree features per pregen).
-            Holder.Reference<PlacedFeature> holder = DELEGATE_HOLDER.get(placedName);
-            if (holder == null) {
-                if (DELEGATE_MISSING.contains(placedName)) {
-                    return;
-                }
-                var holders = reg().registryAccess().lookupOrThrow(Registries.PLACED_FEATURE)
-                        .get(Identifier.parse(placedName));
-                if (holders.isEmpty()) {
-                    LOG.warning("deco delegate: placed feature missing in registry: " + placedName);
-                    DELEGATE_MISSING.add(placedName);
-                    return;
-                }
-                holder = holders.get();
-                DELEGATE_HOLDER.put(placedName, holder);
-            }
-            // vanilla addVanillaDecorations wraps an XoroshiroRandomSource — the
-            // wrapped source MUST be xoro: setFeatureSeed -> setSeed ->
-            // upgradeSeedTo128bit (an LCG LegacyRandomSource here would run the
-            // legacy next(31) path and shift every draw — the f1_hyb probe's
-            // 9669-block tree divergence).
-            WorldgenRandom rng = new WorldgenRandom(
-                    new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
-            rng.setFeatureSeed(decoSeed, gid, step);
-            // cont-94: PlacedFeature.place() builds the PlacementContext with
-            // topFeature=Optional.empty() (FeaturePlacer.place(..., biomeCheck=false)).
-            // Every 26.3 placement chain ends in BiomeFilter, whose shouldPlace
-            // throws "Tried to biome check an unregistered feature, or a feature that
-            // should not restrict the biome" on an empty topFeature — so every native-
-            // refused feature delegated here (monster_room(_deep), pointed_dripstone,
-            // trees_birch_and_oak_leaf_litter, freeze_top_layer) lost its deco and
-            // WARN-spammed per chunk (run 41330292527 both deco lanes). Vanilla
-            // decorate walks FeaturePlacer.placeWithBiomeCheck — do the same: the
-            // BiomeFilter now receives the real topFeature and biome-gates placement
-            // exactly like vanilla.
-            new FeaturePlacer(reg(), NMS_GEN).placeWithBiomeCheck(holder.value(), rng, new BlockPos(ox, oy, oz));
-        } catch (Throwable t) {
-            LOG.warning("deco delegate failed for " + placedName + ": " + t);
-        }
-    }
-
-    /**
-     * Vanilla structures portion of addVanillaDecorations (shouldGenerateDecorations
-     * = false kills structures too). Exact vanilla protocol: shared WorldgenRandom
-     * over the deco seed, per step: setFeatureSeed(l, i1, i) with i1 the LOCAL
-     * structure index (registry groupingBy order), startsForStructure ->
-     * placeInChunk(level, sm, generator, rng, writableArea, pos).
-     */
-    private void runStructures(long decoSeed, int cx, int cz) {
-        if (NMS_GEN == null || reg() == null) {
-            return;
-        }
-        long tf0 = System.nanoTime();
-        // Fast gate: no structure references in the 3x3 region -> no starts ->
-        // placeInChunk never runs. The srng draws are unobservable there (a
-        // FRESH random per populate; only placeInChunk consumes it) — skip
-        // the whole pass. Costs 3.44ms/chunk on structureless packs otherwise
-        // (startsForStructure x ~90 structures x 10 steps).
-        boolean anyRefs = false;
-        long tg0 = System.nanoTime();
-        for (int dz = -1; dz <= 1 && !anyRefs; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                if (reg().getChunk(cx + dx, cz + dz).getAllReferences().size() > 0) { // 26.3: was hasAnyStructureReferences()
-                    anyRefs = true;
-                    break;
-                }
-            }
-        }
-        DecoStats.STRUCT_GATE_NS.addAndGet(System.nanoTime() - tg0);
-        if (!anyRefs) {
-            return;
-        }
-        try {
-            // Cached step->structures grouping: structReg.stream().collect(
-            // groupingBy) ran PER CHUNK (a full registry stream + sort per
-            // chunk — 3.42ms of the deco wall). The registry is immutable at
-            // runtime; compute once.
-            Map<Integer, List<Structure>> map = STRUCT_BY_STEP;
-            if (map == null) {
-                Registry<Structure> structReg = reg().registryAccess()
-                        .lookupOrThrow(Registries.STRUCTURE);
-                map = structReg.stream()
-                        .collect(Collectors.groupingBy(s -> s.step().ordinal()));
-                STRUCT_BY_STEP = map;
-                java.util.Map<Structure, String> names = new java.util.HashMap<>();
-                for (net.minecraft.resources.ResourceKey<Structure> k : structReg.registryKeySet()) {
-                    names.put(structReg.getValue(k), k.toString());
-                }
-                STRUCT_NAMES = names;
-            }
-            WorldgenRandom srng = new WorldgenRandom(
-                    new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
-            SectionPos sp = SectionPos.of(new ChunkPos(cx, cz), reg().getMinSectionY());
-            // Paper: WorldGenRegion lacks structureManager(); build one over
-            // the region exactly like StructureManager.forWorldGenRegion does.
-            long tu0 = System.nanoTime();
-            StructureManager sm = reg().getLevel().structureManager().forWorldGenRegion(reg());
-            if (!sm.shouldGenerateStructures()) {
-                return;
-            }
-            BoundingBox writable = writableArea();
-            int max = Math.max(GenerationStep.Decoration.values().length, PLAN.length);
-            DecoStats.STRUCT_SETUP_NS.addAndGet(System.nanoTime() - tu0);
-            long tl0 = System.nanoTime();
-            for (int i = 0; i < max; i++) {
-                int i1 = 0;
-                for (Structure structure : map.getOrDefault(i, List.of())) {
-                    srng.setFeatureSeed(decoSeed, i1, i);
-                    try {
-                        reg().setCurrentlyGenerating(() -> structName(structure));
-                    } catch (Throwable ignored) {
-                        // diagnostics only
-                    }
-                    long ts0 = System.nanoTime();
-                    java.util.List<StructureStart> starts = sm.startsForStructure(cx, cz, structure); // 26.3: (chunkX, chunkZ, Structure)
-                    DecoStats.STRUCT_STARTS_NS.addAndGet(System.nanoTime() - ts0);
-                    DecoStats.STRUCT_START_CALLS.incrementAndGet();
-                    for (StructureStart ss : starts) {
-                        long tp0 = System.nanoTime();
-                        ss.placeInChunk(reg(), sm, NMS_GEN, srng, writable, new ChunkPos(cx, cz));
-                        DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - tp0);
-                    }
-                    i1++;
-                    DecoStats.STRUCT_ITER.incrementAndGet();
-                }
-            }
-            DecoStats.STRUCT_LOOP_NS.addAndGet(System.nanoTime() - tl0);
-        } catch (Throwable t) {
-            // cont-138 diagnostics: full cause chain — the margin-chunk
-            // ReportedException walls need their primary exception visible
-            LOG.log(java.util.logging.Level.WARNING,
-                    "deco structures failed (chunk " + cx + "," + cz + ")", t);
-        }
-        // FUNC residual: full runStructures wall — the inner timers (gate,
-        // setup, loop incl. starts/place) skip chunks that exit early or throw
-        // (margin-chunk ReportedException walls land HERE, ~20ms each)
-        DecoStats.STRUCT_FUNC_NS.addAndGet(System.nanoTime() - tf0);
-    }
-
-    private static volatile Map<Integer, List<Structure>> STRUCT_BY_STEP;
-    private static volatile java.util.Map<Structure, String> STRUCT_NAMES = java.util.Map.of();
-
-    private static String structName(Structure structure) {
-        String n = STRUCT_NAMES.get(structure);
-        return n != null ? n : structure.toString();
-    }
-
-    /** vanilla ChunkGenerator.getWritableArea: the 3x3 chunk region box. */
-    private BoundingBox writableArea() {
-        ChunkPos pos = reg().getCenter();
-        int x = pos.getMinBlockX();
-        int z = pos.getMinBlockZ();
-        return new BoundingBox(x - 16, reg().getMinY(), z - 16,
-                x + 31, reg().getMinY() + reg().getHeight() - 1, z + 31);
-    }
-
-    private int PLAN_TOTAL() {
-        String[][] p = PLAN;
-        int n = 0;
-        for (String[] step : p) {
-            n += step.length;
-        }
-        return n;
-    }
-
-    /** Static op applier: `region` replaces reg() so the ore hook (which
-     *  holds the decorate WorldGenRegion, not a Bukkit populate callback)
-     *  applies ops with the exact same semantics (FLAG_RAW section write,
-     *  FLAG_POSTPROC marks, rotation/tick flags). The `limited` parameter
-     *  of the pre-cont139 instance path was never used by the body; both the
-     *  per-feature and the S1 batched apply loops call this directly. */
-    static boolean applyOpStatic(WorldGenRegion region,
-                         int ox, int oz, int[] ops, int o) {
-        int rx = ops[o];
-        int y = ops[o + 1];
-        int rz = ops[o + 2];
-        int stateIdx = ops[o + 3];
-        int flags = ops[o + 4];
-        int aux = ops[o + 5];
-        String[] states = STATES;
-        if ((flags & 32) != 0) {
-            // FLAG_POSTPROC: vanilla markAboveForPostProcessing (DiskFeature)
-            // — chunk-level postprocessing mark, no block write.
-            ChunkAccess ch = region.getChunk((ox + rx) >> 4, (oz + rz) >> 4);
-            ch.markPosForPostProcessing(new BlockPos(ox + rx, y, oz + rz)); // 26.3 name
-            return false;
-        }
-        if (stateIdx < 0 || stateIdx >= states.length) {
-            return false;
-        }
-        BlockState[] fast = STATE_FAST;
-        BlockState st = fast != null && stateIdx < fast.length
-                ? fast[stateIdx]
-                : state(states[stateIdx]);
-        if (st == null) {
-            return false;
-        }
-        if ((flags & 2) != 0) { // FLAG_ROTATED: RotatedBlockProvider axis pick
-            try {
-                int axis = (flags >> 2) & 3;
-                st = st.trySetValue(RotatedPillarBlock.AXIS, AXES[axis]);
-            } catch (Throwable ignored) {
-                // state without an axis property: trySetValue is a no-op anyway
-            }
-        }
-        if ((flags & 2) == 0 && (flags & 192) == 0 && aux != 0) {
-            // tree aux: bits 0-3 = leaf distance override (1..7), bit 4 =
-            // waterlogged=true (vanilla LeavesBlock/roots fluid override) —
-            // trySetValue is a no-op when the state lacks the property
-            try {
-                int dist = aux & 15;
-                if (dist >= 1 && dist <= 7) {
-                    st = st.trySetValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DISTANCE, dist);
-                }
-                if ((aux & 16) != 0) {
-                    st = st.trySetValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, Boolean.TRUE);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        BlockPos pos = new BlockPos(ox + rx, y, oz + rz);
-        if ((flags & 16) != 0) {
-            // FLAG_RAW: vanilla BulkSectionAccess write (OreFeature) — section-
-            // level setBlockState(state, false): NO heightmap update, no
-            // postprocessing marks, no block events.
-            ChunkAccess ch = region.getChunk((ox + rx) >> 4, (oz + rz) >> 4);
-            int si = region.getSectionIndex(y);
-            if (si < 0 || si >= ch.getSectionsCount()) {
-                return false;
-            }
-            LevelChunkSection sec = ch.getSection(si);
-            sec.setBlockState((ox + rx) & 15, y & 15, (oz + rz) & 15, st, false);
-            return true;
-        }
-        region.setBlock(pos, st, 2);
-        if ((flags & 64) != 0) {
-            // FLAG_SPAWNER (monster_room): aux bits 8-15 = mob ordinal
-            // (MOBS = skeleton/zombie/zombie/spider). Vanilla setEntityId
-            // consumes NOTHING (fresh nextSpawnData + empty spawnPotentials
-            // -> WeightedList.getRandom -> Optional.empty, no draw) — the
-            // native stream already consumed exactly nextInt(4); pass a
-            // throwaway RandomSource, never the chunk stream.
-            try {
-                BlockEntity be = region.getBlockEntity(pos);
-                if (be instanceof SpawnerBlockEntity sbe) {
-                    EntityType<?> mob = switch ((aux >> 8) & 0xFF) {
-                        case 0 -> EntityTypes.SKELETON;
-                        case 1, 2 -> EntityTypes.ZOMBIE;
-                        case 3 -> EntityTypes.SPIDER;
-                        default -> null;
-                    };
-                    if (mob != null) {
-                        sbe.setEntityId(mob, RandomSource.create());
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if ((flags & 128) != 0) {
-            // FLAG_CHEST (monster_room): vanilla attaches the SIMPLE_DUNGEON
-            // loot table + a random.nextLong() seed. The draw is consumed on
-            // the NATIVE stream (RNG parity); the seed value itself is not
-            // transported (BlockEntity NBT is outside the judged surface —
-            // sections/palette only), seed 0 keeps the chest deterministic.
-            try {
-                BlockEntity be = region.getBlockEntity(pos);
-                if (be instanceof RandomizableContainer cont) {
-                    cont.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON, 0L);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if ((flags & 1) != 0) { // FLAG_TICK
-            region.scheduleTick(pos, st.getBlock(), 0);
-        }
-        return true;
-    }
-
-    /** State-string parser: "ns:block[k=v,k2=v2]" -> BlockState (cached). */
-    private static BlockState state(String s) {
-        BlockState cached = STATE_CACHE.get(s);
-        if (cached != null) {
-            return cached;
-        }
-        try {
-            String name = s;
-            String props = null;
-            int b = s.indexOf('[');
-            if (b >= 0 && s.endsWith("]")) {
-                name = s.substring(0, b);
-                props = s.substring(b + 1, s.length() - 1);
-            }
-            final String fname = name;
-            Identifier rl = Identifier.parse(fname);
-            BlockState st = BuiltInRegistries.BLOCK.get(rl)
-                    .orElseThrow(() -> new IllegalStateException("unknown block " + fname))
-                    .value()
-                    .defaultBlockState();
-            if (props != null && !props.isEmpty()) {
-                for (String kv : props.split(",")) {
-                    int eq = kv.indexOf('=');
-                    if (eq <= 0) {
-                        continue;
-                    }
-                    String pk = kv.substring(0, eq);
-                    String pv = kv.substring(eq + 1);
-                    for (Property<?> p : st.getProperties()) {
-                        if (p.getName().equals(pk)) {
-                            st = setValue(st, p, pv);
-                            break;
-                        }
-                    }
-                }
-            }
-            STATE_CACHE.put(s, st);
-            return st;
-        } catch (Throwable t) {
-            LOG.warning("deco: state parse failed '" + s + "': " + t);
-            STATE_CACHE.put(s, null);
-            return null;
-        }
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static BlockState setValue(BlockState st, Property p, String v) {
-        return st.setValue(p, (Comparable) p.getValue(v).orElse(null));
-    }
-
-    // ------------------------------------------------------------------
-    // 3x3 biome union (vanilla: section palettes of the 9 chunks, deduped,
-    // filtered to possibleBiomes). Biomes are FROZEN once the biomes stage
-    // completes — decoration never touches them — so the per-chunk palette
-    // union is memoized: each chunk's 24-section getAll walk happens ONCE,
-    // then every region that includes the chunk re-uses the cached set
-    // (9 region unions/chunk become 8 cached merges + 1 fresh walk).
-    // ------------------------------------------------------------------
-
-    /** chunk key -> biome-name union (bounded; pregen walks forward) */
-    private final java.util.HashMap<Long, java.util.Set<String>> CHUNK_BIOMES =
-            new java.util.HashMap<>();
-
-    private static long chunkKey(int cx, int cz) {
-        return ((long) cx << 32) | (cz & 0xffffffffL);
-    }
-
-    private java.util.Set<String> chunkBiomes(int cx, int cz) {
-        long key = chunkKey(cx, cz);
-        java.util.Set<String> c = CHUNK_BIOMES.get(key);
-        if (c != null) {
-            return c;
-        }
-        Set<String> possible = POSSIBLE_BIOMES;
-        c = new java.util.HashSet<>();
-        ChunkAccess ch = reg().getChunk(cx, cz);
-        List<Holder<Biome>> sink = new ArrayList<>(8);
-        for (LevelChunkSection sec : ch.getSections()) {
-            sink.clear();
-            // direct palette walk (same fields as decoSnapSection0's biome
-            // half) — getAll() pays container machinery per section; the
-            // palette is 1-4 entries and the chunk union walks 24 sections
-            try {
-                PalettedContainer<?> bio = (PalettedContainer<?>) F_BIOMES.get(sec);
-                Data<?> bd = (Data<?>) bio.data;
-                Palette<?> bp = (Palette<?>) F_PALETTE.get(bd);
-                int bn = bp.getSize();
-                for (int i = 0; i < bn; i++) {
-                    Object v = bp.valueFor(i);
-                    Holder<Biome> h = (v instanceof Holder<?> hh)
-                            ? (Holder<Biome>) hh
-                            : (Holder<Biome>) v;
-                    sink.add(h);
-                }
-            } catch (Throwable t) {
-                sec.getBiomes().getAll(sink::add);
-            }
-            for (Holder<Biome> h : sink) {
-                String name = biomeKey(h.value());
-                if (possible == null || possible.contains(name)) {
-                    c.add(name);
-                }
-            }
-        }
-        if (CHUNK_BIOMES.size() > 128) {
-            CHUNK_BIOMES.clear();
-        }
-        CHUNK_BIOMES.put(key, c);
-        return c;
-    }
-
-    private String[] regionBiomes(int cx, int cz) {
-        Set<String> out = new TreeSet<>();
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                out.addAll(chunkBiomes(cx + dx, cz + dz));
-            }
-        }
-        return out.toArray(new String[0]);
-    }
-
-    /** 1.21.8: the biome registry is data-driven-only — resolve keys through
-     *  the region's registry access. Biome does not override equals — this is
-     *  an identity cache; populate is serial (gen-parallelism=false). */
-    private final java.util.HashMap<Biome, String> BIOME_KEY_CACHE =
-            new java.util.HashMap<>();
-
-    private String biomeKey(Biome biome) {
-        String c = BIOME_KEY_CACHE.get(biome);
-        if (c != null) {
-            return c;
-        }
-        String k = reg().registryAccess().lookupOrThrow(Registries.BIOME).getKey(biome).toString();
-        BIOME_KEY_CACHE.put(biome, k);
-        return k;
-    }
-
-    // ------------------------------------------------------------------
-    // Native upcalls (DecoLevelBridge ABI — see native/src/features_jni.rs)
-    // ------------------------------------------------------------------
-
-    public int height(int ty, int x, int z) {
-        DecoStats.UP_HEIGHT.incrementAndGet();
-        if (ty >= 0 && ty < DecoStats.UP_H_TY.length) {
-            DecoStats.UP_H_TY[ty].incrementAndGet();
-        }
-        // Paper 1.21.8 (vantrace agent proof): ChunkStatus CARVERS/FEATURES
-        // register FINAL_HEIGHTMAPS for setBlock updates, so the WG maps
-        // (WORLD_SURFACE_WG/OCEAN_FLOOR_WG) are FROZEN at their pre-decoration
-        // (surface) values — decoration writes do NOT reach them (vanilla
-        // trace: WS_WG(1616,1750)=102 after a cornflower@102 whose update
-        // r=true hit only the FINAL WORLD_SURFACE map). Read the chunk's
-        // heightmap data instead of scanning the live blocks.
-        if (ty == 0 || ty == 2) {
-            ChunkAccess ch = reg().getChunk(x >> 4, z >> 4);
-            return ch.getHeight(TYPES[ty], x & 15, z & 15) + 1;
-        }
-        // The non-WG types are FINAL maps (live): vanilla WorldGenRegion
-        // recomputes them from the actual blocks with the fluid-aware
-        // predicates. The region's own writes of PREVIOUS features are
-        // flushed, so a column scan matches vanilla's live FINAL maps.
-        // (The current feature's own writes are overlayed in Rust.)
-        return scanHeight(TYPES[ty], x, z);
-    }
-
-    private int scanHeight(Heightmap.Types t, int x, int z) {
-        int top = reg().getMaxY() - 1;
-        int bottom = reg().getMinY();
-        for (int y = top; y >= bottom; y--) {
-            BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-            boolean hit = switch (t) {
-                case WORLD_SURFACE, WORLD_SURFACE_WG -> !st.isAir();
-                case OCEAN_FLOOR, MOTION_BLOCKING -> st.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) || !st.getFluidState().isEmpty();
-                case OCEAN_FLOOR_WG -> st.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP);
-                case MOTION_BLOCKING_NO_LEAVES -> st.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) && !st.is(BlockTags.LEAVES)
-                        || !st.getFluidState().isEmpty();
-            };
-            if (hit) {
-                return y + 1;
-            }
-        }
-        return bottom;
-    }
-
-    /**
-     * freeze_top_layer verdict upcall (native SnowAndFreezeFeature port):
-     * one column of the 16x16 pass, evaluated with the EXACT vanilla Biome
-     * methods on the live WorldGenRegion. Also performs the ICE/SNOW/
-     * snowy-rewrite writes in vanilla order (ICE write BEFORE shouldSnow —
-     * the snow canSurvive read must observe the ice), while the native side
-     * records the same writes as ops (idempotent re-apply through applyOp)
-     * so its overlay stays in sync for later features.
-     * Packed return: (verdict & 7) | ((y + 4096) << 3); bit0 = ICE at y-1,
-     * bit1 = SNOW at y, bit2 = below rewritten snowy=true. The +4096 bias
-     * keeps the packed value positive for any worldgen y (min build y is
-     * far above -4096 in practice; native unpacks as (packed>>3)-4096).
-     */
-    public int freezeChecks(int x, int z) {
-        DecoStats.UP_FREEZE.incrementAndGet();
-        WorldGenRegion region = reg();
-        int y = region.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
-        BlockPos top = new BlockPos(x, y, z);
-        BlockPos below = top.below();
-        Biome biome = region.getBiome(top).value();
-        int verdict = 0;
-        if (biome.shouldFreeze(region, below, false)) {
-            region.setBlock(below, Blocks.ICE.defaultBlockState(), 2);
-            verdict |= 1;
-        }
-        if (biome.shouldSnow(region, top)) {
-            region.setBlock(top, Blocks.SNOW.defaultBlockState(), 2);
-            verdict |= 2;
-            BlockState belowState = region.getBlockState(below);
-            if (belowState.hasProperty(BlockStateProperties.SNOWY)) {
-                region.setBlock(below, belowState.setValue(BlockStateProperties.SNOWY, Boolean.TRUE), 2);
-                verdict |= 4;
-            }
-        }
-        return verdict | ((y + 4096) << 3);
-    }
-
-    /**
-     * cont-157: ONE JNI crossing for the native freeze_top_layer 16x16 pass.
-     * Loops the SAME freezeChecks per column (row-major: index i -> column
-     * (x0 + i&15, z0 + i>>4)) — identical writes, DecoStats counters, order
-     * and verdicts as the per-column upcall lane; only the crossing count
-     * changes (1 batch call instead of 256). The native side falls back to
-     * the per-column lane when this method is absent (older jar).
-     */
-    /**
-     * cont-162 biome-cap skip: per-biome freeze/snow capability bits, resolved
-     * lazily per Holder<Biome> from the climate constants. bit0 = can freeze
-     * (base temperature < 0.15), bit1 = can snow (hasPrecipitation &&
-     * temp < 0.15). Vanilla Biome.shouldFreeze/shouldSnow both bail at these
-     * constants BEFORE any block/light access, so a cap==0 column's verdict is
-     * exactly 0 with zero writes — the per-column sequence (shouldFreeze/
-     * shouldSnow, brightness, setBlock) collapses to a packed-0 verdict.
-     * Unknown/exotic biomes FAIL OPEN with cap=3 (full vanilla path).
-     */
-    private static final java.util.IdentityHashMap<Biome, Long> BIOME_CAPS =
-            new java.util.IdentityHashMap<>();
-
-    private static long biomeCap(Biome b) {
-        synchronized (BIOME_CAPS) {
-            Long c = BIOME_CAPS.get(b);
-            if (c != null) {
-                return c;
-            }
-            long bits;
-            try {
-                float temp = b.climateSettings.temperature();
-                boolean precip = b.hasPrecipitation();
-                if (temp < 0.15F) {
-                    bits = precip ? 3 : 1;
-                } else {
-                    bits = 0;
-                }
-            } catch (Throwable t) {
-                bits = 3;
-            }
-            BIOME_CAPS.put(b, bits);
-            return bits;
-        }
-    }
-
-    public int[] freezeChecksBatch(int x0, int z0) {
-        long tf0 = System.nanoTime();
-        try {
-        int[] out = new int[256];
-        WorldGenRegion region = reg();
-        // cont-161 fastpath: a 16x16 sweep spans at most 4 chunks — hoist the
-        // per-column region.getChunk + heightmap lookup out of the loop and
-        // read the MOTION_BLOCKING array directly (firstAvailable(x&15,z&15)
-        // is exactly what region.getHeight returns). Verdict calls
-        // (biome.shouldFreeze/shouldSnow + the ICE/SNOW/snowy writes) keep
-        // the EXACT vanilla call sequence below — only the height lookup is
-        // array-direct.
-        int sea = region.getSeaLevel();
-        long lastKey = Long.MIN_VALUE;
-        net.minecraft.world.level.levelgen.Heightmap hm = null;
-        net.minecraft.world.level.chunk.ChunkAccess curChunk = null;
-        for (int i = 0; i < 256; i++) {
-            int x = x0 + (i & 15);
-            int z = z0 + (i >> 4);
-            int cx = x >> 4, cz = z >> 4;
-            long key = ((long) cx << 32) | (cz & 0xffffffffL);
-            if (key != lastKey) {
-                curChunk = region.getChunk(cx, cz);
-                hm = curChunk.heightmaps.get(Heightmap.Types.MOTION_BLOCKING);
-                lastKey = key;
-            }
-            // cont-162 biome-cap skip: climate constants alone decide the
-            // verdict — vanilla bails on temp/precip before ANY block, light
-            // or write access, so a cap==0 column collapses to packed 0.
-            // The cap query uses the biome at the REAL top y (biomes vary in
-            // Y — a sea-level probe could disagree with the top-block biome).
-            int y = hm != null
-                    ? hm.getFirstAvailable(x & 15, z & 15)
-                    : region.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
-            BlockPos top = new BlockPos(x, y, z);
-            Biome biome = region.getBiome(top).value();
-            long cap = biomeCap(biome);
-            if (cap == 0) {
-                DecoStats.UP_FREEZE.incrementAndGet();
-                out[i] = (0 + 4096) << 3; // verdict 0; y unused by the caller
-                continue;
-            }
-            DecoStats.UP_FREEZE.incrementAndGet();
-            BlockPos below = top.below();
-            int verdict = 0;
-            if (biome.shouldFreeze(region, below, false)) {
-                region.setBlock(below, Blocks.ICE.defaultBlockState(), 2);
-                verdict |= 1;
-            }
-            if (biome.shouldSnow(region, top)) {
-                region.setBlock(top, Blocks.SNOW.defaultBlockState(), 2);
-                verdict |= 2;
-                BlockState belowState = region.getBlockState(below);
-                if (belowState.hasProperty(BlockStateProperties.SNOWY)) {
-                    region.setBlock(below, belowState.setValue(BlockStateProperties.SNOWY, Boolean.TRUE), 2);
-                    verdict |= 4;
-                }
-            }
-            out[i] = verdict | ((y + 4096) << 3);
-        }
-        return out;
-        } finally {
-            DecoStats.FREEZE_TOTAL.addAndGet(System.nanoTime() - tf0);
-            DecoStats.FREEZE_CALLS.incrementAndGet();
-        }
-    }
-
-    public boolean stateIs(int x, int y, int z, String[] names) {
-        DecoStats.UP_STATE_IS.incrementAndGet();
-        BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-        String key = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
-        for (String n : names) {
-            if (key.equals(n)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    public boolean fluidIs(int x, int y, int z, String[] names) {
-        DecoStats.UP_FLUID_IS.incrementAndGet();
-        BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-        String key = BuiltInRegistries.FLUID.getKey(st.getFluidState().getType()).toString();
-        for (String n : names) {
-            if (key.equals(n)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** OreFeature isAdjacentToAir: state.isAir() at pos. */
-    public boolean isAir(int x, int y, int z) {
-        DecoStats.UP_IS_AIR.incrementAndGet();
-        return reg().getBlockState(new BlockPos(x, y, z)).isAir();
-    }
-
-    /** OverlayLevel: solidity of a block NAME (state string) written earlier
-     *  in the same feature run — cached by the native side. */
-    public boolean nameIsSolid(String name) {
-        BlockState st = state(name);
-        return st != null && st.isSolid();
-    }
-
-    /** RuleTest.tag_match: state.is(TagKey.create(BLOCK, tag)). */
-    public boolean tagIs(int x, int y, int z, String tag) {
-        BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-        return st.is(net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK,
-                Identifier.parse(tag)));
-    }
-
-    /** One-shot tag member dump — the feed for the native process-wide tag
-     *  registry (features_snap::tag_registry_is). The 26.3 ore rule tests
-     *  evaluate TagMatch(height_specific_ore_replaceables) + Not(TagMatch)
-     *  on EVERY candidate cell; the per-cell tagIs upcalls were the
-     *  [ore-prof] top holder (tag=4.4ms/chunk). One crossing per tag per
-     *  process replaces them all. */
-    public String[] tagMembers(String tag) {
-        var key = net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK,
-                Identifier.parse(tag));
-        var out = new java.util.ArrayList<String>(48);
-        for (var b : BuiltInRegistries.BLOCK) {
-            if (b.defaultBlockState().is(key)) {
-                out.add(BuiltInRegistries.BLOCK.getKey(b).toString());
-            }
-        }
-        return out.toArray(new String[0]);
-    }
-
-    /** Debug upcall: block registry key at pos (draw-trace diagnostics). */
-    public String stateName(int x, int y, int z) {
-        BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-        return BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
-    }
-
-    /** Tree engine: FULL state string "block[k=v,...]" (props in definition
-     *  order) — leaves distance/persistent reads, vine face recomputes. */
-    public String stateFull(int x, int y, int z) {
-        BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-        StringBuilder sb = new StringBuilder(
-                BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString());
-        var props = st.getProperties();
-        if (!props.isEmpty()) {
-            sb.append('[');
-            boolean first = true;
-            for (var p : props) {
-                if (!first) sb.append(',');
-                first = false;
-                sb.append(p.getName()).append('=').append(st.getValue(p).toString());
-            }
-            sb.append(']');
-        }
-        return sb.toString();
-    }
-
-    /** Tree PlaceOnGround decorator: BlockStateBase.isSolidRender at pos. */
-    public boolean isSolidRender(int x, int y, int z) {
-        BlockState st = reg().getBlockState(new BlockPos(x, y, z));
-        return st.isSolidRender();
-    }
-
-    public boolean isReplaceable(int x, int y, int z) {
-        DecoStats.UP_OTHER.incrementAndGet();
-        return reg().getBlockState(new BlockPos(x, y, z)).is(BlockTags.REPLACEABLE);
-    }
-
-    public boolean isSolid(int x, int y, int z) {
-        DecoStats.UP_OTHER.incrementAndGet();
-        return reg().getBlockState(new BlockPos(x, y, z)).isSolid();
-    }
-
-    public boolean hasSturdyFace(int x, int y, int z, int dir) {
-        DecoStats.UP_OTHER.incrementAndGet();
-        return reg().getBlockState(new BlockPos(x, y, z))
-                .isFaceSturdy(reg(), new BlockPos(x, y, z), DIRS[dir]);
-    }
-
-    public boolean wouldSurvive(String state, int x, int y, int z) {
-        DecoStats.UP_CAN_SURVIVE.incrementAndGet();
-        BlockState st = state(state);
-        boolean r = st != null && st.canSurvive(reg(), new BlockPos(x, y, z));
-        if (SURVIVE_HIST_ON) {
-            BlockState below = reg().getBlockState(new BlockPos(x, y - 1, z));
-            DecoStats.surviveSample(state, r,
-                    BuiltInRegistries.BLOCK.getKey(below.getBlock()).toString());
-        }
-        return r;
-    }
-
-    private static final boolean SURVIVE_HIST_ON =
-            System.getenv("CRUS_SURVIVE_HIST") != null;
-
-    public boolean biomeHasFeature(int x, int y, int z, String placed) {
-        DecoStats.UP_OTHER.incrementAndGet();
-        Holder<Biome> h = reg().getBiomeManager().getBiome(new BlockPos(x, y, z));
-        String name = biomeKey(h.value());
-        if (System.getenv("CRUS_BIOMECHK") != null
-                && DecoStats.UP_OTHER.get() < 200000
-                && (name.endsWith("test_a") || name.endsWith("test_b"))
-                && DecoStats.BIOMECHK_LOG.incrementAndGet() <= 8) {
-            LOG.info("[biomechk-java] (" + x + "," + y + "," + z + ") biome=" + name
-                    + " minSecY=" + reg().getMinSectionY());
-        }
-        if ((x == 1615 && z == 1612) || (x == 1612 && z == 1665) || (x == 1612 && z == 1673)) {
-            LOG.info("[f1trace] biomeHasFeature " + placed + " (" + x + "," + y + "," + z + ") biome=" + name);
-        }
-        Map<String, Set<String>> bf = BIOME_FEATURES;
-        if (bf == null) {
-            return false;
-        }
-        Set<String> feats = bf.get(name);
-        return feats != null && feats.contains(placed);
-    }
-
-    public boolean outsideBuildHeight(int y) {
-        return y < reg().getMinY() || y >= reg().getMaxY();
-    }
-
-    // ------------------------------------------------------------------
-    // 3x3 region snapshot (perf pass — kills the per-query JNI upcalls)
-    // ------------------------------------------------------------------
-
-    /** Reflected PalettedContainer.Data.storage / .palette / section biomes.
-     *  Data and section.states are public; Data's fields are private (moonrise
-     *  layout) — cache the Fields once. */
-    private static final java.lang.reflect.Field F_STORAGE;
-    private static final java.lang.reflect.Field F_PALETTE;
-    private static final java.lang.reflect.Field F_BIOMES;
-    static {
-        try {
-            F_STORAGE = PalettedContainer.Data.class.getDeclaredField("storage");
-            F_STORAGE.setAccessible(true);
-            F_PALETTE = PalettedContainer.Data.class.getDeclaredField("palette");
-            F_PALETTE.setAccessible(true);
-            F_BIOMES = LevelChunkSection.class.getDeclaredField("biomes");
-            F_BIOMES.setAccessible(true);
-        } catch (Throwable t) {
-            throw new ExceptionInInitializerError(t);
-        }
-    }
-
-    /** Palette-entry flag bits (exact vanilla semantics, computed in Java).
-     *  The native answers point queries from these — no string parsing. */
-    /** (flags, registry key) per BlockState — the states are registry-interned
-     *  and StateHolder caches its hashCode, so the CHM lookup is a field read
-     *  + probe; the 14-predicate stateFlags walk ran PER PALETTE ENTRY PER
-     *  SECTION (31.6 sections/chunk x ~8 entries) and was the main cost of
-     *  the snap-section build. Bounded: distinct deco-visible states ~10^2. */
-    private record StateMeta(int flags, String key) {
-    }
-
-    private static final java.util.concurrent.ConcurrentHashMap<BlockState, StateMeta>
-            STATE_META = new java.util.concurrent.ConcurrentHashMap<>();
-
-    private static StateMeta stateMeta(BlockState st) {
-        StateMeta m = STATE_META.get(st);
-        if (m == null) {
-            String key = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
-            m = new StateMeta(stateFlags(st), key);
-            STATE_META.putIfAbsent(st, m);
-        }
-        return m;
-    }
-
-    private static int stateFlags(BlockState st) {
-        int f = 0;
-        if (st.isAir()) {
-            f |= 1;
-        }
-        if (st.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP)) { // 26.3: tag replaces blocksMotion()
-            f |= 2;
-        }
-        if (!st.getFluidState().isEmpty()) {
-            f |= 4;
-            if (st.getFluidState().is(net.minecraft.world.level.material.Fluids.WATER)) {
-                f |= 1024;
-            }
-            if (st.getFluidState().is(net.minecraft.world.level.material.Fluids.LAVA)) {
-                f |= 2048;
-            }
-        }
-        if (st.is(BlockTags.LEAVES)) {
-            f |= 8;
-        }
-        if (st.is(BlockTags.REPLACEABLE)) {
-            f |= 16;
-        }
-        if (st.isSolid()) {
-            f |= 32;
-        }
-        if (st.isSolidRender()) {
-            f |= 64;
-        }
-        // sturdy faces: N(128) S(256) E(512) W(4096) UP(8192) DOWN(16384)
-        if (st.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                net.minecraft.core.BlockPos.ZERO, Direction.NORTH)) {
-            f |= 128;
-        }
-        if (st.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                net.minecraft.core.BlockPos.ZERO, Direction.SOUTH)) {
-            f |= 256;
-        }
-        if (st.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                net.minecraft.core.BlockPos.ZERO, Direction.EAST)) {
-            f |= 512;
-        }
-        if (st.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                net.minecraft.core.BlockPos.ZERO, Direction.WEST)) {
-            f |= 4096;
-        }
-        if (st.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                net.minecraft.core.BlockPos.ZERO, Direction.UP)) {
-            f |= 8192;
-        }
-        if (st.isFaceSturdy(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                net.minecraft.core.BlockPos.ZERO, Direction.DOWN)) {
-            f |= 16384;
-        }
-        return f;
-    }
-
-    /** One section snapshot as a little-endian byte payload:
-     *  i32 secY, i32 blockBits, i32 palLen, palLen x {u16 nameIdx, u16 flags},
-     *  i32 rawLen, i64 raw[rawLen], i32 biomeBits, i32 bioPalLen,
-     *  bioPalLen x {u16 nameIdx}, i32 rawLen2, i64 raw2[rawLen2],
-     *  i32 nNames, nNames x {u16 len, utf8}, i32 nBio, nBio x {u16 len, utf8}.
-     *  nameIdx indexes the section-local block-name list (names of the block
-     *  palette entries); biome palette entries index the biome-name list.
-     *  bits==0 = single-value palette (raw empty, value = entry 0). */
-    /** WG heightmap handshake: 512 i32 = WORLD_SURFACE_WG 256 + OCEAN_FLOOR_WG
-     *  256 (column order z*16+x), +1 semantics matching height(). The WG maps
-     *  are FROZEN pre-deco data — one JNI per region chunk replaces the
-     *  per-column height upcalls (45/chunk -> <=9/chunk). */
-    public int[] decoHeightmaps(int cx, int cz) {
-        DecoStats.SNAP_HM.incrementAndGet();
-        ChunkAccess ch = reg().getChunk(cx, cz);
-        int[] out = new int[512];
-        for (int t = 0; t <= 2; t += 2) {
-            int off = t / 2 * 256;
-            for (int z = 0; z < 16; z++) {
-                for (int x = 0; x < 16; x++) {
-                    out[off + z * 16 + x] = ch.getHeight(TYPES[t], x, z) + 1;
-                }
-            }
-        }
-        return out;
-    }
-
-    public byte[] decoSnapSection(int cx, int cz, int secY) {
-        long t0 = System.nanoTime();
-        DecoStats.SNAP_SECTIONS.incrementAndGet();
-        try {
-            // cont-135 (Q3, deco-wrapper audit): decoSnapSection0 now returns
-            // its reusable SNAP_BUF. The backing array is handed over as-is —
-            // GetArrayLength is the capacity (>= payload), which the native
-            // parser tolerates (strictly sequential reads), and the buffer is
-            // consumed within THIS JNI call, before the next clear(). Saves
-            // one 2.7KB alloc+copy per section (~63/chunk). Returns null on
-            // internal failure (native treats null/len==0 as absent).
-            java.nio.ByteBuffer b = decoSnapSection0(cx, cz, secY);
-            return b == null ? null : b.array();
-        } finally {
-            DecoStats.SNAP_SECTION_NS.addAndGet(System.nanoTime() - t0);
-        }
-    }
-
-    /**
-     * Batch variant: `n` consecutive sections of ONE chunk column in a single
-     * JNI crossing (the native loader prefetches sy-1..sy+1 on every miss —
-     * deco queries cluster in narrow y bands, so ~3x fewer crossings for the
-     * same data). Wire format: n x [int len][section payload] (len 0 = absent).
-     */
-    public byte[] decoSnapSectionRange(int cx, int cz, int secY, int n) {
-        long t0 = System.nanoTime();
-        DecoStats.SNAP_SECTIONS.incrementAndGet();
-        // DEDICATED buffer: decoSnapSection0 serializes into the shared
-        // SNAP_BUF ThreadLocal (snapBuf clears it) — reusing that buffer here
-        // would wipe the range prefix mid-assembly.
-        try {
-            java.nio.ByteBuffer out = RANGE_BUF.get();
-            if (out.capacity() < 49152) {
-                out = java.nio.ByteBuffer.allocate(65536)
-                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                RANGE_BUF.set(out);
-            }
-            out.clear();
-            for (int i = 0; i < n; i++) {
-                java.nio.ByteBuffer sec = decoSnapSection0(cx, cz, secY + i);
-                if (sec == null) {
-                    out.putInt(0);
-                } else {
-                    DecoStats.SNAP_SECTION_BLOCKS.incrementAndGet();
-                    out.putInt(sec.position());
-                    out.put(sec.array(), 0, sec.position());
-                }
-            }
-            return java.util.Arrays.copyOf(out.array(), out.position());
-        } finally {
-            DecoStats.SNAP_SECTION_NS.addAndGet(System.nanoTime() - t0);
-        }
-    }
-
-    private static final ThreadLocal<java.nio.ByteBuffer> RANGE_BUF =
-            ThreadLocal.withInitial(() -> java.nio.ByteBuffer.allocate(65536)
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN));
-
-    /** Unsafe bulk long[]->byte[] copy (LE x86: identical bytes). Avoids the
-     *  per-element putLong loop (14ns/elem) — one memcpy instead. */
-    private static final sun.misc.Unsafe U;
-    private static final long L_BASE;
-    private static final long B_BASE;
-    static {
-        sun.misc.Unsafe u = null;
-        long lb = 0;
-        long bb = 0;
-        try {
-            var f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-            f.setAccessible(true);
-            u = (sun.misc.Unsafe) f.get(null);
-            lb = u.arrayBaseOffset(long[].class);
-            bb = u.arrayBaseOffset(byte[].class);
-        } catch (Throwable t) {
-            u = null;
-        }
-        U = u;
-        L_BASE = lb;
-        B_BASE = bb;
-    }
-
-    private static void copyLongs(java.nio.ByteBuffer buf, long[] raw) {
-        if (U != null && buf.hasArray()) {
-            // one memcpy into the heap buffer's backing array
-            U.copyMemory(raw, L_BASE, buf.array(), B_BASE + buf.arrayOffset()
-                    + buf.position(), (long) raw.length * 8L);
-            buf.position(buf.position() + raw.length * 8);
-        } else {
-            buf.asLongBuffer().put(raw);
-            buf.position(buf.position() + raw.length * 8);
-        }
-    }
-
-    /** Growing thread-local snap buffer (a section deco thread serializes its
-     *  own builds; the buffer only lives within one decoSnapSection call). */
-    private static final ThreadLocal<java.nio.ByteBuffer> SNAP_BUF =
-            ThreadLocal.withInitial(() -> java.nio.ByteBuffer.allocate(16384)
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN));
-
-    private static java.nio.ByteBuffer snapBuf(int minCap) {
-        java.nio.ByteBuffer b = SNAP_BUF.get();
-        if (b.capacity() < minCap) {
-            b = java.nio.ByteBuffer.allocate(Math.max(minCap, b.capacity() * 2))
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            SNAP_BUF.set(b);
-        }
-        b.clear();
-        return b;
-    }
-
-    /** cont-135 (Q3): returns the reusable SNAP_BUF with the payload in
-     *  [0, position()). The caller must consume it before the next call on
-     *  the same thread (both current callers do — within one JNI call). */
-    private java.nio.ByteBuffer decoSnapSection0(int cx, int cz, int secY) {
-        ChunkAccess ch = reg().getChunk(cx, cz);
-        int si = secY - reg().getMinSectionY();
-        java.nio.ByteBuffer buf = snapBuf(16384);
-        buf.putInt(secY);
-        if (si < 0 || si >= ch.getSectionsCount()) {
-            buf.putInt(-1);
-            return buf;
-        }
-        LevelChunkSection sec = ch.getSection(si);
-        ArrayList<String> names = new ArrayList<>();
-        HashMap<String, Integer> nameIdx = new HashMap<>();
-        // ---- blocks (empty-section fast path: getNonEmptyBlockCount==0 ->
-        // single-air palette with NO storage reflect / registry lookups;
-        // biomes are still needed — 3D quart palette feeds the zoom) ----
-        PalettedContainer<?> pc = sec.getStates(); // 26.3: states is private, getter added
-        try {
-            Data<?> d = (Data<?>) pc.data;
-            BitStorage storage = (BitStorage) F_STORAGE.get(d);
-            Palette<?> pal = (Palette<?>) F_PALETTE.get(d);
-            int bits = storage.getBits();
-            // empty-section fast path: single-value palette that IS air ->
-            // emit the (bits=0, one air entry, no raw) header directly with
-            // NO registry lookups; biomes below are still needed (3D zoom).
-            if (bits == 0 && ((BlockState) pal.valueFor(0)).isAir()) {
-                buf.putInt(0);
-                buf.putInt(1);
-                buf.putShort((short) 0);
-                buf.putShort((short) 1);
-                buf.putInt(0); // rawLen = 0
-                names.add("minecraft:air");
+            return var3;
+         }
+      } catch (Throwable var16) {
+         return "load FAILED: " + var16;
+      }
+
+      DECO_CACHE.clear();
+      DECO_CACHE.putAll(var1);
+      return "loaded " + var1.size() + " chunks <- " + var0;
+   }
+
+   public static String bootInit() {
+      String var0 = System.getenv("CRUS_DECO_CACHE_FILE");
+      String var1 = System.getenv("CRUS_DECO_CACHE");
+      String var2 = "boot: file=" + (var0 == null ? "none" : var0) + " mode=" + (var1 == null ? "unset" : var1);
+      if (var0 != null && !var0.isBlank()) {
+         try {
+            File var3 = new File(var0);
+            if (var3.exists()) {
+               var2 = var2 + " | " + cacheLoad(var0);
             } else {
-            long[] raw = storage.getRaw();
-            int n = pal.getSize();
-            buf.putInt(bits);
-            buf.putInt(n);
-            for (int i = 0; i < n; i++) {
-                BlockState st = (BlockState) pal.valueFor(i);
-                StateMeta m = stateMeta(st);
-                String key = m.key();
-                Integer ix = nameIdx.get(key);
-                if (ix == null) {
-                    ix = names.size();
-                    nameIdx.put(key, ix);
-                    names.add(key);
-                }
-                buf.putShort((short) ix.intValue());
-                buf.putShort((short) m.flags());
+               var2 = var2 + " | file missing (fresh record boot)";
             }
-            buf.putInt(raw.length);
-            copyLongs(buf, raw);
+         } catch (Throwable var4) {
+            var2 = var2 + " | load error " + var4;
+         }
+      }
+
+      return var2;
+   }
+
+   private WorldGenRegion reg() {
+      return this.REG.get();
+   }
+
+   private DecoDriver(World var1) {
+      this.world = var1;
+   }
+
+   public static void setup(World var0, String[] var1, String[][] var2, Map<String, Set<String>> var3, Set<String> var4, Object var5) {
+      STATES = var1;
+      BlockState[] var6 = new BlockState[var1.length];
+
+      for (int var7 = 0; var7 < var1.length; var7++) {
+         var6[var7] = state(var1[var7]);
+      }
+
+      STATE_FAST = var6;
+      PLAN = var2;
+      BIOME_FEATURES = var3;
+      POSSIBLE_BIOMES = var4;
+      NMS_GEN = var5 instanceof ChunkGenerator var8 ? var8 : null;
+      var0.getPopulators().add(new DecoDriver(var0));
+      ACTIVE = true;
+   }
+
+   public static boolean active() {
+      return ACTIVE;
+   }
+
+   public static synchronized void setupOreTables(World var0, String[] var1) {
+      STATES = var1;
+      BlockState[] var2 = new BlockState[var1.length];
+
+      for (int var3 = 0; var3 < var1.length; var3++) {
+         var2[var3] = state(var1[var3]);
+      }
+
+      STATE_FAST = var2;
+      ORE_BRIDGE = new DecoDriver(var0);
+   }
+
+   static String stateAt(int var0) {
+      String[] var1 = STATES;
+      return var1 != null && var0 >= 0 && var0 < var1.length ? var1[var0] : "idx" + var0;
+   }
+
+   static DecoDriver oreBridge() {
+      return ORE_BRIDGE;
+   }
+
+   void hookRegion(WorldGenRegion var1) {
+      if (var1 == null) {
+         this.REG.remove();
+      } else {
+         this.REG.set(var1);
+      }
+   }
+
+   private static int skipRing() {
+      try {
+         return Integer.parseInt(Objects.requireNonNullElse(System.getenv("CRUS_DECO_SKIP_RING"), "2").trim());
+      } catch (Throwable var1) {
+         return 2;
+      }
+   }
+
+   private static boolean decoSkippable(int var0, int var1) {
+      if (SKIP_RING <= 0) {
+         return false;
+      } else {
+         int[] var2 = GenStats.windowRect();
+         if (var2 == null) {
+            return false;
+         } else {
+            int var3 = var0 < var2[0] ? var2[0] - var0 : Math.max(0, var0 - (var2[0] + var2[2]));
+            int var4 = var1 < var2[1] ? var2[1] - var1 : Math.max(0, var1 - (var2[1] + var2[2]));
+            return Math.max(var3, var4) >= SKIP_RING;
+         }
+      }
+   }
+
+   public void populate(WorldInfo var1, Random var2, int var3, int var4, LimitedRegion var5) {
+      if (ACTIVE && STATES != null && PLAN != null) {
+         if (decoSkippable(var3, var4)) {
+            DecoStats.SKIP_COUNT.incrementAndGet();
+         } else {
+            WorldGenRegion var6;
+            try {
+               var6 = (WorldGenRegion)((CraftLimitedRegion)var5).getHandle();
+            } catch (Throwable var28) {
+               ACTIVE = false;
+               LOG.warning("deco: region unwrap failed, native deco disabled: " + var28);
+               return;
             }
-            // ---- biomes (4x4x4 quart cells per section) ----
-            PalettedContainer<?> bio = (PalettedContainer<?>) F_BIOMES.get(sec);
-            Data<?> bd = (Data<?>) bio.data;
-            BitStorage bs = (BitStorage) F_STORAGE.get(bd);
-            Palette<?> bp = (Palette<?>) F_PALETTE.get(bd);
-            int bbits = bs.getBits();
-            long[] braw = bs.getRaw();
-            int bn = bp.getSize();
-            buf.putInt(bbits);
-            buf.putInt(bn);
-            ArrayList<String> bnames = new ArrayList<>();
-            HashMap<String, Integer> bidx = new HashMap<>();
-            for (int i = 0; i < bn; i++) {
-                Object v = bp.valueFor(i);
-                Holder<Biome> h;
-                if (v instanceof Holder<?> hh) {
-                    h = (Holder<Biome>) hh;
-                } else {
-                    @SuppressWarnings("unchecked")
-                    Holder<Biome> h2 = (Holder<Biome>) v;
-                    h = h2;
-                }
-                String key = biomeKey(h.value());
-                Integer ix = bidx.get(key);
-                if (ix == null) {
-                    ix = bnames.size();
-                    bidx.put(key, ix);
-                    bnames.add(key);
-                }
-                buf.putShort((short) ix.intValue());
+
+            if (CACHE_MODE == 2) {
+               DecoDriver.CachedDeco var7 = DECO_CACHE.get(chunkKey(var3, var4));
+               if (var7 != null) {
+                  this.REG.set(var6);
+
+                  try {
+                     long var30 = System.nanoTime();
+                     this.replayDeco(var7, var3, var4);
+                     DecoStats.recordChunk(System.nanoTime() - var30);
+                     DecoStats.REPLAY_COUNT.incrementAndGet();
+                  } catch (Throwable var24) {
+                     LOG.warning("deco: replay chunk " + var3 + "," + var4 + " failed: " + var24);
+                  } finally {
+                     this.REG.remove();
+                  }
+
+                  return;
+               }
+
+               DecoStats.REPLAY_MISS.incrementAndGet();
             }
-            buf.putInt(braw.length);
-            copyLongs(buf, braw);
-            buf.putInt(names.size());
-            for (String s : names) {
-                byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                buf.putShort((short) b.length);
-                buf.put(b);
+
+            this.REG.set(var6);
+            ReentrantLock[] var29 = new ReentrantLock[1];
+            long var8 = CrusstyChunkGenerator.decoAcquire(var29);
+            if (var8 != 0L) {
+               try {
+                  long var10 = System.nanoTime();
+                  DecoDriver.CachedDeco var12 = CACHE_MODE == 1 ? new DecoDriver.CachedDeco() : null;
+                  this.runChunk(var8, var3, var4, var5, var12);
+                  DecoStats.recordChunk(System.nanoTime() - var10);
+                  if (var12 != null) {
+                     DECO_CACHE.put(chunkKey(var3, var4), var12);
+                  }
+               } catch (Throwable var26) {
+                  LOG.warning("deco: chunk " + var3 + "," + var4 + " failed: " + var26);
+               } finally {
+                  CrusstyChunkGenerator.decoRelease(var29);
+                  this.REG.remove();
+               }
             }
-            buf.putInt(bnames.size());
-            for (String s : bnames) {
-                byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                buf.putShort((short) b.length);
-                buf.put(b);
+         }
+      }
+   }
+
+   private void replayDeco(DecoDriver.CachedDeco var1, int var2, int var3) {
+      int var4 = var2 << 4;
+      int var5 = var3 << 4;
+      int var6 = this.reg().getMinY();
+      long var7 = ChunkGenNative.decoDecoSeed(this.world.getSeed(), var4, var5);
+      long var9 = System.nanoTime();
+      int var11 = 0;
+      ArrayList var12 = var1.timeline;
+      int var13 = 0;
+
+      for (int var14 = var12.size(); var13 < var14; var13++) {
+         Object var15 = var12.get(var13);
+         if (!(var15 instanceof int[] var16)) {
+            if (var15 instanceof DecoDriver.DelegRec var17) {
+               this.delegateVanilla(var17.name, var17.step, var17.gid, var7, var4, var6, var5);
             }
-        } catch (Throwable t) {
-            LOG.warning("deco snap: section " + cx + "," + cz + "," + secY + " failed: " + t);
+         } else {
+            int var18 = var16.length / 6;
+
+            for (int var19 = 0; var19 < var18; var19++) {
+               applyOpStatic(this.reg(), var4, var5, var16, var19 * 6);
+            }
+
+            var11 += var18;
+         }
+      }
+
+      DecoStats.REPLAY_APPLY.addAndGet(System.nanoTime() - var9);
+      DecoStats.REPLAY_OPS.addAndGet(var11);
+   }
+
+   private static void recordSeg(DecoDriver.CachedDeco var0, int[] var1, int var2, int var3) {
+      if (var0 != null && var3 > 0) {
+         int[] var4 = Arrays.copyOfRange(var1, var2, var2 + var3 * 6);
+         var0.timeline.add(var4);
+         var0.opsTotal += var3;
+      }
+   }
+
+   private static void recordDeleg(DecoDriver.CachedDeco var0, String var1, int var2, int var3) {
+      if (var0 != null) {
+         var0.timeline.add(new DecoDriver.DelegRec(var1, var2, var3));
+      }
+   }
+
+   private static void sendStateFlags(long var0) {
+      try {
+         byte[] var2 = new byte[STATES.length];
+
+         for (int var3 = 0; var3 < STATES.length; var3++) {
+            BlockState var4 = state(STATES[var3]);
+            if (var4 != null) {
+               var2[var3] = (byte)((var4.isAir() ? 1 : 0) | (var4.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) ? 2 : 0));
+            }
+         }
+
+         ChunkGenNative.decoSetFlags(var0, var2);
+      } catch (Throwable var5) {
+         LOG.warning("deco: state-flags handshake failed (WG hm update-on-write off): " + var5);
+      }
+   }
+
+   private void runChunk(long var1, int var3, int var4, LimitedRegion var5, DecoDriver.CachedDeco var6) {
+      if (!FLAGS_SENT) {
+         FLAGS_SENT = true;
+         sendStateFlags(var1);
+      }
+
+      boolean var7 = !FIRST_LOGGED;
+      FIRST_LOGGED = true;
+      int var8 = var3 << 4;
+      int var9 = var4 << 4;
+      int var10 = this.reg().getMinY();
+      int var11 = this.reg().getMaxY();
+      long var12 = this.world.getSeed();
+      long var14 = ChunkGenNative.decoDecoSeed(var12, var8, var9);
+
+      long var16;
+      try {
+         var16 = BiomeManager.obfuscateSeed(var12);
+      } catch (Throwable var31) {
+         var16 = 0L;
+      }
+
+      ChunkGenNative.decoChunkBegin(var1, var3, var4, this.reg().getMinSectionY(), var16);
+      long var18 = System.nanoTime();
+      long var20 = System.nanoTime();
+      String[] var22 = this.regionBiomes(var3, var4);
+      DecoStats.PLAN_BIOMES.addAndGet(System.nanoTime() - var20);
+      int var23 = this.PLAN_TOTAL() * 2 + 16;
+      int[] var24 = RUNS_BUF.get();
+      if (var24 == null || var24.length < var23) {
+         var24 = new int[Math.max(var23, var24 == null ? 0 : var24.length * 2)];
+         RUNS_BUF.set(var24);
+      }
+
+      int var25 = ChunkGenNative.decoChunkPlan(var1, var22, var24);
+      DecoStats.PLAN_TOTAL.addAndGet(System.nanoTime() - var18);
+      if (var7) {
+         StringBuilder var26 = new StringBuilder();
+
+         for (String var30 : var22) {
+            var26.append(var30).append(' ');
+         }
+
+         LOG.info("[deco-dbg] biomes(" + var22.length + ")=" + var26 + " runs=" + var25);
+      }
+
+      int[] var32 = OPS_BUF.get();
+      if (var32 == null) {
+         var32 = new int[393216];
+         OPS_BUF.set(var32);
+      }
+
+      int[] var33 = DROP_BUF.get();
+      if (var33 == null) {
+         var33 = new int[3072];
+         DROP_BUF.set(var33);
+      }
+
+      int var34 = 0;
+      long var36 = System.nanoTime();
+      this.runStructures(var14, var3, var4);
+      DecoStats.STRUCT_TOTAL.addAndGet(System.nanoTime() - var36);
+      if (S1_SUBBATCH && !S1_BATCH_BROKEN) {
+         var34 = this.runChunkBatched(var1, var14, var8, var10, var9, var11, var24, var25, var32, var33, var7, var6);
+      } else {
+         var34 = this.runPerFeature(var1, var14, var8, var10, var9, var11, var24, var25, 0, var32, var33, var7, var6);
+      }
+
+      DecoStats.OPS_TOTAL.addAndGet(var34);
+      if (var7) {
+         LOG.info("[deco-dbg] totalOps=" + var34);
+      }
+   }
+
+   private int runPerFeature(
+      long var1,
+      long var3,
+      int var5,
+      int var6,
+      int var7,
+      int var8,
+      int[] var9,
+      int var10,
+      int var11,
+      int[] var12,
+      int[] var13,
+      boolean var14,
+      DecoDriver.CachedDeco var15
+   ) {
+      int var16 = 0;
+      long var17 = 0L;
+      long var19 = 0L;
+
+      for (int var21 = var11; var21 < var10; var21++) {
+         int var22 = var9[var21 * 2];
+         int var23 = var9[var21 * 2 + 1];
+         if (var22 < 0) {
+            break;
+         }
+
+         DecoStats.FEATURES_TOTAL.incrementAndGet();
+         long var24 = System.nanoTime();
+         int var26 = ChunkGenNative.decoRunFeature(var1, var3, -1L, var5, var6, var7, var8, var22, var23, this, var12);
+         long var27 = System.nanoTime() - var24;
+         var17 += var27;
+         DecoStats.RUN_BY_NAME.merge(PLAN[var22][var23], new long[]{var27, 1L}, (var0, var1x) -> {
+            var0[0] += var1x[0];
+            var0[1] += var1x[1];
+            return (long[])var0;
+         });
+         if (var26 == -2) {
+            long var29 = System.nanoTime();
+            recordDeleg(var15, PLAN[var22][var23], var22, var23);
+            this.delegateVanilla(PLAN[var22][var23], var22, var23, var3, var5, var6, var7);
+            ChunkGenNative.decoDelegateMark(var1);
+            DecoStats.DELEGATE_TOTAL.addAndGet(System.nanoTime() - var29);
+            DecoStats.DELEGATE_COUNT.incrementAndGet();
+            DecoStats.DELEGATE_NAMES.merge(PLAN[var22][var23], 1L, Long::sum);
+         } else {
+            if (var14 && (var26 < 0 || var21 == 0)) {
+               LOG.info("[deco-dbg] run k=" + var21 + " step=" + var22 + " gid=" + var23 + " -> n=" + var26);
+            }
+
+            if (var26 > 0) {
+               var16 += var26;
+               recordSeg(var15, var12, 0, var26);
+            }
+
+            long var33 = System.nanoTime();
+            int var31 = 0;
+
+            for (int var32 = 0; var32 < var26; var32++) {
+               if (!applyOpStatic(this.reg(), var5, var7, var12, var32 * 6)) {
+                  if (var31 * 3 + 2 >= var13.length) {
+                     var13 = Arrays.copyOf(var13, var13.length * 2);
+                  }
+
+                  var13[var31 * 3] = var12[var32 * 6];
+                  var13[var31 * 3 + 1] = var12[var32 * 6 + 1];
+                  var13[var31 * 3 + 2] = var12[var32 * 6 + 2];
+                  var31++;
+               }
+            }
+
+            if (var31 > 0) {
+               ChunkGenNative.decoOpsDropped(var1, var13, var31);
+            }
+
+            var19 += System.nanoTime() - var33;
+         }
+      }
+
+      DecoStats.RUN_TOTAL.addAndGet(var17);
+      DecoStats.APPLY_TOTAL.addAndGet(var19);
+      return var16;
+   }
+
+   private int runChunkBatched(
+      long var1, long var3, int var5, int var6, int var7, int var8, int[] var9, int var10, int[] var11, int[] var12, boolean var13, DecoDriver.CachedDeco var14
+   ) {
+      int var15 = 0;
+      long var16 = 0L;
+      long var18 = 0L;
+      int[] var20 = PER_RUN_BUF.get();
+      if (var20 == null || var20.length < var10) {
+         var20 = new int[Math.max(var10, 64)];
+         PER_RUN_BUF.set(var20);
+      }
+
+      int[] var21 = META_BUF.get();
+      if (var21 == null) {
+         var21 = new int[3];
+         META_BUF.set(var21);
+      }
+
+      int var22 = 0;
+
+      while (var22 < var10) {
+         long var23 = System.nanoTime();
+
+         int var25;
+         try {
+            var25 = ChunkGenNative.decoRunBatch(var1, var3, -1L, var5, var6, var7, var8, var9, var10, var22, this, var11, var20, var21);
+         } catch (Throwable var43) {
+            S1_BATCH_BROKEN = true;
+            LOG.warning("deco: decoRunBatch unavailable, S1 lane off for this session: " + var43);
+            break;
+         }
+
+         long var26 = System.nanoTime() - var23;
+         int var28 = var21[0];
+         int var29 = var21[1];
+         int var30 = var21[2];
+         if (var25 != -1 && var28 >= 0 && var28 <= var10 - var22 && var30 >= 0) {
+            var16 += var26;
+            DecoStats.S1_BATCHES.incrementAndGet();
+            DecoStats.S1_BATCH_RUNS.addAndGet(var28);
+            long var31 = System.nanoTime();
+            int var33 = 0;
+            boolean var34 = var28 == 0 && var30 > 0;
+            int var35 = var34 ? 1 : var28;
+
+            for (int var36 = 0; var36 < var35; var36++) {
+               int var37 = var22 + var36;
+               int var38 = var9[var37 * 2];
+               int var39 = var9[var37 * 2 + 1];
+               int var40 = var34 ? var30 : var20[var36];
+               DecoStats.FEATURES_TOTAL.incrementAndGet();
+               DecoStats.RUN_BY_NAME.merge(PLAN[var38][var39], new long[]{var35 > 0 ? var26 / var35 : 0L, 1L}, (var0, var1x) -> {
+                  var0[0] += var1x[0];
+                  var0[1] += var1x[1];
+                  return (long[])var0;
+               });
+               if (var13 && var37 == 0) {
+                  LOG.info("[deco-dbg] batch run 0 step=" + var38 + " gid=" + var39 + " -> n=" + var40 + " (S1 lane)");
+               }
+
+               int var41 = 0;
+
+               for (int var42 = 0; var42 < var40; var42++) {
+                  if (!applyOpStatic(this.reg(), var5, var7, var11, (var33 + var42) * 6)) {
+                     if (var41 * 3 + 2 >= var12.length) {
+                        var12 = Arrays.copyOf(var12, var12.length * 2);
+                     }
+
+                     var12[var41 * 3] = var11[(var33 + var42) * 6];
+                     var12[var41 * 3 + 1] = var11[(var33 + var42) * 6 + 1];
+                     var12[var41 * 3 + 2] = var11[(var33 + var42) * 6 + 2];
+                     var41++;
+                  }
+               }
+
+               if (var41 > 0) {
+                  ChunkGenNative.decoOpsDropped(var1, var12, var41);
+               }
+
+               var33 += var40;
+            }
+
+            var18 += System.nanoTime() - var31;
+            var15 += var30;
+            recordSeg(var14, var11, 0, var30);
+            var22 += var28;
+            if (var29 == 1) {
+               long var44 = System.nanoTime();
+               int var45 = var9[var22 * 2];
+               int var46 = var9[var22 * 2 + 1];
+               recordDeleg(var14, PLAN[var45][var46], var45, var46);
+               this.delegateVanilla(PLAN[var45][var46], var45, var46, var3, var5, var6, var7);
+               ChunkGenNative.decoDelegateMark(var1);
+               DecoStats.DELEGATE_TOTAL.addAndGet(System.nanoTime() - var44);
+               DecoStats.DELEGATE_COUNT.incrementAndGet();
+               DecoStats.DELEGATE_NAMES.merge(PLAN[var45][var46], 1L, Long::sum);
+               var22++;
+            } else if (var29 == 4) {
+               LOG.warning("deco: batch panic at run " + var22 + " — skipped, batch continues");
+               var22++;
+            }
+
+            if (var28 != 0 || var29 != 0 && (var29 != 3 || var30 != 0)) {
+               continue;
+            }
+
+            LOG.warning("deco: S1 batch stall (done=" + var28 + " kind=" + var29 + ") — per-feature fallback at run " + var22);
+            break;
+         }
+
+         LOG.warning("deco: decoRunBatch hard failure (n=" + var25 + " done=" + var28 + ") — per-feature fallback at run " + var22);
+         break;
+      }
+
+      DecoStats.RUN_TOTAL.addAndGet(var16);
+      DecoStats.APPLY_TOTAL.addAndGet(var18);
+      if (var22 < var10) {
+         var15 += this.runPerFeature(var1, var3, var5, var6, var7, var8, var9, var10, var22, var11, var12, var13, var14);
+      }
+
+      return var15;
+   }
+
+   private void delegateVanilla(String var1, int var2, int var3, long var4, int var6, int var7, int var8) {
+      if (NMS_GEN != null && this.reg() != null) {
+         try {
+            Reference var9 = DELEGATE_HOLDER.get(var1);
+            if (var9 == null) {
+               if (DELEGATE_MISSING.contains(var1)) {
+                  return;
+               }
+
+               Optional var10 = this.reg().registryAccess().lookupOrThrow(Registries.PLACED_FEATURE).get(Identifier.parse(var1));
+               if (var10.isEmpty()) {
+                  LOG.warning("deco delegate: placed feature missing in registry: " + var1);
+                  DELEGATE_MISSING.add(var1);
+                  return;
+               }
+
+               var9 = (Reference)var10.get();
+               DELEGATE_HOLDER.put(var1, var9);
+            }
+
+            WorldgenRandom var12 = new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
+            var12.setFeatureSeed(var4, var3, var2);
+            new FeaturePlacer(this.reg(), NMS_GEN).placeWithBiomeCheck((PlacedFeature)var9.value(), var12, new BlockPos(var6, var7, var8));
+         } catch (Throwable var11) {
+            LOG.warning("deco delegate failed for " + var1 + ": " + var11);
+         }
+      }
+   }
+
+   private void runStructures(long var1, int var3, int var4) {
+      if (NMS_GEN != null && this.reg() != null) {
+         long var5 = System.nanoTime();
+         boolean var7 = false;
+         long var8 = System.nanoTime();
+
+         for (int var10 = -1; var10 <= 1 && !var7; var10++) {
+            for (int var11 = -1; var11 <= 1; var11++) {
+               if (this.reg().getChunk(var3 + var11, var4 + var10).getAllReferences().size() > 0) {
+                  var7 = true;
+                  break;
+               }
+            }
+         }
+
+         DecoStats.STRUCT_GATE_NS.addAndGet(System.nanoTime() - var8);
+         if (var7) {
+            try {
+               Map<Integer, List<Structure>> var33 = STRUCT_BY_STEP;
+               if (var33 == null) {
+                  Registry<Structure> var34 = (Registry<Structure>)this.reg().registryAccess().lookupOrThrow(Registries.STRUCTURE);
+                  var33 = var34.stream().collect(Collectors.groupingBy(var0 -> var0.step().ordinal()));
+                  STRUCT_BY_STEP = var33;
+                  HashMap<Structure, String> var12 = new HashMap<>();
+
+                  for (ResourceKey<Structure> var14 : var34.registryKeySet()) {
+                     var12.put((Structure)var34.getValue(var14), var14.toString());
+                  }
+
+                  STRUCT_NAMES = var12;
+               }
+
+               WorldgenRandom var35 = new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
+               SectionPos var36 = SectionPos.of(new ChunkPos(var3, var4), this.reg().getMinSectionY());
+               long var37 = System.nanoTime();
+               StructureManager var15 = this.reg().getLevel().structureManager().forWorldGenRegion(this.reg());
+               if (!var15.shouldGenerateStructures()) {
+                  return;
+               }
+
+               BoundingBox var16 = this.writableArea();
+               int var17 = Math.max(Decoration.values().length, PLAN.length);
+               DecoStats.STRUCT_SETUP_NS.addAndGet(System.nanoTime() - var37);
+               long var18 = System.nanoTime();
+
+               for (int var20 = 0; var20 < var17; var20++) {
+                  int var21 = 0;
+
+                  for (Structure var23 : var33.getOrDefault(var20, List.of())) {
+                     var35.setFeatureSeed(var1, var21, var20);
+
+                     try {
+                        this.reg().setCurrentlyGenerating(() -> structName(var23));
+                     } catch (Throwable var31) {
+                     }
+
+                     long var24 = System.nanoTime();
+                     List<StructureStart> var26 = var15.startsForStructure(var3, var4, var23);
+                     DecoStats.STRUCT_STARTS_NS.addAndGet(System.nanoTime() - var24);
+                     DecoStats.STRUCT_START_CALLS.incrementAndGet();
+
+                     for (StructureStart var28 : var26) {
+                        long var29 = System.nanoTime();
+                        var28.placeInChunk(this.reg(), var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
+                        DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - var29);
+                     }
+
+                     var21++;
+                     DecoStats.STRUCT_ITER.incrementAndGet();
+                  }
+               }
+
+               DecoStats.STRUCT_LOOP_NS.addAndGet(System.nanoTime() - var18);
+            } catch (Throwable var32) {
+               LOG.log(Level.WARNING, "deco structures failed (chunk " + var3 + "," + var4 + ")", var32);
+            }
+
+            DecoStats.STRUCT_FUNC_NS.addAndGet(System.nanoTime() - var5);
+         }
+      }
+   }
+
+   private static String structName(Structure var0) {
+      String var1 = STRUCT_NAMES.get(var0);
+      return var1 != null ? var1 : var0.toString();
+   }
+
+   private BoundingBox writableArea() {
+      ChunkPos var1 = this.reg().getCenter();
+      int var2 = var1.getMinBlockX();
+      int var3 = var1.getMinBlockZ();
+      return new BoundingBox(var2 - 16, this.reg().getMinY(), var3 - 16, var2 + 31, this.reg().getMinY() + this.reg().getHeight() - 1, var3 + 31);
+   }
+
+   private int PLAN_TOTAL() {
+      String[][] var1 = PLAN;
+      int var2 = 0;
+
+      for (String[] var6 : var1) {
+         var2 += var6.length;
+      }
+
+      return var2;
+   }
+
+   static boolean applyOpStatic(WorldGenRegion var0, int var1, int var2, int[] var3, int var4) {
+      int var5 = var3[var4];
+      int var6 = var3[var4 + 1];
+      int var7 = var3[var4 + 2];
+      int var8 = var3[var4 + 3];
+      int var9 = var3[var4 + 4];
+      int var10 = var3[var4 + 5];
+      String[] var11 = STATES;
+      if ((var9 & 32) != 0) {
+         ChunkAccess var22 = var0.getChunk(var1 + var5 >> 4, var2 + var7 >> 4);
+         var22.markPosForPostProcessing(new BlockPos(var1 + var5, var6, var2 + var7));
+         return false;
+      } else if (var8 >= 0 && var8 < var11.length) {
+         BlockState[] var12 = STATE_FAST;
+         BlockState var13 = var12 != null && var8 < var12.length ? var12[var8] : state(var11[var8]);
+         if (var13 == null) {
+            return false;
+         } else {
+            if ((var9 & 2) != 0) {
+               try {
+                  int var14 = var9 >> 2 & 3;
+                  var13 = (BlockState)var13.trySetValue(RotatedPillarBlock.AXIS, AXES[var14]);
+               } catch (Throwable var21) {
+               }
+            }
+
+            if ((var9 & 2) == 0 && (var9 & 192) == 0 && var10 != 0) {
+               try {
+                  int var23 = var10 & 15;
+                  if (var23 >= 1 && var23 <= 7) {
+                     var13 = (BlockState)var13.trySetValue(BlockStateProperties.DISTANCE, var23);
+                  }
+
+                  if ((var10 & 16) != 0) {
+                     var13 = (BlockState)var13.trySetValue(BlockStateProperties.WATERLOGGED, Boolean.TRUE);
+                  }
+               } catch (Throwable var20) {
+               }
+            }
+
+            BlockPos var24 = new BlockPos(var1 + var5, var6, var2 + var7);
+            if ((var9 & 16) != 0) {
+               ChunkAccess var26 = var0.getChunk(var1 + var5 >> 4, var2 + var7 >> 4);
+               int var28 = var0.getSectionIndex(var6);
+               if (var28 >= 0 && var28 < var26.getSectionsCount()) {
+                  LevelChunkSection var29 = var26.getSection(var28);
+                  var29.setBlockState(var1 + var5 & 15, var6 & 15, var2 + var7 & 15, var13, false);
+                  return true;
+               } else {
+                  return false;
+               }
+            } else {
+               var0.setBlock(var24, var13, 2);
+               if ((var9 & 64) != 0) {
+                  try {
+                     if (var0.getBlockEntity(var24) instanceof SpawnerBlockEntity var16) {
+                        EntityType var17 = switch (var10 >> 8 & 0xFF) {
+                           case 0 -> EntityTypes.SKELETON;
+                           case 1, 2 -> EntityTypes.ZOMBIE;
+                           case 3 -> EntityTypes.SPIDER;
+                           default -> null;
+                        };
+                        if (var17 != null) {
+                           var16.setEntityId(var17, RandomSource.create());
+                        }
+                     }
+                  } catch (Throwable var19) {
+                  }
+               }
+
+               if ((var9 & 128) != 0) {
+                  try {
+                     if (var0.getBlockEntity(var24) instanceof RandomizableContainer var27) {
+                        var27.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON, 0L);
+                     }
+                  } catch (Throwable var18) {
+                  }
+               }
+
+               if ((var9 & 1) != 0) {
+                  var0.scheduleTick(var24, var13.getBlock(), 0);
+               }
+
+               return true;
+            }
+         }
+      } else {
+         return false;
+      }
+   }
+
+   private static BlockState state(String var0) {
+      BlockState var1 = STATE_CACHE.get(var0);
+      if (var1 != null) {
+         return var1;
+      } else {
+         try {
+            String var2 = var0;
+            String var3 = null;
+            int var4 = var0.indexOf(91);
+            if (var4 >= 0 && var0.endsWith("]")) {
+               var2 = var0.substring(0, var4);
+               var3 = var0.substring(var4 + 1, var0.length() - 1);
+            }
+
+            String var5 = var2;
+            Identifier var6 = Identifier.parse(var5);
+            BlockState var7 = ((Block)((Reference)BuiltInRegistries.BLOCK.get(var6).orElseThrow(() -> new IllegalStateException("unknown block " + var5)))
+                  .value())
+               .defaultBlockState();
+            if (var3 != null && !var3.isEmpty()) {
+               for (String var11 : var3.split(",")) {
+                  int var12 = var11.indexOf(61);
+                  if (var12 > 0) {
+                     String var13 = var11.substring(0, var12);
+                     String var14 = var11.substring(var12 + 1);
+
+                     for (Property var16 : var7.getProperties()) {
+                        if (var16.getName().equals(var13)) {
+                           var7 = setValue(var7, var16, var14);
+                           break;
+                        }
+                     }
+                  }
+               }
+            }
+
+            STATE_CACHE.put(var0, var7);
+            return var7;
+         } catch (Throwable var17) {
+            LOG.warning("deco: state parse failed '" + var0 + "': " + var17);
+            STATE_CACHE.put(var0, null);
             return null;
-        }
-        return buf;
-    }
+         }
+      }
+   }
+
+   private static BlockState setValue(BlockState var0, Property var1, String var2) {
+      return (BlockState)var0.setValue(var1, (Comparable)var1.getValue(var2).orElse(null));
+   }
+
+   private static long chunkKey(int var0, int var1) {
+      return (long)var0 << 32 | var1 & 4294967295L;
+   }
+
+   private Set<String> chunkBiomes(int var1, int var2) {
+      long var3 = chunkKey(var1, var2);
+      Set var5 = this.CHUNK_BIOMES.get(var3);
+      if (var5 != null) {
+         return var5;
+      } else {
+         Set var6 = POSSIBLE_BIOMES;
+         HashSet<String> var22 = new HashSet<>();
+         ChunkAccess var7 = this.reg().getChunk(var1, var2);
+         ArrayList<Holder<Biome>> var8 = new ArrayList<>(8);
+
+         for (LevelChunkSection var12 : var7.getSections()) {
+            var8.clear();
+
+            try {
+               PalettedContainer var13 = (PalettedContainer)F_BIOMES.get(var12);
+               Data var14 = var13.data;
+               Palette var15 = (Palette)F_PALETTE.get(var14);
+               int var16 = var15.getSize();
+
+               for (int var17 = 0; var17 < var16; var17++) {
+                  Object var18 = var15.valueFor(var17);
+                  Holder var19 = var18 instanceof Holder var20 ? var20 : (Holder)var18;
+                  var8.add(var19);
+               }
+            } catch (Throwable var21) {
+               var12.getBiomes().getAll(var8::add);
+            }
+
+            for (Holder var24 : var8) {
+               String var25 = this.biomeKey((Biome)var24.value());
+               if (var6 == null || var6.contains(var25)) {
+                  var22.add(var25);
+               }
+            }
+         }
+
+         if (this.CHUNK_BIOMES.size() > 128) {
+            this.CHUNK_BIOMES.clear();
+         }
+
+         this.CHUNK_BIOMES.put(var3, var22);
+         return var22;
+      }
+   }
+
+   private String[] regionBiomes(int var1, int var2) {
+      TreeSet<String> var3 = new TreeSet<>();
+
+      for (int var4 = -1; var4 <= 1; var4++) {
+         for (int var5 = -1; var5 <= 1; var5++) {
+            var3.addAll(this.chunkBiomes(var1 + var4, var2 + var5));
+         }
+      }
+
+      return var3.toArray(new String[0]);
+   }
+
+   private String biomeKey(Biome var1) {
+      String var2 = this.BIOME_KEY_CACHE.get(var1);
+      if (var2 != null) {
+         return var2;
+      } else {
+         String var3 = this.reg().registryAccess().lookupOrThrow(Registries.BIOME).getKey(var1).toString();
+         this.BIOME_KEY_CACHE.put(var1, var3);
+         return var3;
+      }
+   }
+
+   public int height(int var1, int var2, int var3) {
+      DecoStats.UP_HEIGHT.incrementAndGet();
+      if (var1 >= 0 && var1 < DecoStats.UP_H_TY.length) {
+         DecoStats.UP_H_TY[var1].incrementAndGet();
+      }
+
+      if (var1 != 0 && var1 != 2) {
+         return this.scanHeight(TYPES[var1], var2, var3);
+      } else {
+         ChunkAccess var4 = this.reg().getChunk(var2 >> 4, var3 >> 4);
+         return var4.getHeight(TYPES[var1], var2 & 15, var3 & 15) + 1;
+      }
+   }
+
+   private int scanHeight(Types var1, int var2, int var3) {
+      int var4 = this.reg().getMaxY() - 1;
+      int var5 = this.reg().getMinY();
+
+      for (int var6 = var4; var6 >= var5; var6--) {
+         BlockState var7 = this.reg().getBlockState(new BlockPos(var2, var6, var3));
+
+         boolean var8 = switch (var1) {
+            case WORLD_SURFACE, WORLD_SURFACE_WG -> !var7.isAir();
+            case OCEAN_FLOOR, MOTION_BLOCKING -> var7.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) || !var7.getFluidState().isEmpty();
+            case OCEAN_FLOOR_WG -> var7.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP);
+            case MOTION_BLOCKING_NO_LEAVES -> var7.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) && !var7.is(BlockTags.LEAVES) || !var7.getFluidState().isEmpty();
+            default -> throw new MatchException(null, null);
+         };
+         if (var8) {
+            return var6 + 1;
+         }
+      }
+
+      return var5;
+   }
+
+   public int freezeChecks(int var1, int var2) {
+      DecoStats.UP_FREEZE.incrementAndGet();
+      WorldGenRegion var3 = this.reg();
+      int var4 = var3.getHeight(Types.MOTION_BLOCKING, var1, var2);
+      BlockPos var5 = new BlockPos(var1, var4, var2);
+      BlockPos var6 = var5.below();
+      Biome var7 = (Biome)var3.getBiome(var5).value();
+      byte var8 = 0;
+      if (var7.shouldFreeze(var3, var6, false)) {
+         var3.setBlock(var6, Blocks.ICE.defaultBlockState(), 2);
+         var8 |= 1;
+      }
+
+      if (var7.shouldSnow(var3, var5)) {
+         var3.setBlock(var5, Blocks.SNOW.defaultBlockState(), 2);
+         var8 |= 2;
+         BlockState var9 = var3.getBlockState(var6);
+         if (var9.hasProperty(BlockStateProperties.SNOWY)) {
+            var3.setBlock(var6, (BlockState)var9.setValue(BlockStateProperties.SNOWY, Boolean.TRUE), 2);
+            var8 |= 4;
+         }
+      }
+
+      return var8 | var4 + 4096 << 3;
+   }
+
+   private static long biomeCap(Biome var0) {
+      synchronized (BIOME_CAPS) {
+         Long var2 = BIOME_CAPS.get(var0);
+         if (var2 != null) {
+            return var2;
+         } else {
+            long var3;
+            try {
+               float var5 = var0.climateSettings.temperature();
+               boolean var6 = var0.hasPrecipitation();
+               if (var5 < 0.15F) {
+                  var3 = var6 ? 3L : 1L;
+               } else {
+                  var3 = 0L;
+               }
+            } catch (Throwable var8) {
+               var3 = 3L;
+            }
+
+            BIOME_CAPS.put(var0, var3);
+            return var3;
+         }
+      }
+   }
+
+   public int[] freezeChecksBatch(int var1, int var2) {
+      long var3 = System.nanoTime();
+
+      int[] var31;
+      try {
+         int[] var5 = new int[256];
+         WorldGenRegion var6 = this.reg();
+         int var7 = var6.getSeaLevel();
+         long var8 = Long.MIN_VALUE;
+         Heightmap var10 = null;
+         Object var11 = null;
+
+         for (int var12 = 0; var12 < 256; var12++) {
+            int var13 = var1 + (var12 & 15);
+            int var14 = var2 + (var12 >> 4);
+            int var15 = var13 >> 4;
+            int var16 = var14 >> 4;
+            long var17 = (long)var15 << 32 | var16 & 4294967295L;
+            if (var17 != var8) {
+               var11 = var6.getChunk(var15, var16);
+               var10 = (Heightmap)((ChunkAccess)var11).heightmaps.get(Types.MOTION_BLOCKING);
+               var8 = var17;
+            }
+
+            int var19 = var10 != null ? var10.getFirstAvailable(var13 & 15, var14 & 15) : var6.getHeight(Types.MOTION_BLOCKING, var13, var14);
+            BlockPos var20 = new BlockPos(var13, var19, var14);
+            Biome var21 = (Biome)var6.getBiome(var20).value();
+            long var22 = biomeCap(var21);
+            if (var22 == 0L) {
+               DecoStats.UP_FREEZE.incrementAndGet();
+               var5[var12] = 32768;
+            } else {
+               DecoStats.UP_FREEZE.incrementAndGet();
+               BlockPos var24 = var20.below();
+               byte var25 = 0;
+               if (var21.shouldFreeze(var6, var24, false)) {
+                  var6.setBlock(var24, Blocks.ICE.defaultBlockState(), 2);
+                  var25 |= 1;
+               }
+
+               if (var21.shouldSnow(var6, var20)) {
+                  var6.setBlock(var20, Blocks.SNOW.defaultBlockState(), 2);
+                  var25 |= 2;
+                  BlockState var26 = var6.getBlockState(var24);
+                  if (var26.hasProperty(BlockStateProperties.SNOWY)) {
+                     var6.setBlock(var24, (BlockState)var26.setValue(BlockStateProperties.SNOWY, Boolean.TRUE), 2);
+                     var25 |= 4;
+                  }
+               }
+
+               var5[var12] = var25 | var19 + 4096 << 3;
+            }
+         }
+
+         var31 = var5;
+      } finally {
+         DecoStats.FREEZE_TOTAL.addAndGet(System.nanoTime() - var3);
+         DecoStats.FREEZE_CALLS.incrementAndGet();
+      }
+
+      return var31;
+   }
+
+   public boolean stateIs(int var1, int var2, int var3, String[] var4) {
+      DecoStats.UP_STATE_IS.incrementAndGet();
+      BlockState var5 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+      String var6 = BuiltInRegistries.BLOCK.getKey(var5.getBlock()).toString();
+
+      for (String var10 : var4) {
+         if (var6.equals(var10)) {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   public boolean fluidIs(int var1, int var2, int var3, String[] var4) {
+      DecoStats.UP_FLUID_IS.incrementAndGet();
+      BlockState var5 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+      String var6 = BuiltInRegistries.FLUID.getKey(var5.getFluidState().getType()).toString();
+
+      for (String var10 : var4) {
+         if (var6.equals(var10)) {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   public boolean isAir(int var1, int var2, int var3) {
+      DecoStats.UP_IS_AIR.incrementAndGet();
+      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isAir();
+   }
+
+   public boolean nameIsSolid(String var1) {
+      BlockState var2 = state(var1);
+      return var2 != null && var2.isSolid();
+   }
+
+   public boolean tagIs(int var1, int var2, int var3, String var4) {
+      BlockState var5 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+      return var5.is(TagKey.create(Registries.BLOCK, Identifier.parse(var4)));
+   }
+
+   public String[] tagMembers(String var1) {
+      TagKey var2 = TagKey.create(Registries.BLOCK, Identifier.parse(var1));
+      ArrayList<String> var3 = new ArrayList<>(48);
+
+      for (Block var5 : BuiltInRegistries.BLOCK) {
+         if (var5.defaultBlockState().is(var2)) {
+            var3.add(BuiltInRegistries.BLOCK.getKey(var5).toString());
+         }
+      }
+
+      return var3.toArray(new String[0]);
+   }
+
+   public String stateName(int var1, int var2, int var3) {
+      BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+      return BuiltInRegistries.BLOCK.getKey(var4.getBlock()).toString();
+   }
+
+   public String stateFull(int var1, int var2, int var3) {
+      BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+      StringBuilder var5 = new StringBuilder(BuiltInRegistries.BLOCK.getKey(var4.getBlock()).toString());
+      Collection<Property<?>> var6 = var4.getProperties();
+      if (!var6.isEmpty()) {
+         var5.append('[');
+         boolean var7 = true;
+
+         for (Property<?> var9 : var6) {
+            if (!var7) {
+               var5.append(',');
+            }
+
+            var7 = false;
+            var5.append(var9.getName()).append('=').append(var4.getValue(var9).toString());
+         }
+
+         var5.append(']');
+      }
+
+      return var5.toString();
+   }
+
+   public boolean isSolidRender(int var1, int var2, int var3) {
+      BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+      return var4.isSolidRender();
+   }
+
+   public boolean isReplaceable(int var1, int var2, int var3) {
+      DecoStats.UP_OTHER.incrementAndGet();
+      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).is(BlockTags.REPLACEABLE);
+   }
+
+   public boolean isSolid(int var1, int var2, int var3) {
+      DecoStats.UP_OTHER.incrementAndGet();
+      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isSolid();
+   }
+
+   public boolean hasSturdyFace(int var1, int var2, int var3, int var4) {
+      DecoStats.UP_OTHER.incrementAndGet();
+      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isFaceSturdy(this.reg(), new BlockPos(var1, var2, var3), DIRS[var4]);
+   }
+
+   public boolean wouldSurvive(String var1, int var2, int var3, int var4) {
+      DecoStats.UP_CAN_SURVIVE.incrementAndGet();
+      BlockState var5 = state(var1);
+      boolean var6 = var5 != null && var5.canSurvive(this.reg(), new BlockPos(var2, var3, var4));
+      if (SURVIVE_HIST_ON) {
+         BlockState var7 = this.reg().getBlockState(new BlockPos(var2, var3 - 1, var4));
+         DecoStats.surviveSample(var1, var6, BuiltInRegistries.BLOCK.getKey(var7.getBlock()).toString());
+      }
+
+      return var6;
+   }
+
+   public boolean biomeHasFeature(int var1, int var2, int var3, String var4) {
+      DecoStats.UP_OTHER.incrementAndGet();
+      Holder var5 = this.reg().getBiomeManager().getBiome(new BlockPos(var1, var2, var3));
+      String var6 = this.biomeKey((Biome)var5.value());
+      if (System.getenv("CRUS_BIOMECHK") != null
+         && DecoStats.UP_OTHER.get() < 200000L
+         && (var6.endsWith("test_a") || var6.endsWith("test_b"))
+         && DecoStats.BIOMECHK_LOG.incrementAndGet() <= 8L) {
+         LOG.info("[biomechk-java] (" + var1 + "," + var2 + "," + var3 + ") biome=" + var6 + " minSecY=" + this.reg().getMinSectionY());
+      }
+
+      if (var1 == 1615 && var3 == 1612 || var1 == 1612 && var3 == 1665 || var1 == 1612 && var3 == 1673) {
+         LOG.info("[f1trace] biomeHasFeature " + var4 + " (" + var1 + "," + var2 + "," + var3 + ") biome=" + var6);
+      }
+
+      Map var7 = BIOME_FEATURES;
+      if (var7 == null) {
+         return false;
+      } else {
+         Set var8 = (Set)var7.get(var6);
+         return var8 != null && var8.contains(var4);
+      }
+   }
+
+   public boolean outsideBuildHeight(int var1) {
+      return var1 < this.reg().getMinY() || var1 >= this.reg().getMaxY();
+   }
+
+   private static DecoDriver.StateMeta stateMeta(BlockState var0) {
+      DecoDriver.StateMeta var1 = STATE_META.get(var0);
+      if (var1 == null) {
+         String var2 = BuiltInRegistries.BLOCK.getKey(var0.getBlock()).toString();
+         var1 = new DecoDriver.StateMeta(stateFlags(var0), var2);
+         STATE_META.putIfAbsent(var0, var1);
+      }
+
+      return var1;
+   }
+
+   private static int stateFlags(BlockState var0) {
+      short var1 = 0;
+      if (var0.isAir()) {
+         var1 |= 1;
+      }
+
+      if (var0.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP)) {
+         var1 |= 2;
+      }
+
+      if (!var0.getFluidState().isEmpty()) {
+         var1 |= 4;
+         if (var0.getFluidState().is(Fluids.WATER)) {
+            var1 |= 1024;
+         }
+
+         if (var0.getFluidState().is(Fluids.LAVA)) {
+            var1 |= 2048;
+         }
+      }
+
+      if (var0.is(BlockTags.LEAVES)) {
+         var1 |= 8;
+      }
+
+      if (var0.is(BlockTags.REPLACEABLE)) {
+         var1 |= 16;
+      }
+
+      if (var0.isSolid()) {
+         var1 |= 32;
+      }
+
+      if (var0.isSolidRender()) {
+         var1 |= 64;
+      }
+
+      if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.NORTH)) {
+         var1 |= 128;
+      }
+
+      if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.SOUTH)) {
+         var1 |= 256;
+      }
+
+      if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.EAST)) {
+         var1 |= 512;
+      }
+
+      if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.WEST)) {
+         var1 |= 4096;
+      }
+
+      if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP)) {
+         var1 |= 8192;
+      }
+
+      if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.DOWN)) {
+         var1 |= 16384;
+      }
+
+      return var1;
+   }
+
+   public int[] decoHeightmaps(int var1, int var2) {
+      DecoStats.SNAP_HM.incrementAndGet();
+      ChunkAccess var3 = this.reg().getChunk(var1, var2);
+      int[] var4 = new int[512];
+
+      for (byte var5 = 0; var5 <= 2; var5 += 2) {
+         int var6 = var5 / 2 * 256;
+
+         for (int var7 = 0; var7 < 16; var7++) {
+            for (int var8 = 0; var8 < 16; var8++) {
+               var4[var6 + var7 * 16 + var8] = var3.getHeight(TYPES[var5], var8, var7) + 1;
+            }
+         }
+      }
+
+      return var4;
+   }
+
+   public byte[] decoSnapSection(int var1, int var2, int var3) {
+      long var4 = System.nanoTime();
+      DecoStats.SNAP_SECTIONS.incrementAndGet();
+
+      byte[] var7;
+      try {
+         ByteBuffer var6 = this.decoSnapSection0(var1, var2, var3);
+         var7 = var6 == null ? null : var6.array();
+      } finally {
+         DecoStats.SNAP_SECTION_NS.addAndGet(System.nanoTime() - var4);
+      }
+
+      return var7;
+   }
+
+   public byte[] decoSnapSectionRange(int var1, int var2, int var3, int var4) {
+      long var5 = System.nanoTime();
+      DecoStats.SNAP_SECTIONS.incrementAndGet();
+
+      byte[] var13;
+      try {
+         ByteBuffer var7 = RANGE_BUF.get();
+         if (var7.capacity() < 49152) {
+            var7 = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN);
+            RANGE_BUF.set(var7);
+         }
+
+         var7.clear();
+
+         for (int var8 = 0; var8 < var4; var8++) {
+            ByteBuffer var9 = this.decoSnapSection0(var1, var2, var3 + var8);
+            if (var9 == null) {
+               var7.putInt(0);
+            } else {
+               DecoStats.SNAP_SECTION_BLOCKS.incrementAndGet();
+               var7.putInt(var9.position());
+               var7.put(var9.array(), 0, var9.position());
+            }
+         }
+
+         var13 = Arrays.copyOf(var7.array(), var7.position());
+      } finally {
+         DecoStats.SNAP_SECTION_NS.addAndGet(System.nanoTime() - var5);
+      }
+
+      return var13;
+   }
+
+   private static void copyLongs(ByteBuffer var0, long[] var1) {
+      if (U != null && var0.hasArray()) {
+         U.copyMemory(var1, L_BASE, var0.array(), B_BASE + var0.arrayOffset() + var0.position(), var1.length * 8L);
+         var0.position(var0.position() + var1.length * 8);
+      } else {
+         var0.asLongBuffer().put(var1);
+         var0.position(var0.position() + var1.length * 8);
+      }
+   }
+
+   private static ByteBuffer snapBuf(int var0) {
+      ByteBuffer var1 = SNAP_BUF.get();
+      if (var1.capacity() < var0) {
+         var1 = ByteBuffer.allocate(Math.max(var0, var1.capacity() * 2)).order(ByteOrder.LITTLE_ENDIAN);
+         SNAP_BUF.set(var1);
+      }
+
+      var1.clear();
+      return var1;
+   }
+
+   private ByteBuffer decoSnapSection0(int var1, int var2, int var3) {
+      ChunkAccess var4 = this.reg().getChunk(var1, var2);
+      int var5 = var3 - this.reg().getMinSectionY();
+      ByteBuffer var6 = snapBuf(16384);
+      var6.putInt(var3);
+      if (var5 >= 0 && var5 < var4.getSectionsCount()) {
+         LevelChunkSection var7 = var4.getSection(var5);
+         ArrayList<String> var8 = new ArrayList<>();
+         HashMap var9 = new HashMap();
+         PalettedContainer var10 = var7.getStates();
+
+         try {
+            Data var11 = var10.data;
+            BitStorage var12 = (BitStorage)F_STORAGE.get(var11);
+            Palette var13 = (Palette)F_PALETTE.get(var11);
+            int var14 = var12.getBits();
+            if (var14 == 0 && ((BlockState)var13.valueFor(0)).isAir()) {
+               var6.putInt(0);
+               var6.putInt(1);
+               var6.putShort((short)0);
+               var6.putShort((short)1);
+               var6.putInt(0);
+               var8.add("minecraft:air");
+            } else {
+               long[] var15 = var12.getRaw();
+               int var16 = var13.getSize();
+               var6.putInt(var14);
+               var6.putInt(var16);
+
+               for (int var17 = 0; var17 < var16; var17++) {
+                  BlockState var18 = (BlockState)var13.valueFor(var17);
+                  DecoDriver.StateMeta var19 = stateMeta(var18);
+                  String var20 = var19.key();
+                  Integer var21 = (Integer)var9.get(var20);
+                  if (var21 == null) {
+                     var21 = var8.size();
+                     var9.put(var20, var21);
+                     var8.add(var20);
+                  }
+
+                  var6.putShort((short)var21.intValue());
+                  var6.putShort((short)var19.flags());
+               }
+
+               var6.putInt(var15.length);
+               copyLongs(var6, var15);
+            }
+
+            PalettedContainer var30 = (PalettedContainer)F_BIOMES.get(var7);
+            Data var31 = var30.data;
+            BitStorage var32 = (BitStorage)F_STORAGE.get(var31);
+            Palette var33 = (Palette)F_PALETTE.get(var31);
+            int var34 = var32.getBits();
+            long[] var35 = var32.getRaw();
+            int var36 = var33.getSize();
+            var6.putInt(var34);
+            var6.putInt(var36);
+            ArrayList<String> var22 = new ArrayList<>();
+            HashMap var23 = new HashMap();
+
+            for (int var24 = 0; var24 < var36; var24++) {
+               Object var25 = var33.valueFor(var24);
+               Holder var26;
+               if (var25 instanceof Holder var27) {
+                  var26 = var27;
+               } else {
+                  Holder var28 = (Holder)var25;
+                  var26 = var28;
+               }
+
+               String var43 = this.biomeKey((Biome)var26.value());
+               Integer var44 = (Integer)var23.get(var43);
+               if (var44 == null) {
+                  var44 = var22.size();
+                  var23.put(var43, var44);
+                  var22.add(var43);
+               }
+
+               var6.putShort((short)var44.intValue());
+            }
+
+            var6.putInt(var35.length);
+            copyLongs(var6, var35);
+            var6.putInt(var8.size());
+
+            for (String var39 : var8) {
+               byte[] var41 = var39.getBytes(StandardCharsets.UTF_8);
+               var6.putShort((short)var41.length);
+               var6.put(var41);
+            }
+
+            var6.putInt(var22.size());
+
+            for (String var40 : var22) {
+               byte[] var42 = var40.getBytes(StandardCharsets.UTF_8);
+               var6.putShort((short)var42.length);
+               var6.put(var42);
+            }
+
+            return var6;
+         } catch (Throwable var29) {
+            LOG.warning("deco snap: section " + var1 + "," + var2 + "," + var3 + " failed: " + var29);
+            return null;
+         }
+      } else {
+         var6.putInt(-1);
+         return var6;
+      }
+   }
+
+   static {
+      for (int var0 = 0; var0 < 6; var0++) {
+         DIRS[var0] = Direction.from3DDataValue(var0);
+      }
+
+      LOG = Logger.getLogger("CrusstyGen");
+      OPS_BUF = new ThreadLocal<>();
+      DROP_BUF = new ThreadLocal<>();
+      RUNS_BUF = new ThreadLocal<>();
+      PER_RUN_BUF = new ThreadLocal<>();
+      META_BUF = new ThreadLocal<>();
+      S1_SUBBATCH = !"0".equals(System.getenv("CRUS_S1_SUBBATCH"));
+      S1_BATCH_BROKEN = false;
+      DELEGATE_HOLDER = new ConcurrentHashMap<>();
+      DELEGATE_MISSING = ConcurrentHashMap.newKeySet();
+      CACHE_MODE = cacheModeEnv();
+      DECO_CACHE = new ConcurrentHashMap<>();
+      SKIP_RING = skipRing();
+      FIRST_LOGGED = false;
+      FLAGS_SENT = false;
+      STRUCT_NAMES = Map.of();
+      BIOME_CAPS = new IdentityHashMap<>();
+      SURVIVE_HIST_ON = System.getenv("CRUS_SURVIVE_HIST") != null;
+
+      try {
+         F_STORAGE = Data.class.getDeclaredField("storage");
+         F_STORAGE.setAccessible(true);
+         F_PALETTE = Data.class.getDeclaredField("palette");
+         F_PALETTE.setAccessible(true);
+         F_BIOMES = LevelChunkSection.class.getDeclaredField("biomes");
+         F_BIOMES.setAccessible(true);
+      } catch (Throwable var7) {
+         throw new ExceptionInInitializerError(var7);
+      }
+
+      STATE_META = new ConcurrentHashMap<>();
+      RANGE_BUF = ThreadLocal.withInitial(() -> ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN));
+      Unsafe var8 = null;
+      long var1 = 0L;
+      long var3 = 0L;
+
+      try {
+         Field var5 = Unsafe.class.getDeclaredField("theUnsafe");
+         var5.setAccessible(true);
+         var8 = (Unsafe)var5.get(null);
+         var1 = var8.arrayBaseOffset(long[].class);
+         var3 = var8.arrayBaseOffset(byte[].class);
+      } catch (Throwable var6) {
+         var8 = null;
+      }
+
+      U = var8;
+      L_BASE = var1;
+      B_BASE = var3;
+      SNAP_BUF = ThreadLocal.withInitial(() -> ByteBuffer.allocate(16384).order(ByteOrder.LITTLE_ENDIAN));
+   }
+
+   private static final class CachedDeco {
+      final ArrayList<Object> timeline = new ArrayList<>();
+      volatile int opsTotal;
+   }
+
+   private static final class DelegRec {
+      final String name;
+      final int step;
+      final int gid;
+
+      DelegRec(String var1, int var2, int var3) {
+         this.name = var1;
+         this.step = var2;
+         this.gid = var3;
+      }
+   }
+
+   private record StateMeta(int flags, String key) {
+   }
 }

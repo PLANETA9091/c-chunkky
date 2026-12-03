@@ -257,6 +257,7 @@ PYX
   A_MAP=$(threadcpu "$JPID")
 fi
 t0=$(date +%s.%N)
+SYNC_WALL=""
 if [ "${SG:-0}" = "1" ]; then
   # cont-163 window-3: arm via the INLINE full-chain path (SyncGen, main
   # thread) instead of the moonrise task-queue pipeline — the status chain
@@ -272,6 +273,14 @@ elif [ "${SG:-0}" = "3" ]; then
   # metric. The wall comes from the [syncwaves] log line.
   echo "--- window-5: crussyncwaves arm (parallel waves) ---"
   $RCON "crussyncwaves $W0X $W0Z $WN" >/dev/null
+elif [ "${SG:-0}" = "4" ]; then
+  # cont-XXX window-6: waves2 — async thread drives 4 parallel waves through
+  # FORCED tickets (TERRAIN/FEATURES/LIGHT/FULL), polling NewChunkHolder
+  # status; the per-call sync overhead of the serial timed pass is gone.
+  # Result is async: poll run.out for the "[waves2]" result line.
+  echo "--- window-6: crussyncwaves2 arm (parallel ticket waves) ---"
+  $RCON "crussyncwaves2 $W0X $W0Z $WN" >/dev/null
+  ARMED_T0=$t0
 elif [ "${SG:-0}" = "2" ]; then
   # cont-163 window-4: direct burst of the rect's FULL-chain gen targets
   # straight into the moonrise AreaDependentQueue (scheduleChunkLoad,
@@ -284,6 +293,38 @@ else
 fi
 # poll on the WINDOW counter (in-rect fills only — immune to backlog);
 # "wincount" is the light poll command (window_inside=...)
+# cont-XXX: SG=1 (crussyncgen) is SYNCHRONOUS — the rcon call returns after
+# the timed pass completed; the plugin's own "[syncgen] world rect ... wall="
+# log line IS the honest FULL-chain e2e. Polling wincount here is DEAD in the
+# warm-hold architecture (fills/deco materialize inline at TERRAIN level, no
+# moonrise FULL arrivals → window_inside stays 0 → 356s poll timeout).
+if [ "${SG:-0}" = "1" ]; then
+  # rcon returns after the timed pass; the plugin log line may still be in
+  # flight through the async appender — retry-grep for it.
+  SYNC_WALL=""
+  for i in $(seq 1 30); do
+    SYNC_WALL=$(grep -a "syncgen] world rect" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms" | head -1)
+    [ -n "$SYNC_WALL" ] && break
+    sleep 0.3
+  done
+  t1=$(date +%s.%N)
+elif [ "${SG:-0}" = "3" ]; then
+  SYNC_WALL=""
+  for i in $(seq 1 400); do
+    SYNC_WALL=$(grep -a "syncwaves] .*rect\[" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms" | head -1)
+    [ -n "$SYNC_WALL" ] && break
+    sleep 0.3
+  done
+  t1=$(date +%s.%N)
+elif [ "${SG:-0}" = "4" ]; then
+  SYNC_WALL=""
+  for i in $(seq 1 400); do
+    SYNC_WALL=$(grep -a "waves2] .*rect\[" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms waves=\[.*" | head -1)
+    [ -n "$SYNC_WALL" ] && break
+    sleep 0.3
+  done
+  t1=$(date +%s.%N)
+else
 for i in $(seq 1 600); do
   w=$($RCON "crusgenstats wincount" 2>/dev/null | grep -o "window_inside=[0-9]*" | cut -d= -f2)
   wtarget=$(( (WN + 1) * (WN + 1) ))
@@ -291,7 +332,12 @@ for i in $(seq 1 600); do
   sleep 0.25
 done
 t1=$(date +%s.%N)
+fi
+t1=${T1_DONE:-$t1}
 python3 -c "import sys; n=$(( (WN + 1) * (WN + 1) )); print(f'window wall: {$t1-$t0:.3f}s = ({$t1-$t0})*1000/{n} ms/ch over {n} chunks')"
+if [ -n "$SYNC_WALL" ]; then
+  echo "--- window arm metric: $SYNC_WALL (wall/144 = FULL-chain e2e) ---"
+fi
 if [ "${CPUPROBE:-0}" = "1" ]; then
   B_MAP=$(threadcpu "$JPID")
   python3 - "$t0" "$t1" "$A_MAP" "$B_MAP" <<'PYX'
@@ -320,12 +366,20 @@ echo "--- stats (window armed) ---"
 # cont-163 window-3: the syncgen timed-pass wall = the FULL-chain e2e
 # (crussyncgen rcon -> 144 FULL chunks; the TERRAIN serves ride the idle-span
 # warm). This is the headline window-3 number.
-SYNC_WALL=$(grep -a "syncgen] world rect" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms" | head -1)
 [ -n "$SYNC_WALL" ] && echo "--- window-3 syncgen timed pass: $SYNC_WALL (wall/144 = FULL-chain e2e) ---"
 $RCON crusgenstats 2>/dev/null | head -4
 $RCON "crusgenstats winhist" > /tmp/wh_raw.txt 2>&1 || true
 ( tail -1 /tmp/wh_raw.txt ) || true
-echo stop > run.in 2>/dev/null; sleep 5
+# cont-XXX CLEAN STOP: the fifo echo-stop is unreliable (the fifo writer
+# subshell dies with the caller), and kill -9 without a completed save leaves
+# stub region files (parity dumps NEED real saves). rcon stop + poll process
+# exit + sweep.
+$RCON stop >/dev/null 2>&1 || true
+for i in $(seq 1 90); do
+  pgrep -f "paper.jar nogui" >/dev/null 2>&1 || break
+  sleep 1
+done
+sleep 2
 # setsid re-forks: $! is the setsid wrapper, java is its session child —
 # kill the whole process group and sweep any surviving paper.jar.
 kill -9 -"$(cat server.pid)" 2>/dev/null

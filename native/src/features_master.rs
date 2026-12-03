@@ -189,6 +189,24 @@ pub fn build_deco_ctx_src(
             placed.push(((*n).to_string(), (*t).to_string()));
         }
     }
+    // Seed the state-provider alias set BEFORE decode_registry: the 8 vanilla
+    // 26.3 block_state_provider entries + every pack-provided
+    // worldgen/block_state_provider/*.json name. A bare-string state-provider
+    // reference matching any of these is a named provider (NOT a block
+    // shorthand) — the decoder routes those features to the java fallback
+    // (bit-exact) instead of emitting bogus ops the java lane drops.
+    let mut alias_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in assets.paths() {
+        let Some((_, rest)) = p.split_once("/worldgen/") else { continue };
+        if let Some(f) = rest.strip_prefix("block_state_provider/") {
+            if let Some(f) = f.strip_suffix(".json") {
+                let ns = p.split('/').next().unwrap_or("").to_string();
+                alias_set.insert(format!("{ns}:{f}"));
+            }
+        }
+    }
+    let _ = crate::features_json::PACK_PROVIDER_NAMES.set(alias_set);
+
     let reg = crate::features_json::decode_registry(
         configured.into_iter(),
         placed.into_iter(),

@@ -1,387 +1,345 @@
 package com.planeta.crussty;
 
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.MapLike;
+import com.mojang.serialization.RecordBuilder;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.RecordComponent;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Logger;
+import java.util.stream.Stream;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
-import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import net.minecraft.world.level.biome.Climate.Sampler;
+import net.minecraft.world.level.biome.Climate.TargetPoint;
 
-import com.mojang.serialization.MapCodec;
-
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.stream.Stream;
-
-/**
- * Grid-backed BiomeSource: the chunk's biome quart grid comes from the NATIVE
- * engine (JNI fillBiomes — the same fill_biomes263 the hood/terrain paths
- * already use), so the BIOMES chunk status stops sampling the Java climate
- * splines + noise + RTree search (~1.5-2ms/chunk of Paper-side work that the
- * JFR window attributed to MultiNoiseBiomeSource.createResolverForChunk).
- *
- * Correctness: cont-53/54 proved the native point resolution bit-equal to the
- * preset MultiNoiseBiomeSource; this source makes the live pipeline agree BY
- * CONSTRUCTION (grid answers; vanilla RTree stays as the out-of-range
- * fallback).
- *
- * Serialization: a PresetCodec registered as "crussty:grid" in
- * BuiltInRegistries.BIOME_SOURCE. ENCODE delegates to the held vanilla
- * MultiNoiseBiomeSource — the JSON written is exactly what the preset source
- * writes (bit-equal level.dat). DECODE delegates to MultiNoiseBiomeSource.CODEC
- * (a reload rebuilds the preset source; BiomeSwap re-wraps at world load).
- *
- * WHY not return MultiNoiseBiomeSource.CODEC from codec() directly: its
- * RecordCodecBuilder getters are typed to MultiNoiseBiomeSource, so encoding a
- * NativeBiomeSource instance throws ClassCastException inside the
- * WorldGenSettings save (CI 41075573643: server died at boot,
- * initServer -> saveEverything -> KeyDispatchCodec -> CCE). Registration makes
- * the dispatch write OUR type tag and route the value encode through us.
- *
- * Subclassing note: MultiNoiseBiomeSource has only a private ctor, so we
- * extend BiomeSource directly and compose the preset source (its protected
- * collectPossibleBiomes is NOT callable cross-instance; we rebuild the set
- * from the native name table, which is the same biome list by definition).
- *
- * Kill switch: CRUS_BIOME_GRID=0 in BiomeSwap keeps the plain preset source.
- */
 public final class NativeBiomeSource extends BiomeSource {
+   private final MultiNoiseBiomeSource vanilla;
+   private final CrusstyChunkGenerator.CrusstyFiller filler;
+   private final Holder<Biome>[] byIndex;
+   private final int minQuartY;
+   private final int sections;
+   private final long ctxId;
+   private static final AtomicLong DBG_QUERIES = new AtomicLong();
+   private static final AtomicLong DBG_MISMATCH = new AtomicLong();
+   private static volatile boolean DBG;
+   private static volatile IdentityHashMap<Holder<Biome>, String> HOLDER_NAMES;
+   private static volatile MapCodec<BiomeSource> REGISTERED;
+   private static volatile boolean TRIED;
 
-    private final MultiNoiseBiomeSource vanilla;
-    private final CrusstyChunkGenerator.CrusstyFiller filler;
-    private final Holder<Biome>[] byIndex;
-    private final int minQuartY;
-    private final int sections;
-    /** Pool ctx id for the CRUS_BIOME_DEBUG point probe (diagnostic only). */
-    private final long ctxId;
+   private NativeBiomeSource(
+      MultiNoiseBiomeSource var1, CrusstyChunkGenerator.CrusstyFiller var2, String[] var3, int var4, int var5, long var6, Registry<Biome> var8
+   ) {
+      this.vanilla = var1;
+      this.filler = var2;
+      this.ctxId = var6;
+      this.sections = var4;
+      this.minQuartY = var5;
+      this.byIndex = new Holder[var3.length];
+      int var9 = 0;
 
-    // --- CRUS_BIOME_DEBUG=1 diagnostics: grid answer vs vanilla POINT
-    // resolution on the same quart. Zero mismatches + a failing parity gate
-    // means the live vanilla SLICE resolver (createResolverForChunk volume
-    // buffers) answers differently from the point path — not our bug.
-    private static final java.util.concurrent.atomic.AtomicLong DBG_QUERIES =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.concurrent.atomic.AtomicLong DBG_MISMATCH =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static volatile boolean DBG;
-    private static volatile java.util.IdentityHashMap<Holder<Biome>, String> HOLDER_NAMES;
+      for (int var10 = 0; var10 < var3.length; var10++) {
+         Holder var11 = null;
 
-    @SuppressWarnings("unchecked")
-    private NativeBiomeSource(MultiNoiseBiomeSource vanilla,
-                              CrusstyChunkGenerator.CrusstyFiller filler,
-                              String[] names, int sections, int minQuartY,
-                              long ctxId,
-                              Registry<Biome> biomeReg) {
-        super();
-        this.vanilla = vanilla;
-        this.filler = filler;
-        this.ctxId = ctxId;
-        this.sections = sections;
-        this.minQuartY = minQuartY;
-        this.byIndex = new Holder[names.length];
-        int misses = 0;
-        for (int i = 0; i < names.length; i++) {
-            Holder<Biome> h = null;
+         try {
+            var11 = (Holder)var8.get(Identifier.parse(var3[var10])).orElse(null);
+         } catch (Throwable var17) {
+         }
+
+         if (var11 == null) {
+            var9++;
+            var11 = (Holder)var8.get(Identifier.withDefaultNamespace("plains")).orElse(null);
+         }
+
+         this.byIndex[var10] = var11;
+      }
+
+      if (var9 > 0) {
+         Logger.getLogger("CrusstyGen").warning("NativeBiomeSource: " + var9 + "/" + var3.length + " biome names unresolved (plains substituted)");
+      }
+
+      DBG = "1".equals(System.getenv("CRUS_BIOME_DEBUG"));
+      if (DBG) {
+         IdentityHashMap var18 = new IdentityHashMap();
+
+         for (Holder var14 : this.byIndex) {
             try {
-                h = biomeReg.get(Identifier.parse(names[i])).orElse(null);
-            } catch (Throwable t) {
-                // fall through to the miss path
+               var18.put(var14, String.valueOf(var8.getKey((Biome)var14.value())));
+            } catch (Throwable var16) {
+               var18.put(var14, String.valueOf(var14));
             }
-            if (h == null) {
-                misses++;
-                h = biomeReg.get(Identifier.withDefaultNamespace("plains")).orElse(null);
-            }
-            byIndex[i] = h;
-        }
-        if (misses > 0) {
-            java.util.logging.Logger.getLogger("CrusstyGen").warning(
-                    "NativeBiomeSource: " + misses + "/" + names.length
-                            + " biome names unresolved (plains substituted)");
-        }
-        DBG = "1".equals(System.getenv("CRUS_BIOME_DEBUG"));
-        if (DBG) {
-            java.util.IdentityHashMap<Holder<Biome>, String> names2 = new java.util.IdentityHashMap<>();
-            for (Holder<Biome> h : byIndex) {
-                try {
-                    names2.put(h, String.valueOf(biomeReg.getKey(h.value())));
-                } catch (Throwable t) {
-                    names2.put(h, String.valueOf(h));
-                }
-            }
-            HOLDER_NAMES = names2;
-            java.util.logging.Logger.getLogger("CrusstyGen").info(
-                    "BIOME_DEBUG active: grid vs vanilla point resolution");
-        }
-    }
+         }
 
-    private static String nameOf(Holder<Biome> h) {
-        java.util.IdentityHashMap<Holder<Biome>, String> m = HOLDER_NAMES;
-        return m != null ? m.getOrDefault(h, String.valueOf(h)) : String.valueOf(h);
-    }
+         HOLDER_NAMES = var18;
+         Logger.getLogger("CrusstyGen").info("BIOME_DEBUG active: grid vs vanilla point resolution");
+      }
+   }
 
-    /** Build over the level's biome registry; null on any failure (caller keeps vanilla). */
-    public static NativeBiomeSource create(MultiNoiseBiomeSource vanilla,
-                                           CrusstyChunkGenerator.CrusstyFiller filler,
-                                           String[] names, int sections, int minQuartY,
-                                           long ctxId,
-                                           Object nmsWorld) {
-        if (codecRegistered() == null) {
-            java.util.logging.Logger.getLogger("CrusstyGen").warning(
-                    "NativeBiomeSource: codec not registered — vanilla biome source stays");
+   private static String nameOf(Holder<Biome> var0) {
+      IdentityHashMap<Holder<Biome>, String> var1 = HOLDER_NAMES;
+      return var1 != null ? var1.getOrDefault(var0, String.valueOf(var0)) : String.valueOf(var0);
+   }
+
+   public static NativeBiomeSource create(
+      MultiNoiseBiomeSource var0, CrusstyChunkGenerator.CrusstyFiller var1, String[] var2, int var3, int var4, long var5, Object var7
+   ) {
+      if (codecRegistered() == null) {
+         Logger.getLogger("CrusstyGen").warning("NativeBiomeSource: codec not registered — vanilla biome source stays");
+         return null;
+      } else {
+         try {
+            Object var8 = var7.getClass().getMethod("registryAccess").invoke(var7);
+            Object var9 = var8.getClass().getMethod("lookupOrThrow", ResourceKey.class).invoke(var8, Registries.BIOME);
+            Registry var10 = (Registry)var9;
+            return new NativeBiomeSource(var0, var1, var2, var3, var4, var5, var10);
+         } catch (Throwable var11) {
+            Logger.getLogger("CrusstyGen").warning("NativeBiomeSource create failed: " + var11);
             return null;
-        }
-        try {
-            Object regAccess = nmsWorld.getClass().getMethod("registryAccess").invoke(nmsWorld);
-            Object biomeRegistry = regAccess.getClass()
-                    .getMethod("lookupOrThrow", net.minecraft.resources.ResourceKey.class)
-                    .invoke(regAccess, Registries.BIOME);
-            @SuppressWarnings("unchecked")
-            Registry<Biome> biomeReg = (Registry<Biome>) biomeRegistry;
-            return new NativeBiomeSource(vanilla, filler, names, sections, minQuartY, ctxId, biomeReg);
-        } catch (Throwable t) {
-            java.util.logging.Logger.getLogger("CrusstyGen").warning(
-                    "NativeBiomeSource create failed: " + t);
-            return null;
-        }
-    }
+         }
+      }
+   }
 
-    /** Saved level.dat round-trips as the vanilla preset source (bit-equal). */
-    @Override
-    protected com.mojang.serialization.MapCodec<? extends BiomeSource> codec() {
-        return codecRegistered();
-    }
+   protected MapCodec<? extends BiomeSource> codec() {
+      return codecRegistered();
+   }
 
-    /** Registered codec (null until tryRegisterCodec succeeds once). */
-    private static volatile MapCodec<BiomeSource> REGISTERED;
-    private static volatile boolean TRIED;
-
-    private static MapCodec<BiomeSource> codecRegistered() {
-        if (TRIED) {
-            return REGISTERED;
-        }
-        synchronized (NativeBiomeSource.class) {
+   private static MapCodec<BiomeSource> codecRegistered() {
+      if (TRIED) {
+         return REGISTERED;
+      } else {
+         synchronized (NativeBiomeSource.class) {
             if (!TRIED) {
-                REGISTERED = tryRegisterCodec();
-                TRIED = true;
+               REGISTERED = tryRegisterCodec();
+               TRIED = true;
             }
+
             return REGISTERED;
-        }
-    }
+         }
+      }
+   }
 
-    /**
-     * Register PresetCodec in BuiltInRegistries.BIOME_SOURCE so the
-     * BiomeSource dispatch (a) writes our type tag and (b) routes the value
-     * encode through us. Reflective with fallback chains — names are
-     * cross-checked by the CI javap lane (nms-biome-signatures.txt); any
-     * failure returns null and create() keeps the vanilla source.
-     */
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static MapCodec<BiomeSource> tryRegisterCodec() {
-        try {
-            Object reg = Class.forName("net.minecraft.core.registries.BuiltInRegistries")
-                    .getField("BIOME_SOURCE").get(null);
-            Method unfreeze = null;
-            Method freeze = null;
-            Field frozenField = null;
-            try {
-                unfreeze = reg.getClass().getMethod("unfreeze");
-                freeze = reg.getClass().getMethod("freeze");
-            } catch (Throwable ignored) {
-                // fall through to the boolean-field path
-            }
-            if (unfreeze == null) {
-                for (Class<?> k = reg.getClass(); k != null && frozenField == null; k = k.getSuperclass()) {
-                    for (Field f : k.getDeclaredFields()) {
-                        if (f.getType() == boolean.class && f.getName().equals("frozen")) {
-                            f.setAccessible(true);
-                            frozenField = f;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (unfreeze != null) {
-                unfreeze.invoke(reg);
-            } else if (frozenField != null) {
-                frozenField.set(reg, false);
-            } else {
-                throw new IllegalStateException("no unfreeze/frozen on " + reg.getClass().getName());
-            }
-            Object id;
-            try {
-                id = Identifier.class.getMethod("fromNamespaceAndPath", String.class, String.class)
-                        .invoke(null, "crussty", "grid");
-            } catch (Throwable e1) {
-                id = Identifier.parse("crussty:grid");
-            }
-            Method register = null;
-            for (Method m : Class.forName("net.minecraft.core.Registry").getMethods()) {
-                if (!m.getName().equals("register") || !java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
-                    continue;
-                }
-                Class<?>[] p = m.getParameterTypes();
-                if (p.length == 3 && p[0].isInstance(reg) && p[1] == Identifier.class) {
-                    register = m;
-                    break;
-                }
-            }
-            if (register == null) {
-                throw new IllegalStateException("no Registry.register(Registry, Identifier, T)");
-            }
-            Object registered = register.invoke(null, reg, id, PresetCodec.INSTANCE);
-            if (freeze != null) {
-                freeze.invoke(reg);
-            } else if (frozenField != null) {
-                frozenField.set(reg, true);
-            }
-            java.util.logging.Logger.getLogger("CrusstyGen").info(
-                    "NativeBiomeSource: codec registered as crussty:grid -> " + registered);
-            return PresetCodec.INSTANCE;
-        } catch (Throwable t) {
-            java.util.logging.Logger.getLogger("CrusstyGen").warning(
-                    "NativeBiomeSource codec registration failed (vanilla source stays): " + t);
-            return null;
-        }
-    }
+   private static MapCodec<BiomeSource> tryRegisterCodec() {
+      try {
+         Object var0 = Class.forName("net.minecraft.core.registries.BuiltInRegistries").getField("BIOME_SOURCE").get(null);
+         Method var1 = null;
+         Method var2 = null;
+         Field var3 = null;
 
-    /**
-     * Encode = the vanilla preset source's own JSON; decode = the vanilla
-     * preset codec (reload rebuilds the preset source; BiomeSwap re-wraps).
-     */
-    private static final class PresetCodec extends com.mojang.serialization.MapCodec<BiomeSource> {
-        static final PresetCodec INSTANCE = new PresetCodec();
+         try {
+            var1 = var0.getClass().getMethod("unfreeze");
+            var2 = var0.getClass().getMethod("freeze");
+         } catch (Throwable var12) {
+         }
 
-        @Override
-        public <T> com.mojang.serialization.RecordBuilder<T> encode(BiomeSource input,
-                com.mojang.serialization.DynamicOps<T> ops,
-                com.mojang.serialization.RecordBuilder<T> prefix) {
-            MultiNoiseBiomeSource v = input instanceof NativeBiomeSource n ? n.vanilla : null;
-            if (v == null) {
-                throw new IllegalStateException("PresetCodec.encode: not a NativeBiomeSource: " + input);
+         if (var1 == null) {
+            for (Class var4 = var0.getClass(); var4 != null && var3 == null; var4 = var4.getSuperclass()) {
+               for (Field var8 : var4.getDeclaredFields()) {
+                  if (var8.getType() == boolean.class && var8.getName().equals("frozen")) {
+                     var8.setAccessible(true);
+                     var3 = var8;
+                     break;
+                  }
+               }
             }
-            return MultiNoiseBiomeSource.CODEC.encode(v, ops, prefix);
-        }
+         }
 
-        @Override
-        public <T> com.mojang.serialization.DataResult<BiomeSource> decode(
-                com.mojang.serialization.DynamicOps<T> ops, com.mojang.serialization.MapLike<T> input) {
-            return MultiNoiseBiomeSource.CODEC.decode(ops, input).map(m -> (BiomeSource) m);
-        }
-
-        @Override
-        public <T> java.util.stream.Stream<T> keys(com.mojang.serialization.DynamicOps<T> ops) {
-            return MultiNoiseBiomeSource.CODEC.keys(ops);
-        }
-    }
-
-    /** The native name table IS the parameter list's biome set. */
-    @Override
-    protected Stream<Holder<Biome>> collectPossibleBiomes() {
-        return Arrays.stream(byIndex).distinct();
-    }
-
-    @Override
-    public BiomeResolver createResolver(Climate.Sampler sampler) {
-        return new GridResolver(sampler);
-    }
-
-    @Override
-    public BiomeResolver createResolverForChunk(Climate.Sampler sampler,
-                                                int x0, int y0, int z0,
-                                                int x1, int y1, int z1) {
-        // bounds units are undocumented (quart vs block) — the resolver derives
-        // the chunk lazily from the first query (qx>>2), unit-independent.
-        return new GridResolver(sampler);
-    }
-
-    /** Per-chunk grid cache; one JNI fill (~0.15ms) then pure array lookups. */
-    private final class GridResolver implements BiomeResolver {
-        private final Climate.Sampler fallback;
-        // volatile publication: grid is fully written before cxz lands
-        private volatile long cxz = Long.MIN_VALUE;
-        private volatile int[] grid;
-
-        GridResolver(Climate.Sampler fallback) {
-            this.fallback = fallback;
-        }
-
-        @Override
-        public Holder<Biome> getNoiseBiome(int qx, int qy, int qz) {
-            int cx = qx >> 2, cz = qz >> 2;
-            long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
-            if (key != cxz) {
-                synchronized (this) {
-                    if (key != cxz) {
-                        int[] g = new int[sections * 64];
-                        // the filler closure pins its own pool ctx — the long
-                        // param is unused by the production lambda
-                        filler.fill(0L, cx, cz, g);
-                        grid = g;
-                        cxz = key;
-                    }
-                }
+         if (var1 != null) {
+            var1.invoke(var0);
+         } else {
+            if (var3 == null) {
+               throw new IllegalStateException("no unfreeze/frozen on " + var0.getClass().getName());
             }
-            int s = (qy - minQuartY) >> 2;
-            if (s < 0 || s >= sections) {
-                // out of the world's quart range: vanilla RTree answers (same
-                // semantics as today's pipeline)
-                return vanilla.getNoiseBiome(fallback.sample(qx, qy, qz));
-            }
-            int idx = s * 64 + (qx & 3) * 16 + (qy & 3) * 4 + (qz & 3);
-            Holder<Biome> h = byIndex[grid[idx]];
-            Holder<Biome> ans = h != null ? h
-                    : vanilla.getNoiseBiome(fallback.sample(qx, qy, qz));
-            if (DBG) {
-                DBG_QUERIES.incrementAndGet();
-                Climate.TargetPoint tp = fallback.sample(qx, qy, qz);
-                Holder<Biome> pt = vanilla.getNoiseBiome(tp);
-                if (pt != ans) {
-                    long m = DBG_MISMATCH.incrementAndGet();
-                    if (m <= 30) {
-                        long[] nprobe = new long[7];
-                        int pr = Integer.MIN_VALUE;
-                        try {
-                            pr = ChunkGenNative.biome263Probe(ctxId, qx, qy, qz, nprobe);
-                        } catch (Throwable t) {
-                            nprobe[0] = Long.MIN_VALUE;
-                        }
-                        java.util.logging.Logger.getLogger("CrusstyGen").warning(
-                                "BIOME_DEBUG mismatch #" + m + " chunk(" + cx + "," + cz
-                                        + ") quart(" + qx + "," + qy + "," + qz + ") grid="
-                                        + nameOf(ans) + " point=" + nameOf(pt)
-                                        + " tp=" + targetPointLongs(tp)
-                                        + " nprobe=" + (pr == 0 ? java.util.Arrays.toString(nprobe)
-                                                : "err" + pr));
-                        if (m == 30) {
-                            java.util.logging.Logger.getLogger("CrusstyGen").warning(
-                                    "BIOME_DEBUG further mismatches silenced (count continues)");
-                        }
-                    }
-                }
-            }
-            return ans;
-        }
-    }
 
-    /** Record-component dump of a Climate.TargetPoint ([t,v,c,e,d,r,offset]). */
-    private static String targetPointLongs(Climate.TargetPoint tp) {
-        try {
-            var comps = tp.getClass().getRecordComponents();
-            StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < comps.length; i++) {
-                if (i > 0) {
-                    sb.append(',');
-                }
-                Object v = comps[i].getAccessor().invoke(tp);
-                sb.append(v);
+            var3.set(var0, false);
+         }
+
+         Object var14;
+         try {
+            var14 = Identifier.class.getMethod("fromNamespaceAndPath", String.class, String.class).invoke(null, "crussty", "grid");
+         } catch (Throwable var11) {
+            var14 = Identifier.parse("crussty:grid");
+         }
+
+         Method var15 = null;
+
+         for (Method var9 : Class.forName("net.minecraft.core.Registry").getMethods()) {
+            if (var9.getName().equals("register") && Modifier.isStatic(var9.getModifiers())) {
+               Class[] var10 = var9.getParameterTypes();
+               if (var10.length == 3 && var10[0].isInstance(var0) && var10[1] == Identifier.class) {
+                  var15 = var9;
+                  break;
+               }
             }
-            return sb.append(']').toString();
-        } catch (Throwable t) {
-            return "unavailable(" + t.getClass().getSimpleName() + ")";
-        }
-    }
+         }
+
+         if (var15 == null) {
+            throw new IllegalStateException("no Registry.register(Registry, Identifier, T)");
+         } else {
+            Object var17 = var15.invoke(null, var0, var14, NativeBiomeSource.PresetCodec.INSTANCE);
+            if (var2 != null) {
+               var2.invoke(var0);
+            } else if (var3 != null) {
+               var3.set(var0, true);
+            }
+
+            Logger.getLogger("CrusstyGen").info("NativeBiomeSource: codec registered as crussty:grid -> " + var17);
+            return NativeBiomeSource.PresetCodec.INSTANCE;
+         }
+      } catch (Throwable var13) {
+         Logger.getLogger("CrusstyGen").warning("NativeBiomeSource codec registration failed (vanilla source stays): " + var13);
+         return null;
+      }
+   }
+
+   protected Stream<Holder<Biome>> collectPossibleBiomes() {
+      return Arrays.stream(this.byIndex).distinct();
+   }
+
+   public BiomeResolver createResolver(Sampler var1) {
+      return new NativeBiomeSource.GridResolver(var1);
+   }
+
+   public BiomeResolver createResolverForChunk(Sampler var1, int var2, int var3, int var4, int var5, int var6, int var7) {
+      return new NativeBiomeSource.GridResolver(var1);
+   }
+
+   private static String targetPointLongs(TargetPoint var0) {
+      try {
+         RecordComponent[] var1 = var0.getClass().getRecordComponents();
+         StringBuilder var2 = new StringBuilder("[");
+
+         for (int var3 = 0; var3 < var1.length; var3++) {
+            if (var3 > 0) {
+               var2.append(',');
+            }
+
+            Object var4 = var1[var3].getAccessor().invoke(var0);
+            var2.append(var4);
+         }
+
+         return var2.append(']').toString();
+      } catch (Throwable var5) {
+         return "unavailable(" + var5.getClass().getSimpleName() + ")";
+      }
+   }
+
+   private final class GridResolver implements BiomeResolver {
+      private final Sampler fallback;
+      private volatile long cxz;
+      private volatile int[] grid;
+
+      GridResolver(Sampler nullx) {
+         Objects.requireNonNull(NativeBiomeSource.this);
+         super();
+         this.cxz = Long.MIN_VALUE;
+         this.fallback = nullx;
+      }
+
+      public Holder<Biome> getNoiseBiome(int var1, int var2, int var3) {
+         int var4 = var1 >> 2;
+         int var5 = var3 >> 2;
+         long var6 = (long)var4 << 32 ^ var5 & 4294967295L;
+         if (var6 != this.cxz) {
+            synchronized (this) {
+               if (var6 != this.cxz) {
+                  int[] var9 = new int[NativeBiomeSource.this.sections * 64];
+                  NativeBiomeSource.this.filler.fill(0L, var4, var5, var9);
+                  this.grid = var9;
+                  this.cxz = var6;
+               }
+            }
+         }
+
+         int var8 = var2 - NativeBiomeSource.this.minQuartY >> 2;
+         if (var8 >= 0 && var8 < NativeBiomeSource.this.sections) {
+            int var21 = var8 * 64 + (var1 & 3) * 16 + (var2 & 3) * 4 + (var3 & 3);
+            Holder var10 = NativeBiomeSource.this.byIndex[this.grid[var21]];
+            Holder var11 = var10 != null ? var10 : NativeBiomeSource.this.vanilla.getNoiseBiome(this.fallback.sample(var1, var2, var3));
+            if (NativeBiomeSource.DBG) {
+               NativeBiomeSource.DBG_QUERIES.incrementAndGet();
+               TargetPoint var12 = this.fallback.sample(var1, var2, var3);
+               Holder var13 = NativeBiomeSource.this.vanilla.getNoiseBiome(var12);
+               if (var13 != var11) {
+                  long var14 = NativeBiomeSource.DBG_MISMATCH.incrementAndGet();
+                  if (var14 <= 30L) {
+                     long[] var16 = new long[7];
+                     int var17 = Integer.MIN_VALUE;
+
+                     try {
+                        var17 = ChunkGenNative.biome263Probe(NativeBiomeSource.this.ctxId, var1, var2, var3, var16);
+                     } catch (Throwable var19) {
+                        var16[0] = Long.MIN_VALUE;
+                     }
+
+                     Logger.getLogger("CrusstyGen")
+                        .warning(
+                           "BIOME_DEBUG mismatch #"
+                              + var14
+                              + " chunk("
+                              + var4
+                              + ","
+                              + var5
+                              + ") quart("
+                              + var1
+                              + ","
+                              + var2
+                              + ","
+                              + var3
+                              + ") grid="
+                              + NativeBiomeSource.nameOf(var11)
+                              + " point="
+                              + NativeBiomeSource.nameOf(var13)
+                              + " tp="
+                              + NativeBiomeSource.targetPointLongs(var12)
+                              + " nprobe="
+                              + (var17 == 0 ? Arrays.toString(var16) : "err" + var17)
+                        );
+                     if (var14 == 30L) {
+                        Logger.getLogger("CrusstyGen").warning("BIOME_DEBUG further mismatches silenced (count continues)");
+                     }
+                  }
+               }
+            }
+
+            return var11;
+         } else {
+            return NativeBiomeSource.this.vanilla.getNoiseBiome(this.fallback.sample(var1, var2, var3));
+         }
+      }
+   }
+
+   private static final class PresetCodec extends MapCodec<BiomeSource> {
+      static final NativeBiomeSource.PresetCodec INSTANCE = new NativeBiomeSource.PresetCodec();
+
+      public <T> RecordBuilder<T> encode(BiomeSource var1, DynamicOps<T> var2, RecordBuilder<T> var3) {
+         MultiNoiseBiomeSource var4 = var1 instanceof NativeBiomeSource var5 ? var5.vanilla : null;
+         if (var4 == null) {
+            throw new IllegalStateException("PresetCodec.encode: not a NativeBiomeSource: " + var1);
+         } else {
+            return MultiNoiseBiomeSource.CODEC.encode(var4, var2, var3);
+         }
+      }
+
+      public <T> DataResult<BiomeSource> decode(DynamicOps<T> var1, MapLike<T> var2) {
+         return MultiNoiseBiomeSource.CODEC.decode(var1, var2).map(var0 -> var0);
+      }
+
+      public <T> Stream<T> keys(DynamicOps<T> var1) {
+         return MultiNoiseBiomeSource.CODEC.keys(var1);
+      }
+   }
 }
