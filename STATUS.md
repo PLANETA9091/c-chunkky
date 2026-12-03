@@ -1,5 +1,28 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-168 (2026-12-04): COLD→WARM РАМПА — margin staging мёртв с рождения (фикс), SG=4 волны
+- **Cold честный залп: 59.56 (cont-166) → 21.6-22.2 ms/ch (−63%)** на 576-чанк
+  окне, 2 ядра: SG=4 crussyncwaves2 + WARM_ARM + РАБОЧИЙ margin staging.
+- КОРЕНЬ: CoverStage-стейджинг был no-op ВСЕГДА в cold — mBegin и
+  scheduleChunkLoad в moonrise no-опят при chunkHolder==null (virgin margin),
+  self-removing CHUNK_LOAD ticket умирал до материализации холдера. Волна
+  залпа генерит через FULL_POLL (блокирующий getChunk), не через цепочки.
+- ФИКС: двухфазный staging — персистентный ticket (создаёт холдер) →
+  beginChunkLoadForNonFullSync (назначает gen-задачу); releaseStaged() по
+  завершении окна; interior окна остаётся virgin (честность сохранена).
+- Декомпиляция paper-26.3.jar (vineflower) — деталь в worklog cont-168.
+- Итерации: M2 31.14 → M6 28.87 → A4 (staging, SG=2) 26.00 → A5 (SG=4)
+  22.24/21.56; WN_WARM=47 без выигрыша (отброшено).
+- Новый rcon: crusholderstat; probe-скрипты stage_probe.sh / probe4.sh.
+
+## cont-167 (2026-12-04): COLD-REGIME ФРОНТ — watchdog kill-switch, same-path warmup
+- Cold 59.56 → 30.1-33.8 ms/ch конфигом/harness: -Ddisable.watchdog=true
+  (26.3 WatchdogThread жёг 35-46% wall), WARM_ARM=1 same-path warmup
+  (C2-шторм schedarm 23%→14%), SETTLE=15.
+- Декомпозиция fill (jni_prof): native fill ≈9.1 CPU-ms/ch (slice 5.28 +
+  material 3.21 + cellfill 0.48 + select 0.12). Пол cold на 2 ядрах ~4.5
+  ms/ch; cold 1ms физически требует ≥8 ядер.
+
 ## cont-166 (2026-12-04): recovery #2 с GitHub — honest-протокол re-reproduced
 - Репо найдено по API: PLANETA9091/c-chunkky (push 16:32 == cont-165 артефакт),
   clone восстановил native/ + plugin/ + harness/; JDK 25 из tarball по каноническому

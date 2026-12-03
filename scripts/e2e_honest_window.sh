@@ -75,6 +75,11 @@ chunk_count() {
 # margin chains, so ramp measures only the fresh-window delta, not the
 # cold platform spin-up. Both are honest; they measure different regimes.
 ADJ="${ADJ:-0}"; WX1=$((W0X - (ADJ == 1 ? 24 : 500))); WZ1=$((ADJ == 1 ? W0Z : W0Z - 500))
+# cont-168: separate warmup-rect size (default = measured WN). A bigger
+# warmup pass compiles MORE of the gen-path C2 shapes (biome/feature
+# variety) BEFORE the measured volley — the residual 8% C2 tax lands on
+# the idle span instead of the window.
+WN_WARM="${WN_WARM:-$WN}"
 # cont-163 window-2 (WR=1): the warmup pass IS the measured rect — the real
 # pipeline records each chunk's deco op stream; the chunks + region files are
 # then wiped and the window re-arms (fills = prewarm cache, deco = replay).
@@ -96,17 +101,18 @@ if [ "${WR:-0}" = "2" ]; then
   done
   echo "--- warmup rect prewarmed after ${i} polls ---"
 fi
-if [ "${WARM_ARM:-0}" = "1" ] && [ "${SG:-0}" = "2" ]; then
+if [ "${WARM_ARM:-0}" = "1" ] && { [ "${SG:-0}" = "2" ] || [ "${SG:-0}" = "4" ]; }; then
   # cont-167: same-path warmup — arm the warmup rect via crusschedarm too, so
   # the schedarm code shapes get C2-compiled BEFORE the measured burst (else
-  # the storm lands ON the burst: measured 5.6s = 23% of wall).
-  $RCON "crusschedarm $WX1 $WZ1 $WN" >/dev/null
+  # the storm lands ON the burst: measured 5.6s = 23% of wall). cont-168:
+  # also enabled for SG=4 (crussyncwaves2 cold regime).
+  $RCON "crusschedarm $WX1 $WZ1 $WN_WARM" >/dev/null
 else
-  $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
+  $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+WN_WARM)*16+15)) $(((WZ1+WN_WARM)*16+15))" >/dev/null
 fi
 for i in $(seq 1 300); do
   c=$(chunk_count)
-  [ -n "$c" ] && [ "$c" -ge 150 ] 2>/dev/null && break
+  [ -n "$c" ] && [ "$c" -ge $(( (WN_WARM + 1) * (WN_WARM + 1) - 12 )) ] 2>/dev/null && break
   sleep 0.3
 done
 # drain: wait until the global fill count is stable for 6 polls (~3s)
@@ -238,7 +244,31 @@ if [ "$CV" = "1" ]; then
   else
     echo "--- early cover-stage for the measured rect ---"
     $RCON "cruscover $W0X $W0Z $WN" | tail -1
-    sleep 3   # let the staging timer dispatch + the SS wave run while idle
+    # cont-168 cold-ramp: WAIT for the margin pyramid to drain before arming
+    # (previously a fixed sleep 3 — the pyramid needs ~15-25s on 2 cores, so
+    # the SS cascade used to land ON the volley = cover 47%). Two-phase wait:
+    # (1) the dispatch confirm line "[cover-stage] staged prio=..." (the
+    # timer fires 2+ ticks after the rcon call returns), (2) chunk_count
+    # stability with a minimum lead — the measured window interior stays
+    # virgin (ring-0 is never staged in async mode).
+    for i in $(seq 1 120); do
+      grep -aq "cover-stage] staged prio" run.out && break
+      sleep 0.5
+    done
+    echo "--- staging dispatched after ${i} polls ---"
+    STABLE=0; LAST=$(chunk_count); MINLEAD=16
+    for i in $(seq 1 $(( ${LEAD:-30} * 4 ))); do
+      sleep 0.5
+      c=$(chunk_count)
+      if [ -n "$c" ] && [ "$c" = "$LAST" ]; then
+        STABLE=$((STABLE + 1))
+        if [ "$STABLE" -ge 8 ] && [ "$i" -ge "$MINLEAD" ]; then break; fi
+      else
+        STABLE=0
+        LAST=$c
+      fi
+    done
+    echo "--- staging settle after ${i} polls (count=$LAST stable=$STABLE) ---"
   fi
 fi
 

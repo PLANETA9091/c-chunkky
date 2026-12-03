@@ -285,6 +285,43 @@ public final class CrusstyGenPlugin extends JavaPlugin {
          }
 
          return true;
+      } else if (var2.getName().equals("crusholderstat")) {
+         // cont-168 diagnostic: raw moonrise NewChunkHolder state for one chunk
+         // (does the margin staging actually land holders/tasks pre-arm?)
+         if (var4.length < 2) {
+            var1.sendMessage("usage: /crusholderstat <cx> <cz>");
+            return true;
+         } else {
+            try {
+               int hcx = Integer.parseInt(var4[0]);
+               int hcz = Integer.parseInt(var4[1]);
+               World hw = (World)this.getServer().getWorlds().get(0);
+               Object hh = hw.getClass().getMethod("getHandle").invoke(hw);
+               Object hs = hh.getClass().getMethod("moonrise$getChunkTaskScheduler").invoke(hh);
+               java.lang.reflect.Field hf = hs.getClass().getDeclaredField("chunkHolderManager");
+               hf.setAccessible(true);
+               Object hm = hf.get(hs);
+               Object ho = hm.getClass().getMethod("getChunkHolder", int.class, int.class).invoke(hm, hcx, hcz);
+               if (ho == null) {
+                  var1.sendMessage("[CrusstyGen] holder " + hcx + "," + hcz + ": NULL (no regionizer entry)");
+               } else {
+                  Object gst = ho.getClass().getMethod("getCurrentGenStatus").invoke(ho);
+                  Object tlv = ho.getClass().getMethod("getTicketLevel").invoke(ho);
+                  Object tgt = ho.getClass().getMethod("hasGenerationTask").invoke(ho);
+                  Object fst = ho.getClass().getMethod("getChunkStatus").invoke(ho);
+                  var1.sendMessage("[CrusstyGen] holder " + hcx + "," + hcz + ": genStatus=" + gst
+                     + " fullStatus=" + fst + " ticketLevel=" + tlv + " genTask=" + tgt);
+               }
+            } catch (Throwable var47) {
+               Throwable var48 = var47;
+               while (var48.getCause() != null && var48.getCause() != var48) {
+                  var48 = var48.getCause();
+               }
+               var1.sendMessage("[CrusstyGen] holderstat failed: " + var48);
+            }
+
+            return true;
+         }
       } else if (var2.getName().equals("crusdumpchunk")) {
          if (var4.length < 2) {
             var1.sendMessage("usage: /crusdumpchunk <cx> <cz>");

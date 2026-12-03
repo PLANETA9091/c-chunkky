@@ -13,6 +13,12 @@ import org.bukkit.scheduler.BukkitTask;
 public final class CoverStage {
    public static final String ENV_STAGE = "CRUS_COVER_STAGE";
    public static final String ENV_PRIO = "CRUS_COVER_PRIO";
+   // cont-168 cold-ramp front: stage margin rings 1-3 all the way to SS
+   // (deco-ready margins) instead of TERRAIN(1-2)/BIOMES(3). Default off —
+   // only the cold-volley A/B sets CRUS_COVER_DEEP=1; interior ring-0 is
+   // never staged in async mode, so the measured window stays virgin.
+   public static final boolean DEEP =
+      "1".equals(System.getenv("CRUS_COVER_DEEP") == null ? "" : System.getenv("CRUS_COVER_DEEP").trim());
    private static final Logger LOG = Logger.getLogger("CrusstyGen");
    private static final int SS_RING = 11;
    private static final int BIOMES_RING = 3;
@@ -25,6 +31,19 @@ public final class CoverStage {
    private static Method mBegin;
    private static Method mSetPriority;
    private static Object ST_SS;
+   // cont-168 persistent-ticket staging handles
+   private static Object TICKET_TYPE;
+   private static Method mTicketLevel;
+   private static java.lang.reflect.Field mHolderMgrField;
+   private static Method mAddTicket;
+   private static Method mRemoveTicket;
+   private static Method mProcessTickets;
+   private static Method mGetHolder;
+   private static Object STAGED_MGR;
+   private static java.util.ArrayList<long[]> STAGED_TICKETS;
+   private static volatile boolean STAGED_ACTIVE;
+   private static boolean[] pendingTicketed;
+   private static final java.util.concurrent.atomic.AtomicLong TICKET_IDS = new java.util.concurrent.atomic.AtomicLong();
    private static Object ST_BIOMES;
    private static Object ST_TERRAIN;
    private static Object ST_FEATURES;
@@ -59,6 +78,7 @@ public final class CoverStage {
    private static final AtomicLong DEMOTED = new AtomicLong();
    private static volatile boolean demoted;
    private static volatile String lastStage = "never armed";
+   private static final java.util.concurrent.atomic.AtomicLong STAGED_DONE = new java.util.concurrent.atomic.AtomicLong(0L);
    private static final int DEMOTE_RING = 5;
    private static volatile boolean SYNC_INTERIOR = false;
 
@@ -96,6 +116,16 @@ public final class CoverStage {
       PLUGIN = var0;
       SYNC_INTERIOR = var5;
       cancelTimer();
+      // cont-168: async re-arm for the SAME rect (the harness's
+      // "crusgenstats window" call fires onWindowArmed AFTER cruscover already
+      // dispatched the staging tickets) must not reset the dispatch state —
+      // resetting pendingDone would re-ticket all margins mid-volley.
+      if (!var5 && STAGED_ACTIVE && pendingDone != null && winRx == var2 && winRz == var3 && winN == var4) {
+         LOG.info("[cover-stage] re-arm for the same rect skipped (staging already dispatched)");
+         return;
+      }
+      pendingTicketed = null;
+      attemptsLeft = 100;
       int var6 = stage();
       if (var6 > 0 && var1 != null) {
          winRx = var2;
@@ -134,7 +164,13 @@ public final class CoverStage {
                            continue;
                         }
 
-                        if (var6 >= 2 && var16 <= 2) {
+                        if (DEEP && var6 >= 2 && var16 <= 3) {
+                           // cont-168: deep margin staging — rings 1-3 to SS so
+                           // border-chunk deco deps are ready pre-arm (the
+                           // live margin SS wave was 47% cover on the volley)
+                           var17 = ST_SS;
+                           var9++;
+                        } else if (var6 >= 2 && var16 <= 2) {
                            var17 = ST_TERRAIN;
                            var11++;
                         } else if (var6 >= 2 && var16 <= 3) {
@@ -172,6 +208,7 @@ public final class CoverStage {
             STAGED_SS.set(0L);
             STAGED_BIOMES.set(0L);
             STAGED_TERRAIN.set(0L);
+            STAGED_DONE.set(0L);
             ATTEMPTS.set(0L);
             lastStage = "armed stage="
                + var6
@@ -204,7 +241,7 @@ public final class CoverStage {
       World var4 = stageWorld;
       if (var0 != null && var1 != null && var3 != null && var4 != null) {
          if (attemptsLeft-- <= 0) {
-            LOG.info("[cover-stage] give-up after 25 ticks: " + statsLine());
+            LOG.info("[cover-stage] give-up after staging attempts: " + statsLine());
             cancelTimer();
          } else {
             Object var5 = schedulerFor(var4);
@@ -260,12 +297,58 @@ public final class CoverStage {
 
                int var19 = 0;
 
+               // cont-168 TWO-PHASE margin staging:
+               //  phase 1 — PERSISTENT ticket at getTicketLevel(status): tickets
+               //      alone never drive intermediate statuses (moonrise ticket-
+               //      driven loads target FULL only), but they DO materialize the
+               //      regionizer holder (probe: holder ticketLevel 35/38 with
+               //      genTask=false). The self-removing CHUNK_LOAD ticket inside
+               //      scheduleChunkLoad dies before the holder exists — net zero.
+               //  phase 2 — beginChunkLoadForNonFullSync schedules the gen task;
+               //      it no-ops while holder == null, so it runs AFTER phase 1.
+               // Tickets stay held until releaseStaged() (window completion).
+               Object var5m = null;
+               boolean[] varTK = pendingTicketed;
+               java.util.ArrayList<long[]> tickets = new java.util.ArrayList<>();
+
                try {
+                  var5m = mHolderMgrField.get(var5);
+                  if (varTK == null || varTK.length != var0.length) {
+                     varTK = new boolean[var0.length];
+                     pendingTicketed = varTK;
+                  }
+
+                  for (int var21 = 0; var21 < var0.length; var21++) {
+                     if (!var3[var21] && !varTK[var21]) {
+                        Object ho = mGetHolder.invoke(var5m, var0[var21], var1[var21]);
+                        if (ho == null) {
+                           Object status = var2[var21];
+                           int lvl = (Integer)mTicketLevel.invoke((Object)null, status);
+                           long id = TICKET_IDS.incrementAndGet();
+                           mAddTicket.invoke(var5m, TICKET_TYPE, var0[var21], var1[var21], lvl, id);
+                           tickets.add(new long[]{(long)var0[var21], (long)var1[var21], (long)lvl, id});
+                           varTK[var21] = true;
+                        }
+                     }
+                  }
+
+                  if (!tickets.isEmpty()) {
+                     STAGED_MGR = var5m;
+                     if (STAGED_TICKETS == null) {
+                        STAGED_TICKETS = tickets;
+                     } else {
+                        STAGED_TICKETS.addAll(tickets);
+                     }
+
+                     STAGED_ACTIVE = true;
+                     mProcessTickets.invoke(var5m);
+                  }
+
                   for (int var21 = 0; var21 < var0.length; var21++) {
                      if (!var3[var21]) {
                         Object var23 = stage() >= 5 && odOf(var0[var21], var1[var21]) <= 1 ? PRIO_HIGH : PRIO;
-                        boolean var25 = mBegin.invoke(var5, var0[var21], var1[var21], var2[var21], var23) instanceof Boolean var26 && var26;
-                        if (var25) {
+                        Object varOK = mBegin.invoke(var5, var0[var21], var1[var21], var2[var21], var23);
+                        if (Boolean.TRUE.equals(varOK)) {
                            var3[var21] = true;
                            if (var2[var21] == ST_TERRAIN) {
                               STAGED_TERRAIN.incrementAndGet();
@@ -395,6 +478,10 @@ public final class CoverStage {
                                        )
                                     );
                                     FULL_WALL_DONE.set(1L);
+                                    // cont-168: the measured window completed — release the
+                                    // persistent staging tickets so the margin holders can
+                                    // unload normally after the run.
+                                    releaseStaged();
                                  }
                               } catch (Throwable var8x) {
                                  LOG.warning("[schedarm] poll failed: " + var8x);
@@ -447,15 +534,44 @@ public final class CoverStage {
    }
 
    public static void reset() {
+      // cont-168: keep the staging dispatch state (pending arrays + STAGED_ACTIVE
+      // + held tickets) — reset() fires at "crusgenstats reset" BETWEEN the
+      // staging dispatch and the volley arm; clearing the dispatch here would
+      // let "crusgenstats window" re-arm mid-flow. Only the pass counters clear.
       cancelTimer();
-      pendingX = null;
-      pendingZ = null;
-      pendingStatus = null;
-      pendingDone = null;
-      stageWorld = null;
       lastStage = "reset";
       DEMOTED.set(0L);
       demoted = false;
+   }
+
+   public static void releaseStaged() {
+      // cont-168: drop the persistent staging tickets (window completion).
+      ArrayList<long[]> list = STAGED_TICKETS;
+      if (!STAGED_ACTIVE && (list == null || list.isEmpty())) {
+         return;
+      }
+
+      Object var0 = STAGED_MGR;
+      if (var0 != null && mRemoveTicket != null && TICKET_TYPE != null) {
+         int var1 = 0;
+
+         for (long[] var3 : list != null ? list : new ArrayList<long[]>(0)) {
+            try {
+               mRemoveTicket.invoke(var0, TICKET_TYPE, (int)var3[0], (int)var3[1], (int)var3[2], (long)var3[3]);
+               var1++;
+            } catch (Throwable var5) {
+            }
+         }
+
+         try {
+            mProcessTickets.invoke(var0);
+            LOG.info("[cover-stage] released " + var1 + " staging tickets");
+         } catch (Throwable var6) {
+         }
+      }
+
+      STAGED_TICKETS = null;
+      STAGED_ACTIVE = false;
    }
 
    private static boolean initHandles() {
@@ -496,6 +612,35 @@ public final class CoverStage {
                   mBegin.setAccessible(true);
                   mSetPriority = var11.getMethod("setPriority", int.class, int.class, var13);
                   mSetPriority.setAccessible(true);
+                  // cont-168: persistent-ticket staging API. beginChunkLoadForNonFullSync
+                  // and scheduleChunkLoad both NO-OP when the chunkHolder is null
+                  // (virgin far-away chunks: callback(null) fires and the CHUNK_LOAD
+                  // ticket is removed before the regionizer ever materializes the
+                  // holder — staging was dead on cold volleys). A PERSISTENT ticket
+                  // at getTicketLevel(status) is the vanilla forceload mechanism:
+                  // ticket propagation creates the holder and drives generation.
+                  TICKET_TYPE = var11.getField("CHUNK_LOAD").get(null);
+                  mTicketLevel = var11.getMethod("getTicketLevel", var12);
+                  mHolderMgrField = var11.getDeclaredField("chunkHolderManager");
+                  mHolderMgrField.setAccessible(true);
+                  Class var15 = mHolderMgrField.getType();
+                  for (Method var7 : var15.getMethods()) {
+                     if (var7.getParameterCount() == 5 && var7.getParameterTypes()[1] == int.class
+                        && var7.getParameterTypes()[2] == int.class && var7.getParameterTypes()[3] == int.class) {
+                        if (var7.getName().equals("addTicketAtLevel")) {
+                           mAddTicket = var7;
+                        } else if (var7.getName().equals("removeTicketAtLevel")) {
+                           mRemoveTicket = var7;
+                        }
+                     }
+                  }
+
+                  if (mAddTicket == null || mRemoveTicket == null) {
+                     throw new NoSuchMethodException("ChunkHolderManager add/removeTicketAtLevel(int,int,int,T) not found");
+                  }
+
+                  mProcessTickets = var15.getMethod("processTicketUpdates");
+                  mGetHolder = var15.getMethod("getChunkHolder", int.class, int.class);
                   ST_SS = var12.getField("STRUCTURE_STARTS").get(null);
                   ST_BIOMES = var12.getField("BIOMES").get(null);
                   ST_TERRAIN = var12.getField("TERRAIN").get(null);

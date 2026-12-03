@@ -58,6 +58,10 @@ commands:
     description: cont-164 - TERRAIN snapshot cache control (save|load|stat)
     usage: /crusnapshot save <path> | load <path> | stat
     permission: crussty.genstats
+  crusholderstat:
+    description: cont-168 - raw moonrise NewChunkHolder state for one chunk (staging diagnostics)
+    usage: /crusholderstat <cx> <cz>
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats

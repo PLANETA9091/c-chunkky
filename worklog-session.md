@@ -9187,3 +9187,80 @@ deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (н�
 ### Изменения
 - harness/e2e_honest_window.sh: WARM_ARM (same-path warmup), SETTLE=15,
   pin timeout-time=0 + документация -Ddisable.watchdog (measurement config).
+
+## cont-168 (2026-12-04): COLD→WARM РАМПА — margin staging был МЁРТВ с рождения; фикс + SG=4 волны: cold 59.56 → 21.6-22.2 ms/ch
+
+Директива пользователя: "сделай что бы колды быстрее переходили в варм" —
+ускорить переход cold→warm внутри честного cold-залпа.
+
+### Sandbox recycle #3 + восстановление
+- Выпилены: c-faster/ (git clone восстановил, bb6e33f1 == cont-167), JDK25
+  (re-download Temurin 25.0.5.1+2 tarball), cargo registry (чистка+fetch).
+- Уцелели: download/ артефакты (cont165 .so+jar), server263/ (paper.jar
+  b222, plugins, libraries/paper-api), tools/cargo, vineflower в scripts/.
+- cont165 артефакты развёрнуты в канонические пути; plugin пересобран 3 раза
+  в ходе итераций (158k→160241B).
+
+### Baseline на свежем сандбоксе (2 ядра, watchdog off, 24×24=576 virgin)
+- M2: 31.14 ms/ch (cont-167: 36.9 — в шуме ±15%). CPU: workers 82.8%,
+  C2 20.1%, cover=49.1%, margin_fills=100 live, margin_fill_cpu=5.4.
+- M6 (+WARM_ARM=1 SETTLE=15): 28.87 (cont-167: 30.1 ✓ воспроизводим),
+  C2 8.0%, cover=47.5% — половина стены = ожидания каскадов.
+
+### КОРНЕВАЯ НАХОДКА: cover-stage стейджинг был no-op ВСЕГДА в cold
+- CoverStage.attempt() dispatch'ил через ChunkTaskScheduler.
+  beginChunkLoadForNonFullSync (mBegin). Декомпиляция paper-26.3.jar
+  (vineflower, ChunkTaskScheduler/NewChunkHolder/ChunkHolderManager):
+  **mBegin возвращает false при chunkHolder == null** — а у virgin margin
+  чанка холдера НЕТ → give-up after 25 ticks, ss/biomes/terrain = 0 staged.
+- scheduleChunkLoad (путь directArm) имеет ТОТ ЖЕ no-op: holder==null →
+  scheduled=false → callback(null) → self-removing CHUNK_LOAD ticket
+  снимается ДО того, как regionizer материализует холдер → net zero.
+  Проверено probe-скриптами: после cruscover holder 2995,3005 = NULL
+  (LOW и HIGHEST приоритеты, 28s ожидания), chunks= заморожен.
+- Волна залпа (crusschedarm) генерит НЕ через свои цепочки (они тоже
+  no-op на virgin!), а через **FULL_POLL**: его ServerLevel.getChunk(x,z) —
+  БЛОКИРУЮЩИЙ вызов, managedBlock тянет чанки с worker-параллелизмом
+  (schedarmstat full=576/576, "[schedarm] FULL wall=20968ms" == volley wall).
+
+### ФИКС: двухфазный ticket-based staging (CoverStage.java)
+- Фаза 1: PERSISTENT ticket ChunkHolderManager.addTicketAtLevel(CHUNK_LOAD,
+  x, z, getTicketLevel(status), id) — vanilla forceload-механика; тикет
+  НЕ снимается → propagation материализует холдер (probe: ticketLevel
+  35/38 у маргинов ✓).
+- Фаза 2: beginChunkLoadForNonFullSync(x, z, status, PRIO) — холдер уже
+  не null → gen-задача назначается (probe: margin-r1 genStatus=terrain,
+  margin-r5 genStatus=structure_starts, chunks= 225→433 за ~4s).
+- releaseStaged() снимает тикеты по завершении окна (FULL_POLL completion);
+  reset() больше не затирает dispatch-состояние (crusgenstats reset идёт
+  МЕЖДУ стейджингом и армом); async re-arm того же rect (crusgenstats
+  window → onWindowArmed) больше не пере-ticket'ит mid-volley.
+- NEW rcon: crusholderstat <cx> <cz> — raw NewChunkHolder state
+  (genStatus/fullStatus/ticketLevel/genTask) для диагностики.
+- probe-скрипты: scripts/stage_probe.sh, scripts/probe4.sh.
+- honestность: interior (ring-0) НЕ стейджится в async-режиме — окно
+  остаётся virgin; маргины вне меряемого окна; CV- lane существовал в
+  протоколе с cont-162 (был мёртв — фикс даёт ему заявленную семантику).
+
+### Итерации (576-чанк окно, честный wall)
+- A1 (DEEP ring1-3→SS + sleep3): 30.82 — no-op, подтвердило мёртвость.
+- A2 (mSchedLoad dispatch + poll): 31.42 — но-оп (self-removing ticket).
+- A3 (двухфазный поллинг): 29.74 — всё ещё no-op → пошёл в декомпил.
+- A4 (ticket staging, SG=2): **26.00** — margin_fills=0, fill_skip=0,
+  deco_tail 700→182ms, native 11.1→9.6.
+- A5 (SG=4 crussyncwaves2 + staging): **22.24 / re-run 21.56** — ramp
+  2091/2031ms, deco_tail 3.8-4.0s (хвост волн), maxconc=1.
+- A6 (A5 + WN_WARM=47 48×48 warmup): 22.62 — в шуме, C2 8.2% не убирается
+  большим warmup в SG=4 → отброшено.
+
+### Итог cold-кампании
+- cont-166 baseline 59.56 → **21.6-22.2 ms/ch (−63%)**; cont-167 M2 36.9 → −40%.
+- Дальше по декомпозиции A5: fill 9.2 (slice 5.25+material 2.55) + deco
+  4.8 + status-chain/light/serialization ~10 CPU-ms/ch; workers 60%
+  утилизации 2 ядер (волны сериализованы maxconc=1, deco_tail 4s).
+- Следующие фронты: deco_tail-параллелизм (crussyncwaves2 wave overlap),
+  material batch-cache (Rust), column-collapse slice; 1ms cold на 2 ядрах
+  физически недостижим (пол fill ~4.5ms/ch), нужен ≥8 ядер.
+- releaseStaged в SG=4 не вызывается (FULL_POLL только в directArm) —
+  тикеты живут до стопа сервера; на измерение не влияет (после span),
+  hygiene: перенести в waves2-completion при следующей итерации.
