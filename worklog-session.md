@@ -9134,3 +9134,15 @@ deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (н�
 - rebuild verification: cargo release + javac из восстановленных исходников,
   сравнение с cont165 артефактами (функциональная эквивалентность).
 - parity-гейты не тронуты: артефакты бит-те же, что в коммите cont-165.
+
+### cont-166b: rebuild verification — замкнутый цикл
+- cargo build --release (fat LTO): OK за 6m37s после чистки registry (cargo fetch
+  280s; registry от рецикла был битый). 36/36 JNI-экспортов совпадают с cont165 .so.
+- plugin/build.sh (javac, paper-api 26.3.build.222-stable): OK, CrusstyGen.jar
+  158001B (размер == cont165). Биты jar/.so отличаются (zip-ts/LTO drift) —
+  проверка функциональной эквивалентности гонкой.
+- **Fresh-stack honest re-measure (SG=1 PW=1 WR=0, 2 ядра, WT=8): wall=4ms,
+  per-chunk=0.03ms на 144** — внутри cont-165 диапазона 3-14ms/0.02-0.10.
+  Цикл "sources → build → honest numbers" замкнут.
+- Push: cont-166 → PLANETA9091/c-chunkky (канон, 8c7feb7..1537904b) + зеркало
+  x7717/c-faster (created). CI верdict (filllight pair + surface gates) по push.
