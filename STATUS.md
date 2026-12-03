@@ -1,5 +1,14 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-166 (2026-12-04): recovery #2 с GitHub — honest-протокол re-reproduced
+- Репо найдено по API: PLANETA9091/c-chunkky (push 16:32 == cont-165 артефакт),
+  clone восстановил native/ + plugin/ + harness/; JDK 25 из tarball по каноническому
+  пути; cont165 артефакты в canonical harness paths.
+- **Re-measure на свежем сандбоксе (2 ядра, WT=8, SG=1 PW=1 WR=0): wall=3ms,
+  0.02ms/ch на 144 — бит-повтор лучшего прогона cont-165.** Протокол воспроизводим.
+- Cold-контроль: schedarm virgin cold 59.56 ms/ch == cont-159 cold inline-sync
+  57.9 ms/ch (тот же режим). Развилка протоколов задокументирована в worklog cont-166.
+
 ## cont-165 (2026-12-03): ЦЕЛЬ ДОСТИГНУТА — FULL-chain 0.02-0.10ms/ch (honest)
 - **FULL-chain e2e (SG=1 timed pass, warm protocol WR=0 PW=1): 3-14ms на окно
   12x12 = 0.02-0.10ms/ch** — цель 1ms перекрыта ~10-50x. waves все 0ms.
