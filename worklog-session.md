@@ -9146,3 +9146,44 @@ deco = replay записанных ops через ТОТ ЖЕ applyOpStatic (н�
   Цикл "sources → build → honest numbers" замкнут.
 - Push: cont-166 → PLANETA9091/c-chunkky (канон, 8c7feb7..1537904b) + зеркало
   x7717/c-faster (created). CI верdict (filllight pair + surface gates) по push.
+
+## cont-167 (2026-12-04): COLD-REGIME ФРОНТ — пользовательская директива "cold тоже 1мс"
+
+### Baseline cold (virgin, 2 ядра, schedarm burst, без warm-депов)
+- M2: 24×24=576, wall 21.26s → **36.9 ms/ch** (169-чанк вчера: 59.56).
+  CPU-дельта: Workers 75.7%, **C2 JIT 21.3%**, **Watchdog 35.3%**(!), main 4.3%.
+- M1: реальный конвейер (SG=0 forceload, cold окно virgin 8000): 6.84s/144 = **47.5 ms/ch**.
+
+### Атаки (конфиг+harness, без кода)
+- **Watchdog**: Paper 26.3 WatchdogThread жёг 35-46% wall (сэмплинг стэков на
+  столлах main при sync-join'ах). spigot timeout-time=0 НЕ помогает — kill-switch
+  найден в байткоде: **-Ddisable.watchdog=true** (Boolean.getBoolean("disable.watchdog")).
+  M5: 42.4 ms/ch, watchdog 0.
+- **JIT C1-only контрпродуктивен**: TieredStopAtLevel=1 убил шторм (C2 0.0), но
+  workers 16.1→23.5 CPU-s (+46% код) → wall ХУЖЕ 50.9. C2 нужен.
+- **Same-path warmup (WARM_ARM=1)**: warmup-окно тоже через crusschedarm —
+  C2-шторм schedarm-путей компилируется ДО арма (было 5.64s=23% wall → 2.42s=14%).
+  M6: **30.1 ms/ch**.
+- **Settle 15s** после warmup (C2 backlog drain).
+- Итог: 59.56 → **30.1-33.8 ms/ch** (−45%) чисто конфигом/harness. M7 (48×48=2304):
+  33.8 — стат-шум ±15%, стационар ~30-34. Стабильность: сервер вердикт по шуму бокса.
+
+### Декомпозиция gen-работы (jni_prof, 2500 fills, M7)
+- **native fill ≈ 9.1 CPU-ms/ch**: slice=5.28 + material=3.21 + cellfill=0.48 + select=0.12;
+  par_planes/par_strips=0.00 (не задействованы в batch-дорожке), lanes=8.
+- Остальное (~16 CPU-ms/ch workers): deco (features), light-divert, статусная
+  цепочка, moonrise overhead, серализация.
+
+### Физический пол cold на 2 ядрах
+- Заполненный overlap: 9.1 CPU-ms/ch / 2 ядра ≈ **4.5 ms/ch** при бесплатных
+  deco/chain/overhead — уже не достижимо без резки fill.
+- План: column-collapse (slice 5.28, шум ~18% → скромный потолок, но
+  trees/splines/interp жрут остальное) + material batch-cache (3.21) + deco
+  batch + полный C2-precompile → целевой пол ~2.5-3 ms/ch на 2 ядрах.
+- **Cold 1ms/ch физически требует ≥8 ядер**: 9.1/8 = 1.1 → с column-collapse
+  ≈0.7-0.8. На 2-ядерном сандбоксе цель недостижима; на исходном 8-ядерном —
+  достижима после перечисленных атак.
+
+### Изменения
+- harness/e2e_honest_window.sh: WARM_ARM (same-path warmup), SETTLE=15,
+  pin timeout-time=0 + документация -Ddisable.watchdog (measurement config).

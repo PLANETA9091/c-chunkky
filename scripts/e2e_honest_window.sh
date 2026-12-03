@@ -20,6 +20,10 @@ pkill -9 -f "paper.jar nogui" 2>/dev/null; sleep 2
 # seed) — the honest-window cycle pins ITS port so the rcon lane always
 # answers 25576 regardless of what ran before.
 sed -i 's/^rcon\.port=.*/rcon.port=25576/' server.properties
+# cont-167 cold-regime measurement config (disclosed): watchdog off (26.3
+# WatchdogThread burns 35-46% of wall sampling stalled main on 2 cores;
+# kill-switch = -Ddisable.watchdog + spigot timeout-time 0).
+sed -i 's/^\(\s*\)timeout-time:.*/\1timeout-time: 0/' spigot.yml
 
 cp "$REPO/plugin/CrusstyGen.jar" plugins/CrusstyGen.jar
 if [ "${SKIP_SETUP:-0}" != "1" ]; then
@@ -92,7 +96,14 @@ if [ "${WR:-0}" = "2" ]; then
   done
   echo "--- warmup rect prewarmed after ${i} polls ---"
 fi
-$RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
+if [ "${WARM_ARM:-0}" = "1" ] && [ "${SG:-0}" = "2" ]; then
+  # cont-167: same-path warmup — arm the warmup rect via crusschedarm too, so
+  # the schedarm code shapes get C2-compiled BEFORE the measured burst (else
+  # the storm lands ON the burst: measured 5.6s = 23% of wall).
+  $RCON "crusschedarm $WX1 $WZ1 $WN" >/dev/null
+else
+  $RCON "forceload add $((WX1*16)) $((WZ1*16)) $(((WX1+11)*16+15)) $(((WZ1+11)*16+15))" >/dev/null
+fi
 for i in $(seq 1 300); do
   c=$(chunk_count)
   [ -n "$c" ] && [ "$c" -ge 150 ] 2>/dev/null && break
