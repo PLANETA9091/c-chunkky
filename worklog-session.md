@@ -9458,3 +9458,63 @@ batch-cache + deco upcall batching. Фактически найдено и ис�
 - Остаток headroom для cold на 2 ядрах: ~15-25% CPU (deco-ядра скалярной
   ванильной семантики + микро-оптимизации slice) → реалистичный потолок
   ~10-11.5 ms/ch; каждый следующий ms/ch экспоненциально дороже.
+
+
+## cont-171 (2026-12-05): colYi — generalized y-invariant column memo + восстановление #4; honest pair OFF 13.31 -> ON 13.00 (TERRAIN-волна -8.3%)
+
+Директива пользователя: «ну так делай» (продолжение «перепиши что еще не на
+расте и чтобы было быстрое, даже слишком» → фронт cont-170 «Дальше»: slice
+column-collapse / fd-tree planes deep opt).
+
+### Восстановление #4 (рецикл песочницы)
+- c-faster снесён → re-clone канона (a1f33e8 cont-170 addendum). JDK из
+  tar.gz; cargo/rustc прокси в CARGO_HOME/bin СНЕСЕНЫ — восстановлены копией
+  из toolchains/stable-*/bin (symlinks запрещены; в scripts/env.sh добавлен
+  авто-restore-блок) + TC_LIB в LD_LIBRARY_PATH (rustc без него не грузится).
+- cargo registry битый (jni-sys "failed to find in path source") → rm -rf
+  registry + fetch (~280s). relfast-профиль: инкрементальная сборка 27-49s.
+- plugin/CrusstyGen.jar восстановлен из server263/plugins (165719B == cont-170).
+
+### Sanity
+- cargo test --relfast --lib 102/102; dpperf (merged-сет /tmp/dpx, merge_dpx.py
+  2194 файлов): p50 5.62 -> 4.7-5.4 (бокс-шум); honest e2e baseline
+  (SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=30, 2 ядра): 13.10 — band
+  cont-170 12.72-13.01 подтверждён на relfast-.so.
+
+### colYi: generalized y-invariant column memo
+- dpanatomy (пак-путь): arena 572 узлов; slot0 (final_density) plane eval
+  635.5µs/plane из ~752µs всех слотов (84%); y-variant 301 узлов, col-cached
+  29 (только Cache2d/FlatCache). Wrapper-цепи (MulOrAdd/Clamp/Mapped/Ap2/
+  RangeChoice над col-cached входами, 2D Noise/ShiftedNoise) пересчитывались
+  на КАЖДЫЙ y-батч колонки (~11x при G=8).
+- РЕАЛИЗАЦИЯ (density.rs + nochunk.rs): compute_col_caches выдаёт второй
+  индекс yi_idx (все state==2 не-Const не-Cache2d узлы, независимая
+  нумерация); BatchMemo::yicol (1-слотовый entry на узел, per-plane
+  lifetime, (x,z)-ключ); hook в eval_batch_uncached: uniform-(x,z) батч →
+  hit = broadcast (bit-exact), miss = compute + проверка lane-uniformity
+  bit-exact + store. Kill-switch CRUS_COLYI=0; harness passthrough CYI=.
+- ПАРИТЕТ: 102/102 lib; fill263golden BIT-EXACT 129438 строк (blocks+marks)
+  против reference/oracle263_fill.txt.
+- CENSUS (CRUS_H6_DIAG): вызовы шума срезаны ~10x (continentalness ~200 →
+  3.4 вызова/филл; сводная noise-CPU 2.70 → ~0.29ms/fill) — colYi бьёт
+  именно по повторным вычислениям.
+
+### Честный e2e pair (576-окно, 2 ядра, одинаковый relfast-.so, watchdog off)
+- OFF (CRUS_COLYI=0): 7.908s = 13.31 ms/ch, waves=[TERRAIN 4361 | FEATURES
+  7440 | LIGHT 7519 | FULL 7550].
+- ON (colYi): 7.775s = 13.00 ms/ch (-2.3%), waves=[TERRAIN 4000 | FEATURES
+  7210 | LIGHT 7269 | FULL 7389] — TERRAIN-волна -8.3% (fill-чувствительная
+  фаза). В бокс-шуме по total, но направленно положительно; dpperf A/B ON
+  4.65-4.91 vs OFF 4.69-4.75 (нейтрал — wall в dpperf не noise-bound).
+- ПРИНЯТО (default ON): bit-exact, golden PASS, срез CPU шума реален.
+
+### Ключевой инсайт итерации
+- Срез slice-CPU (~2.4ms/fill шума) поглощается зависимостными пузырями
+  moonrise (утилизация 55-58% — cont-169): wall чувствителен к КРИТИЧЕСКОМУ
+  пути чанк-цепи (strips material + deco + serve), не к перекрываемому
+  plane-CPU. Дальнейшие рычаги по данным:
+  (1) material fallback: row4 fast-path НЕ взводится на 26.3 пак-пути
+      (row4=0.54ms, fallback ~1.7ms/fill — per-block material-rule DF);
+  (2) deco: freeze_top_layer 638ms/484 чанков = 1.32ms/ch = 9x следующего
+      (trees_plains 0.15ms/ch) — пер-колонная surface-логика;
+  (3) blend 0.24ms/fill (post-colYi) — 41 col-вызов × 5.8µs.

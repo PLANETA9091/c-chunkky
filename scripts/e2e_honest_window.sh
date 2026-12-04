@@ -53,6 +53,7 @@ CRUS_DECO_CACHE="${DC:-$([ "${WR:-0}" = "1" ] && echo 1 || echo 0)}" \
 CRUS_DECO_CACHE_FILE="${DCF:-}" \
 CRUS_COVER_PRIO="${CP:-}" CRUS_DECO_SKIP_RING="${SKR:-}" CRUS_FILL_MARGIN_LIGHT="${FML:-}" \
 CRUS_COVER_INTERIOR="${CI:-}" \
+CRUS_COLYI="${CYI:-}" \
 CRUS_PREFETCH="${PF:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &

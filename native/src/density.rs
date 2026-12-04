@@ -374,6 +374,17 @@ pub struct Compiled {
     pub col_idx: Vec<u32>,
     /// Number of assigned column-cache slots (size of BatchMemo col storage).
     pub col_count: u32,
+    /// cont-171 colYi: generalized y-invariant column slot per arena node
+    /// (independent numbering, separate 1-entry storage in BatchMemo::yicol).
+    /// Every node the compile-time walk proved y-invariant (state==2) that
+    /// is not a trivial Const and not already a Cache2d/FlatCache col slot.
+    /// The node's value is a pure function of (x, z): uniform-(x, z) batches
+    /// of one column (the plane/col paths) share it, so first-compute +
+    /// per-column reuse is bit-exact (the store path verifies lane-uniformity
+    /// bit-exactly before broadcasting).
+    pub yi_idx: Vec<u32>,
+    /// Number of colYi slots (size of BatchMemo yicol storage).
+    pub yi_count: u32,
     /// Per-Interpolated-slot y-range constants: Some((lo, hi, c)) when the
     /// wrapped child is a RangeChoice whose input is the vanilla "minecraft:y"
     /// identity gradient and whose out-of-range branch is a constant — the
@@ -1202,7 +1213,8 @@ impl Env {
             })
             .collect();
         // column-cache slots for y-independent Cache2d/FlatCache subtrees
-        let (col_idx, col_count) = compute_col_caches(&c.arena);
+        // (+ cont-171 colYi: generalized y-invariant slots)
+        let (col_idx, col_count, yi_idx, yi_count) = compute_col_caches(&c.arena);
         // per-slot y-range constants (RangeChoice over the y identity)
         let interp_slot_y_const = c
             .interp_children
@@ -1221,6 +1233,8 @@ impl Env {
             interp_children: c.interp_children,
             col_idx,
             col_count,
+            yi_idx,
+            yi_count,
             interp_slot_y_const,
             node_y_upper_const,
         }
@@ -1415,7 +1429,7 @@ fn compute_y_upper_consts(arena: &[WKind]) -> Vec<Option<(f64, YUpperConst)>> {
 /// ShiftedNoise iff y_scale==0 and all three shift inputs are invariant;
 /// everything touching y directly (OldBlendedNoise, YClampedGradient,
 /// WeirdScaledSampler, Spline, Interpolated, EndIslands) is variant.
-fn compute_col_caches(arena: &[WKind]) -> (Vec<u32>, u32) {
+fn compute_col_caches(arena: &[WKind]) -> (Vec<u32>, u32, Vec<u32>, u32) {
     // 0 = unknown, 1 = in progress, 2 = y-invariant, 3 = y-variant
     let mut state = vec![0u8; arena.len()];
     let mut col_idx = vec![u32::MAX; arena.len()];
@@ -1532,7 +1546,26 @@ fn compute_col_caches(arena: &[WKind]) -> (Vec<u32>, u32) {
             state[iu] = if yinv { 2 } else { 3 };
         }
     }
-    (col_idx, next_slot)
+    // cont-171 colYi: generalized y-invariant column slots. Every node the
+    // walk proved y-invariant (state==2) that is neither a trivial Const nor
+    // an already-slotted Cache2d/FlatCache earns a slot in yi_idx. The
+    // wrapper chains (MulOrAdd/Clamp/Mapped/Ap2/RangeChoice over col-cached
+    // inputs, 2D Noise/ShiftedNoise leaves) were previously re-evaluated on
+    // EVERY y-batch of a column (~11x per column at G=8); with a slot they
+    // compute once per column. Bit-exact: same inputs, same lane-identical
+    // arithmetic, lane-uniformity verified at store time.
+    let mut yi_idx = vec![u32::MAX; arena.len()];
+    let mut yi_slot = 0u32;
+    for i in 0..arena.len() {
+        if state[i] == 2
+            && col_idx[i] == u32::MAX
+            && !matches!(arena[i], WKind::Const(_))
+        {
+            yi_idx[i] = yi_slot;
+            yi_slot += 1;
+        }
+    }
+    (col_idx, next_slot, yi_idx, yi_slot)
 }
 
 /// The "minecraft:terrain" XoroshiroRandomSource for the given worldgen seed:
@@ -1749,6 +1782,12 @@ pub struct BatchMemo<const N: usize> {
     /// node (slot = Compiled::col_idx[node]). Valid across the whole plane
     /// eval — the memo is created per plane, so entries never go stale.
     col: Box<[Cell<ColEntry>]>,
+    /// cont-171 colYi: one entry per generalized y-invariant node (slot =
+    /// Compiled::yi_idx[node], independent numbering). Same lifetime and
+    /// correctness contract as `col` (created per plane, (x, z)-keyed).
+    yicol: Box<[Cell<ColEntry>]>,
+    /// colYi kill-switch snapshot (CRUS_COLYI=0 → off).
+    yi_on: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1805,12 +1844,22 @@ impl<const N: usize> BatchMemo<N> {
             value: vec![Cell::new([0.0; N]); n].into_boxed_slice(),
             serial: Cell::new(0),
             col: Box::new([]),
+            yicol: Box::new([]),
+            yi_on: colyi_enabled(),
         }
     }
 
     /// Allocate column-cache storage for a plane eval (col_count slots).
     pub fn with_cols(mut self, cols: usize) -> Self {
         self.col = vec![Cell::new(ColEntry { ok: false, x: 0, z: 0, v: 0.0 }); cols]
+            .into_boxed_slice();
+        self
+    }
+
+    /// cont-171: allocate colYi storage (one 1-entry slot per y-invariant
+    /// node; Compiled::yi_count).
+    pub fn with_yicol(mut self, n: usize) -> Self {
+        self.yicol = vec![Cell::new(ColEntry { ok: false, x: 0, z: 0, v: 0.0 }); n]
             .into_boxed_slice();
         self
     }
@@ -2054,6 +2103,13 @@ fn slice_colpath_enabled() -> bool {
     *V.get_or_init(|| std::env::var("CRUS_SLICE_GENERIC").as_deref() != Ok("1"))
 }
 
+/// cont-171 colYi kill-switch: CRUS_COLYI=0 disables the generalized
+/// y-invariant column memo (default ON).
+fn colyi_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("CRUS_COLYI").as_deref() != Ok("0"))
+}
+
 #[inline]
 fn blended_batch_n<const N: usize>(
     blended: &[crate::noise::BlendedNoise],
@@ -2195,6 +2251,47 @@ impl Env {
         interp: &InterpState,
         memo: &BatchMemo<N>,
     ) -> [f64; N] {
+        // cont-171 colYi: generalized y-invariant column memo. The plane/col
+        // batch paths construct uniform-(x, z) batches; a compile-time proven
+        // y-invariant node is a pure function of (x, z), so its value is
+        // shared by every y-batch of the column (~11 batches at G=8): hit =
+        // broadcast (bit-exact), miss = compute + verify lane-uniformity
+        // bit-exactly + store. Mixed-(x, z) batches and the kill-switch fall
+        // through untouched.
+        if memo.yi_on && !memo.yicol.is_empty() {
+            let si = c.yi_idx[idx as usize];
+            if si != u32::MAX {
+                let s = si as usize;
+                let x0 = pts[0].x;
+                let z0 = pts[0].z;
+                let mut uniform = true;
+                for l in 1..N {
+                    if pts[l].x != x0 || pts[l].z != z0 {
+                        uniform = false;
+                        break;
+                    }
+                }
+                if uniform {
+                    let e = memo.yicol[s].get();
+                    if e.ok && e.x == x0 && e.z == z0 {
+                        return [e.v; N];
+                    }
+                    let v = self.eval_batch_recurse(c, idx, pts, mode, interp, memo);
+                    let v0 = v[0].to_bits();
+                    let mut same = true;
+                    for l in 1..N {
+                        if v[l].to_bits() != v0 {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if same {
+                        memo.yicol[s].set(ColEntry { ok: true, x: x0, z: z0, v: v[0] });
+                    }
+                    return v;
+                }
+            }
+        }
         let i = idx as usize;
         if memo.stamp[i].get() == memo.key() {
             return memo.value[i].get();

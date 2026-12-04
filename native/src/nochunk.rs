@@ -1061,7 +1061,8 @@ impl<'e> ChunkGen<'e> {
                 seen.into_iter().collect()
             },
             prelim_memo: crate::density::BatchMemo::new(compiled.arena.len())
-                .with_cols(compiled.col_count as usize),
+                .with_cols(compiled.col_count as usize)
+                .with_yicol(compiled.yi_count as usize),
             prelim_use_batch: true,
             prelim_cal_scans: 0,
             prelim_batch_ns: 0,
@@ -2090,7 +2091,8 @@ impl<'e> ChunkGen<'e> {
             cellfill_rows8: vec![0.0; self.cellfill_rows8.len()],
             cellfill_slots: self.cellfill_slots.clone(),
             prelim_memo: crate::density::BatchMemo::new(self.compiled.arena.len())
-                .with_cols(self.compiled.col_count as usize),
+                .with_cols(self.compiled.col_count as usize)
+                .with_yicol(self.compiled.yi_count as usize),
             prelim_use_batch: self.prelim_use_batch,
             prelim_cal_scans: self.prelim_cal_scans,
             prelim_batch_ns: self.prelim_batch_ns,
@@ -3642,7 +3644,9 @@ impl<'e> ChunkGen<'e> {
         hi: usize,
         out: &mut [f64],
     ) {
-        let mut memo = BatchMemo::<G>::new(compiled.arena.len()).with_cols(compiled.col_count as usize);
+        let mut memo = BatchMemo::<G>::new(compiled.arena.len())
+            .with_cols(compiled.col_count as usize)
+            .with_yicol(compiled.yi_count as usize);
         let mut pts = [Pt { x: 0, y: 0, z: 0 }; G];
         let mut p = lo;
         while p < hi {
@@ -3787,7 +3791,8 @@ impl<'e> ChunkGen<'e> {
         // plane; its Cache2d col entries are world-keyed so they still dedup
         // across the plane's 5 columns AND across columns of the same fill)
         let mut memo = crate::density::BatchMemo::<G>::new(self.compiled.arena.len())
-            .with_cols(self.compiled.col_count as usize);
+            .with_cols(self.compiled.col_count as usize)
+            .with_yicol(self.compiled.yi_count as usize);
         let interp = crate::density::InterpState::new(
             self.compiled.interp_slots,
             self.cell_count_xz,
@@ -5556,7 +5561,9 @@ impl<'e> ChunkGen<'e> {
         interp: &InterpState,
         out: &mut [f64],
     ) {
-        let memo = BatchMemo::<G>::new(compiled.arena.len()).with_cols(compiled.col_count as usize);
+        let memo = BatchMemo::<G>::new(compiled.arena.len())
+            .with_cols(compiled.col_count as usize)
+            .with_yicol(compiled.yi_count as usize);
         let y_batch = y_total & !(G - 1); // groups of G
         for i in 0..=cell_count_xz {
             let corner_z = (first_cell_z + i as i32) * cw;
