@@ -94,7 +94,17 @@ public final class SyncGen {
          int var17 = (Integer)var9.invoke(null, ChunkStatus.LIGHT);
          byte var18 = 1;
          Method var20 = var5.getClass().getMethod("getChunk", int.class, int.class, ChunkStatus.class, boolean.class);
-         if (WARM_DONE.get() == 0L) {
+         // cont-169 burst mode (default): single-burst pipelined volley. All four
+         // ticket layers arm AT ONCE — moonrise pulls the dependency graph with
+         // natural pipelining (chunk N's FEATURES runs while chunk M's TERRAIN
+         // fills), no wave barriers. The legacy dep-warmup (ring8 blocking
+         // getChunks on MAIN, 2-35s INSIDE the measured span) is redundant in
+         // burst mode: the burst tickets pull exactly the deps the interior
+         // chains need (ring1-2 margins to TERRAIN/BIOMES/… levels) with worker
+         // parallelism, instead of 3876 serialized main-thread round-trips.
+         // CRUS_WAVES_BURST=0 falls back to the legacy sequential waves.
+         boolean burst = !"0".equals(System.getenv("CRUS_WAVES_BURST"));
+         if (!burst && WARM_DONE.get() == 0L) {
             runOnMain(() -> {
                try {
                   long var5x = warmupDeps(var5, var20, var1, var2, var3);
@@ -112,6 +122,67 @@ public final class SyncGen {
          int[] var26 = new int[]{var15, var16, var17, 31};
          int[] var27 = new int[]{(var3 + 1) * (var3 + 1), (var3 + 1) * (var3 + 1), (var3 + 3) * (var3 + 3), (var3 + 1) * (var3 + 1)};
 
+         if (burst) {
+            // cont-169: one main-thread pass arms ALL ticket layers (same ticket
+            // SETS as the legacy 4 waves — 4 levels x rect+ring1 FORCED — only
+            // the timing changes: barriers removed, dependency order enforced by
+            // moonrise's own chunk-status graph).
+            LOG.info("[waves2] burst mode: all 4 ticket layers armed at once (pipelined, no wave barriers, no dep-warmup)");
+            runOnMain(() -> {
+               try {
+                  for (int lv : var26) {
+                     for (int zx = -var18; zx <= var3 + var18; zx++) {
+                        for (int zz = -var18; zz <= var3 + var18; zz++) {
+                           var6.invoke(var5, TicketType.FORCED, new ChunkPos(var1 + zz, var2 + zx), lv);
+                        }
+                     }
+                  }
+               } catch (Exception var9x) {
+                  LOG.warning("[waves2] burst add failed: " + var9x);
+               }
+            });
+            long burstStart = System.nanoTime();
+            int[] ready = new int[4];
+            boolean[] doneW = new boolean[4];
+            long deadline = System.currentTimeMillis() + 120000L;
+            while (System.currentTimeMillis() < deadline) {
+               int tC = 0;
+               int fC = 0;
+               int lC = 0;
+               int uC = 0;
+               for (int gz = -1; gz <= var3 + 1; gz++) {
+                  for (int gx = -1; gx <= var3 + 1; gx++) {
+                     Object h = var53.invoke(var52, var1 + gx, var2 + gz);
+                     if (h == null) continue;
+                     if (var55.invoke(h, var25[2]) != null) lC++;
+                     boolean inner = gz >= 0 && gz <= var3 && gx >= 0 && gx <= var3;
+                     if (!inner) continue;
+                     if (var55.invoke(h, var25[0]) != null) tC++;
+                     if (var55.invoke(h, var25[1]) != null) fC++;
+                     if (var55.invoke(h, var25[3]) != null) uC++;
+                  }
+               }
+               ready[0] = tC;
+               ready[1] = fC;
+               ready[2] = lC;
+               ready[3] = uC;
+               long nowN = System.nanoTime();
+               for (int i = 0; i < 4; i++) {
+                  if (!doneW[i] && ready[i] >= var27[i]) {
+                     doneW[i] = true;
+                     var23[i] = (nowN - burstStart) / 1000000L;
+                  }
+               }
+               if (doneW[3]) break;
+               Thread.sleep(10L);
+            }
+            if (!doneW[3]) {
+               LOG.warning("[waves2] burst TIMEOUT full=" + ready[3] + "/" + var27[3]
+                  + " per-status=" + java.util.Arrays.toString(ready)
+                  + " targets=" + java.util.Arrays.toString(var27));
+               return;
+            }
+         } else {
          for (int var28 = 0; var28 < 4; var28++) {
             int var29 = var26[var28];
             runOnMain(() -> {
@@ -223,6 +294,7 @@ public final class SyncGen {
                return;
             }
          }
+         }
 
          int[] var56 = (int[])var26.clone();
          runOnMain(() -> {
@@ -239,6 +311,13 @@ public final class SyncGen {
             }
          });
          long var57 = (System.nanoTime() - var21) / 1000000L;
+         // cont-169 hygiene: release the persistent staging tickets on window
+         // completion (previously only directArm's FULL_POLL path did this).
+         try {
+            Class.forName("com.planeta.crussty.CoverStage")
+               .getMethod("releaseStaged").invoke(null);
+         } catch (Throwable var13x) {
+         }
          int var31 = (var3 + 1) * (var3 + 1);
          double var58 = (double)var57 / var31;
          LOG.info(

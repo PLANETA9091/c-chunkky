@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-11-29T11:15:00+00:00",
+ "updated": "2026-12-04 cont-169",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -580,6 +580,52 @@
     "ADJ adjacent-warmup FALSIFIED (holder interaction makes ramp worse)",
     "Instant-based tree timing too hot (polluted) — 24% corner-slots skip y-const, 76% walk fd tree"
    ]
+  },
+  {
+   "cont": "169",
+   "date": "2026-12-04",
+   "directive": "cold->warm transition 360% faster (user)",
+   "headline": "burst-конвейер: cold volley harness-wall 34.47 (cont-168 clean) -> 14.4-15.5 ms/ch (-58%, 2.35x) на 576 окне, 2 ядра",
+   "honesty": "стена исправлена: cont-168 plugin-wall 21.6-22.2 исключал in-span dep-warmup (2.1-35s, строил interior TERRAIN в harness-окне); cont-169 включает все внутренние работы",
+   "changes": [
+    "SyncGen.driveWaves2 burst-ветка: 4 слоя FORCED-тикетов одним runOnMain, один поллинг, completion-таймстампы; dep-warmup удалён (legacy: CRUS_WAVES_BURST=0)",
+    "CoverStage: CS>=6 staging ring1-2->LIGHT; META_INTERIOR env (но-оп)",
+    "harness: WARM_ARM=2/3 (отброшены), grep measured-rect, CI passthrough",
+    "releaseStaged() на waves2-completion (гигиена)"
+   ],
+   "decomposition": {
+    "workers_cpu_s": 9.5,
+    "fill": 3.9,
+    "deco": 2.9,
+    "light": 1.3,
+    "chain_serve": 1.4,
+    "c2_tax": 1.8,
+    "util_pct": 57,
+    "cpu_floor_ms_per_ch": 8.2
+   },
+   "rejected": [
+    "WARM_ARM=2 burst-path warmup (cache pollution, fills 83ms)",
+    "WARM_ARM=3 double warmup (deopt wave)",
+    "META_INTERIOR",
+    "WT=2",
+    "LN=8",
+    "SETTLE>30"
+   ],
+   "next": [
+    "Rust: slice column-collapse",
+    "Rust: material batch-cache",
+    "deco upcall batching -> target floor ~6-7 ms/ch @2 cores"
+   ],
+   "runs": {
+    "cont168_clean_harness": 34.47,
+    "burst_A1_cs2_settle15": 23.04,
+    "burst_A2_settle30": 21.25,
+    "burst_A4_cs6": 14.53,
+    "burst_A8_meta": 14.67,
+    "burst_A9_wt2": 14.38,
+    "final": 15.54,
+    "range": "14.38-15.54"
+   }
   }
  ],
  "session": {
@@ -590,7 +636,53 @@
    "deco tail ~300 + dripstone native (73 runs)",
    "N24 stall diagnosis -> large-window ramp/tail dilution",
    "CI 5ms path: planes -50% + ramp/tail -> ~6-8ms CI; 4-core native 5ms"
-  ]
+  ],
+  "cont169": {
+   "cont": "169",
+   "date": "2026-12-04",
+   "directive": "cold->warm transition 360% faster (user)",
+   "headline": "burst-конвейер: cold volley harness-wall 34.47 (cont-168 clean) -> 14.4-15.5 ms/ch (-58%, 2.35x) на 576 окне, 2 ядра",
+   "honesty": "стена исправлена: cont-168 plugin-wall 21.6-22.2 исключал in-span dep-warmup (2.1-35s, строил interior TERRAIN в harness-окне); cont-169 включает все внутренние работы",
+   "changes": [
+    "SyncGen.driveWaves2 burst-ветка: 4 слоя FORCED-тикетов одним runOnMain, один поллинг, completion-таймстампы; dep-warmup удалён (legacy: CRUS_WAVES_BURST=0)",
+    "CoverStage: CS>=6 staging ring1-2->LIGHT; META_INTERIOR env (но-оп)",
+    "harness: WARM_ARM=2/3 (отброшены), grep measured-rect, CI passthrough",
+    "releaseStaged() на waves2-completion (гигиена)"
+   ],
+   "decomposition": {
+    "workers_cpu_s": 9.5,
+    "fill": 3.9,
+    "deco": 2.9,
+    "light": 1.3,
+    "chain_serve": 1.4,
+    "c2_tax": 1.8,
+    "util_pct": 57,
+    "cpu_floor_ms_per_ch": 8.2
+   },
+   "rejected": [
+    "WARM_ARM=2 burst-path warmup (cache pollution, fills 83ms)",
+    "WARM_ARM=3 double warmup (deopt wave)",
+    "META_INTERIOR",
+    "WT=2",
+    "LN=8",
+    "SETTLE>30"
+   ],
+   "next": [
+    "Rust: slice column-collapse",
+    "Rust: material batch-cache",
+    "deco upcall batching -> target floor ~6-7 ms/ch @2 cores"
+   ],
+   "runs": {
+    "cont168_clean_harness": 34.47,
+    "burst_A1_cs2_settle15": 23.04,
+    "burst_A2_settle30": 21.25,
+    "burst_A4_cs6": 14.53,
+    "burst_A8_meta": 14.67,
+    "burst_A9_wt2": 14.38,
+    "final": 15.54,
+    "range": "14.38-15.54"
+   }
+  }
  },
  "current_best": {
   "metric": "FULL-chain e2e (SG=1 timed pass, honest warm protocol)",

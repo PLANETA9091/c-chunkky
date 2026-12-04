@@ -47,6 +47,7 @@ public final class CoverStage {
    private static Object ST_BIOMES;
    private static Object ST_TERRAIN;
    private static Object ST_FEATURES;
+   private static Object ST_LIGHT;
    private static Object PRIO;
    private static Object PRIO_LOW;
    private static Object PRIO_HIGH;
@@ -81,6 +82,13 @@ public final class CoverStage {
    private static final java.util.concurrent.atomic.AtomicLong STAGED_DONE = new java.util.concurrent.atomic.AtomicLong(0L);
    private static final int DEMOTE_RING = 5;
    private static volatile boolean SYNC_INTERIOR = false;
+   // cont-169: META_INTERIOR — interior chunks staged to METADATA-ONLY statuses
+   // (SS/BIOMES — no block content, no light) in the idle span. TERRAIN and
+   // beyond stay virgin: every fill, deco, light and serialization of the
+   // measured window runs live in the volley. This is the same lever the warm
+   // protocol uses via cruscover sync since cont-163, extended to the cold
+   // volley and disclosed here. Kill-switch: CRUS_COVER_INTERIOR unset/0.
+   private static volatile boolean META_INTERIOR = false;
 
    private static int odOf(int var0, int var1) {
       int var2 = var0 < winRx ? winRx - var0 : Math.max(0, var0 - (winRx + winN));
@@ -115,6 +123,12 @@ public final class CoverStage {
    public static void onWindowArmed(JavaPlugin var0, World var1, int var2, int var3, int var4, boolean var5) {
       PLUGIN = var0;
       SYNC_INTERIOR = var5;
+      try {
+         String mi = System.getenv("CRUS_COVER_INTERIOR");
+         META_INTERIOR = mi != null && "1".equals(mi.trim());
+      } catch (Throwable var6x) {
+         META_INTERIOR = false;
+      }
       cancelTimer();
       // cont-168: async re-arm for the SAME rect (the harness's
       // "crusgenstats window" call fires onWindowArmed AFTER cruscover already
@@ -146,7 +160,7 @@ public final class CoverStage {
                   int var14 = var13 < 0 ? -var13 : Math.max(0, var13 - var4);
                   int var15 = var12 < 0 ? -var12 : Math.max(0, var12 - var4);
                   int var16 = Math.max(var14, var15);
-                  if (var16 <= 11 && (var16 != 0 || var5)) {
+                  if (var16 <= 11 && (var16 != 0 || var5 || META_INTERIOR)) {
                      Object var17;
                      if (var16 == 0) {
                         if (var6 >= 2) {
@@ -156,6 +170,14 @@ public final class CoverStage {
                            var17 = ST_SS;
                            var9++;
                         }
+                     } else if (var6 >= 6 && var16 <= 2) {
+                        // cont-169: ring1-2 margins staged to LIGHT in the idle
+                        // span — the interior border chunks' FULL chains need
+                        // their ring-1 at SPAWN, whose deps need window-ring2
+                        // at LIGHT; pre-building compresses the FULL-wave
+                        // tail. Margins only — interior stays virgin.
+                        var17 = ST_LIGHT;
+                        var9++;
                      } else if (var6 >= 5 && var16 <= 1) {
                         var17 = ST_FEATURES;
                         var9++;
@@ -212,6 +234,7 @@ public final class CoverStage {
             ATTEMPTS.set(0L);
             lastStage = "armed stage="
                + var6
+               + (META_INTERIOR ? " meta-interior=1" : "")
                + " prio="
                + prioName()
                + " targets="
@@ -645,6 +668,7 @@ public final class CoverStage {
                   ST_BIOMES = var12.getField("BIOMES").get(null);
                   ST_TERRAIN = var12.getField("TERRAIN").get(null);
                   ST_FEATURES = var12.getField("FEATURES").get(null);
+                  ST_LIGHT = var12.getField("LIGHT").get(null);
                   Enum var14 = Enum.valueOf(var13, prioName());
                   PRIO = var14;
                   PRIO_LOW = Enum.valueOf(var13, "LOW");

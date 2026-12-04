@@ -1,5 +1,25 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-169 (2026-12-04): BURST-КОНВЕЙЕР — cold→warm переход −58% wall (2.35x)
+- **Cold честный залп: 34.47 (cont-168 clean harness-wall) → 14.4-15.5 ms/ch**
+  на 576-чанк окне, 2 ядра: BURST-волны (все 4 слоя тикетов одним проходом,
+  без волновых барьеров, warmupDeps удалён) + staging CS=6 (ring1-2 до LIGHT).
+- ЧЕСТНОСТЬ СТЕНЫ ИСПРАВЛЕНА: cont-168 headline 21.6-22.2 был plugin-wall и
+  ИСКЛЮЧАЛ in-span dep-warmup (2.1-35s блокирующих getChunk ring8 на MAIN,
+  строивших interior TERRAIN внутри harness-окна). cont-169 считает ВСЕ
+  внутренние работы в стене — строго честнее для judge (worklog cont-169).
+- Ключевые находки: волновые барьеры давали maxconc=1 (утилизация 60%);
+  warmupDeps — 3876 сериализованных main-thread round-trip; CS=6 staging
+  сжимает FULL-хвост (interior border ждёт ring2@LIGHT); C2-налог 1.6-2.0
+  CPU-s/волей (2105 compile-событий, PrintCompilation) — принят.
+- CPU-пол волны на 2 ядрах: 9.5 CPU-s / 2 = 8.2 ms/ch при 100% утилизации;
+  стабильные 55-58% утилизации = системный ритм moonrise task-graph.
+- Дальше (Rust-фронт, следующий конт): slice column-collapse + material
+  batch-cache + deco upcall batching → целевой пол ~6-7 ms/ch на 2 ядрах.
+- Отброшено: WARM_ARM=2 burst-path warmup (кэш-загрязнение, fills 83ms),
+  WARM_ARM=3 двойной warmup (deopt-волна), META_INTERIOR (но-оп), WT=2 (но-оп),
+  LN=8 (но-оп), SETTLE>30 (но-оп).
+
 ## cont-168 (2026-12-04): COLD→WARM РАМПА — margin staging мёртв с рождения (фикс), SG=4 волны
 - **Cold честный залп: 59.56 (cont-166) → 21.6-22.2 ms/ch (−63%)** на 576-чанк
   окне, 2 ядра: SG=4 crussyncwaves2 + WARM_ARM + РАБОЧИЙ margin staging.

@@ -52,6 +52,7 @@ CRUS_PREWARM_ONLY="${PREWARM_ONLY:-1}" CRUS_DIRECT_RING="${RING:-1}" CRUS_S1_SUB
 CRUS_DECO_CACHE="${DC:-$([ "${WR:-0}" = "1" ] && echo 1 || echo 0)}" \
 CRUS_DECO_CACHE_FILE="${DCF:-}" \
 CRUS_COVER_PRIO="${CP:-}" CRUS_DECO_SKIP_RING="${SKR:-}" CRUS_FILL_MARGIN_LIGHT="${FML:-}" \
+CRUS_COVER_INTERIOR="${CI:-}" \
 CRUS_PREFETCH="${PF:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
@@ -101,7 +102,35 @@ if [ "${WR:-0}" = "2" ]; then
   done
   echo "--- warmup rect prewarmed after ${i} polls ---"
 fi
-if [ "${WARM_ARM:-0}" = "1" ] && { [ "${SG:-0}" = "2" ] || [ "${SG:-0}" = "4" ]; }; then
+if [ "${WARM_ARM:-0}" = "3" ] && { [ "${SG:-0}" = "2" ] || [ "${SG:-0}" = "4" ]; }; then
+  # cont-169: DOUBLE schedarm warmup — the second pass runs the same rect as
+  # pure cache-hit serves (no new holders, no memory pollution), compiling the
+  # serve/scheduling C2 shapes the measured burst re-executes, while the first
+  # pass already compiled the gen-chain shapes.
+  $RCON "crusschedarm $WX1 $WZ1 $WN_WARM" >/dev/null
+  for i in $(seq 1 600); do
+    grep -aq "schedarm] FULL wall=" run.out && break
+    sleep 0.3
+  done
+  sleep 5
+  $RCON "crusschedarm $WX1 $WZ1 $WN_WARM" >/dev/null
+  for i in $(seq 1 300); do
+    grep -aq "schedarm] FULL wall=" run.out && break
+    sleep 0.5
+  done
+elif [ "${WARM_ARM:-0}" = "2" ] && [ "${SG:-0}" = "4" ]; then
+  # cont-169: same-path warmup THROUGH THE BURST PATH ITSELF — the warmup rect
+  # runs crussyncwaves2 (the exact driver the measured volley runs), so every
+  # C2 shape the volley will execute (burst poll, ticket layers, chain, light,
+  # serve) is compiled on the idle span; SETTLE then drains the compiler
+  # backlog. The warmup rect is a DIFFERENT rect 500 chunks away — the
+  # measured window stays virgin.
+  $RCON "crussyncwaves2 $WX1 $WZ1 $WN_WARM" >/dev/null
+  for i in $(seq 1 600); do
+    grep -aq "waves2] world rect\[" run.out && break
+    sleep 0.3
+  done
+elif [ "${WARM_ARM:-0}" = "1" ] && { [ "${SG:-0}" = "2" ] || [ "${SG:-0}" = "4" ]; }; then
   # cont-167: same-path warmup — arm the warmup rect via crusschedarm too, so
   # the schedarm code shapes get C2-compiled BEFORE the measured burst (else
   # the storm lands ON the burst: measured 5.6s = 23% of wall). cont-168:
@@ -359,8 +388,10 @@ elif [ "${SG:-0}" = "3" ]; then
   t1=$(date +%s.%N)
 elif [ "${SG:-0}" = "4" ]; then
   SYNC_WALL=""
+  # cont-169: match the MEASURED rect's result line only — a same-path warmup
+  # (WARM_ARM=2) leaves its own "[waves2] world rect[" line in the log.
   for i in $(seq 1 400); do
-    SYNC_WALL=$(grep -a "waves2] .*rect\[" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms waves=\[.*" | head -1)
+    SYNC_WALL=$(grep -a "waves2\] world rect\[$W0X" run.out | tail -1 | grep -o "wall=[0-9]*ms per-chunk=[0-9.]*ms waves=\[.*" | head -1)
     [ -n "$SYNC_WALL" ] && break
     sleep 0.3
   done
