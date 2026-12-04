@@ -9345,3 +9345,15 @@ CPU на 2 ядрах задокументирован (см. ниже). Раб�
 - CrusstyGen.jar 161061B (cont-169), libcrussty_chunkgen.so 8511600B (cont-168
   sources, 36/36 JNI — Rust не менялся в этой итерации).
 - Прогонов honest: baseline_clean, burst A1/A2/A3/A4/A5/A6/A7/A8/A9/final.
+
+### cont-169 addendum (форензика утилизации + последние но-опы)
+- A10 (jstack-сэмплер, 11 сэмплов в волей): workers 35 RUNNABLE / 53 WAITING;
+  WAITING = park в очереди задач (нет готовых задач) — честные зависимостные
+  пузыри moonrise task-graph, БЕЗ lock-блокировок. WT/FT не влияют (A9 14.38,
+  A11 FT=2 15.82 — strip-spawn overhead, rejected). Аномалия "3.2 runnable при
+  56% CPU" — смещение jstack-сэмплирования; CPUPROBE (per-thread /proc) точен.
+- Контрольный re-run (A10-конфиг): 9.70s = 16.36 — верх диапазона (боксовый
+  шум ±10%). Полный диапазон 7 clean-прогонов cont-169: 14.38-16.36, медиана ~15.0.
+- Пол волны подтверждён: fill 3.9 + deco 2.9 + light 1.3 + chain 1.4 CPU-s =
+  9.5 CPU-s → 8.2 ms/ch при 100% утилизации; cut fill/deco = Rust-кампания
+  следующего конта (slice column-collapse, material batch-cache, deco upcalls).
