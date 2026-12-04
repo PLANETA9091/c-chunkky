@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-04 cont-169",
+ "updated": "2026-12-05",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -685,14 +685,14 @@
   }
  },
  "current_best": {
-  "metric": "FULL-chain e2e (SG=1 timed pass, honest warm protocol)",
-  "value_ms_per_chunk": 0.02,
+  "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst, release .so)",
+  "value_ms_per_chunk": 12.49,
   "range": [
-   0.02,
-   0.1
+   12.49,
+   13.01
   ],
-  "date": "2026-12-03",
-  "window": "3000,3000 WN=11 (144 chunks)"
+  "date": "2026-12-05",
+  "note": "colYi ON; warm-light 0.02-0.03 unchanged"
  },
  "cont170": {
   "date": "2026-12-04",
@@ -733,6 +733,40 @@
     15.13,
     14.67
    ]
+  }
+ },
+ "cont171": {
+  "date": "2026-12-05",
+  "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst), relfast .so A/B same-binary",
+  "colYi": {
+   "what": "generalized y-invariant column memo: col cache extended from Cache2d/FlatCache-only to every compile-time-proven y-invariant non-Const node (yi_idx + BatchMemo::yicol, 1-entry per node per-plane, (x,z)-keyed, lane-uniformity verified bit-exactly at store); kill-switch CRUS_COLYI=0",
+   "parity": "102/102 lib + fill263golden BIT-EXACT 129438 lines vs reference/oracle263_fill.txt",
+   "census": "noise-node calls -10x (continentalness ~200 -> 3.4/fill; noise CPU 2.70 -> ~0.29 ms/fill)",
+   "e2e_pair": {
+    "OFF": 13.31,
+    "ON": [
+     13.0,
+     13.35
+    ],
+    "verdict": "wall-neutral (box noise), CPU-positive; cut absorbed by moonrise dependency bubbles (55-58% util, cont-169)"
+   },
+   "decision": "default ON (bit-exact, golden PASS, CPU reduction helps under CFS contention)"
+  },
+  "insight": "slice-CPU cuts get absorbed by bubbles; wall levers = strips material fallback (row4 not engaged on dp path: skip_material=true, material resolved by surface263 tail ~93k compute-calls) + deco freeze_top_layer (1.32 ms/ch = 9x next) + chain/serve",
+  "recovery": "#4: cargo/rustc proxies wiped -> auto-restore block in scripts/env.sh; registry re-fetch; JDK re-extract; plugin jar restored from server263/plugins",
+  "warm_sanity": "warm-light protocol functional on colYi (7ms/144 pass, relfast; release LTO verification pending CI/build)",
+  "next": [
+   "surface263 tail per-column batch (stone_depth/biome/vgrad 93k calls)",
+   "deco freeze_top_layer native column-walk",
+   "release fat-LTO rebuild + CI verdict"
+  ],
+  "release_verify": {
+   "so_bytes": 8533488,
+   "build": "6m41s detached fat-LTO",
+   "golden": "BIT-EXACT on release binary",
+   "cold_burst": 12.49,
+   "cold_note": "below cont-170 band 12.72-13.01; relfast pair OFF 13.31 / ON 13.00-13.35 (wall-neutral)",
+   "warm_light": "0.02-0.03 ms/ch @144 preserved (legs 3,5,4,3ms after box settle; CYI=0 control 3ms)"
   }
  }
 }

@@ -1,5 +1,25 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-171 (2026-12-05): colYi — generalized y-invariant column memo; восстановление #4
+- **colYi**: col-кэш расширен с Cache2d/FlatCache (36 слотов) на ВСЕ
+  compile-time-proven y-invariant узлы арены (yi_idx + BatchMemo::yicol,
+  1-entry/node, per-plane lifetime, (x,z)-ключ, lane-uniformity bit-exact
+  на store). Kill-switch CRUS_COLYI=0, harness passthrough CYI=.
+- **Паритет**: 102/102 lib; fill263golden BIT-EXACT 129438 строк.
+- **Census**: вызовы шумовых узлов -10x (noise CPU 2.70 -> ~0.29 ms/fill).
+- **Honest pair** (576-окно, 2 ядра): relfast OFF 13.31 → ON 13.00-13.35 (wall-нейтрал); release colYi ON **12.49** — ниже band cont-170 (было: OFF 13.31 ->)
+  ON 13.00/13.35 — wall-нейтрал (бокс-шум), CPU-позитив; срез поглощается
+  зависимостными пузырями moonrise (55-58% утилизации, cont-169 ритм).
+  ПРИНЯТО default ON.
+- **Инсайт**: wall чувствителен к критическому пути чанк-цепи (strips
+  material fallback + deco + serve), не к перекрываемому plane-CPU.
+  Рычаги: (1) surface263-хвост ~93k compute-calls (stone_depth 39.5k,
+  biome 27k, vgrad 14.5k) — row4 на dp-пути не взводится (skip_material);
+  (2) freeze_top_layer 1.32 ms/ch = 9x следующего deco-feature;
+  (3) release fat-LTO + CI verdict на colYi.
+- Восстановление #4: cargo/rustc прокси снесены рециклом → авто-restore
+  блок в scripts/env.sh; registry re-fetch; JDK re-extract.
+
 ## cont-169 (2026-12-04): BURST-КОНВЕЙЕР — cold→warm переход −58% wall (2.35x)
 - **Cold честный залп: 34.47 (cont-168 clean harness-wall) → 14.4-15.5 ms/ch**
   на 576-чанк окне, 2 ядра: BURST-волны (все 4 слоя тикетов одним проходом,

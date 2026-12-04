@@ -9518,3 +9518,16 @@ column-collapse / fd-tree planes deep opt).
   (2) deco: freeze_top_layer 638ms/484 чанков = 1.32ms/ch = 9x следующего
       (trees_plains 0.15ms/ch) — пер-колонная surface-логика;
   (3) blend 0.24ms/fill (post-colYi) — 41 col-вызов × 5.8µs.
+
+### cont-171 addendum: release-верификация (fat LTO, 6м41с detached) — финальные вердикты
+- Release .so 8533488B (colYi); fill263golden на release-бинарнике BIT-EXACT
+  (129438 строк).
+- **Cold burst (release, colYi ON): 12.49 ms/ch** — ниже band cont-170
+  12.72-13.01 (relfast-пары: OFF 13.31 / ON 13.00-13.35 — wall-нейтрал).
+- **Warm-light sanity (release, colYi ON): {11,7,8,3,5,4,3}ms → после
+  оседания бокса 3-5ms = 0.02-0.03 ms/ch @144** — исторический band
+  cont-165/166 НЕ ТРОНУТ. Первые ноги (7-11) = jitter свежих циклов после
+  холодных прогонов; CYI=0 контроль 3ms — регрессии нет.
+- Итог итерации: colYi принято default ON (bit-exact, golden PASS, noise
+  CPU -10x, cold 12.49 ≤ band, warm band цел). Следующий фронт:
+  surface263-хвост (93k compute-calls, VM-диспетч) + deco freeze_top_layer.
