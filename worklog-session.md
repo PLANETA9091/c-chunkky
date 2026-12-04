@@ -9357,3 +9357,83 @@ CPU на 2 ядрах задокументирован (см. ниже). Раб�
 - Пол волны подтверждён: fill 3.9 + deco 2.9 + light 1.3 + chain 1.4 CPU-s =
   9.5 CPU-s → 8.2 ms/ch при 100% утилизации; cut fill/deco = Rust-кампания
   следующего конта (slice column-collapse, material batch-cache, deco upcalls).
+
+
+## cont-170 (2026-12-04): ROOT-CAUSE layoutBulk short-overflow — bulk впервые работает целиком; 59.56 → 12.72-13.01 ms/ch (4.68x, +368%), мандат «360%» ВЫПОЛНЕН
+
+Директива пользователя: «перепиши что еще не на расте и что бы было быстрое,
+даже слишком». Campaign plan (PROGRESS.next): slice column-collapse + material
+batch-cache + deco upcall batching. Фактически найдено и исправлено то, чего
+никто не ждал: bulk-путь материализации был СЛОМАН С РОЖДЕНИЯ.
+
+### Восстановление после рецикла #3
+- c-faster снесён → re-clone канона (ac854a82 cont-169 addendum), JDK из
+  tar.gz, cargo registry re-fetch. jar/.so не в git: jar восстановлен из
+  server263/plugins (161254B == HEAD build, подтверждено пересборкой),
+  .so пересобран — 8511600B == recorded cont-169 размер (детерминированный LTO).
+
+### Профиль cont-169 (честный burst 576, CPUPROBE + jni_prof)
+- jni fill wall 30.45ms (inflated maxconc=8): slice 24.34 (79%) / material
+  4.09 (13%) / cellfill 0.40 / select 0.19 — подтвердило план кампании.
+- deco upcalls УЖЕ почти убиты (h=0; survive+other ~30k/волна) — upcall
+  batching не нужен. Java layout lane: layoutV1 12-16ms/ch wall (!!).
+
+### Pack lane (Rust): полный перенос materialization
+- native/src/pack.rs: pack_from_out — 24 секции → [mode, palCount, wordCount,
+  tickLen] + first-encounter палитра + 4-бит linear / globalBits global
+  слова + counters (nonAir/ticking/fluid/special) + ticking-позиции +
+  heightmap-слова (fused <=8 типов, 9-бит, literal port var44/var47/var49).
+- ffi.rs: fillBeardPack (beard+fill+pack одним JNI) + packSections (pack
+  над готовым out для DIRECT-hit); Java layoutPack = reflection-сборка
+  (singleton/linear/global/fallback paths) + mSetRawData heightmaps +
+  hmapVerify cross-check (rebuildHeightmaps re-run на verify-чанках,
+  расхождение = warning, self-heal).
+- Паритет ДОКАЗАН: verifyChunk (64 позиции × первые 256 чанков) PASS,
+  HMAP-MISMATCH=0, bulk=ok, layout 12.4 → 0.04 ms/ch.
+- НО волна: 12.8-15.1 → 16.5-17.9 ms/ch (5 clean runs pack vs pair A/B
+  legacy 14.61-15.13 на том же jar). Workers +1.8 CPU-s, deco +36%/чанк
+  (freeze_top_layer x2, planbio x4, snap-sec x2.3 — БРОСНАЯ: все deco-чтения).
+  CRUS_PACK_HMAP=0 не помог (17.33) — не heightmaps. Диагноз: JIT/deopt
+  интеракция новых Java-шейпов (layoutPack/buildPackTables/fillBeardPack
+  ветка в generateNoise) с C2-proфилем deco на 2 ядрах — workers делают ТУ
+  ЖЕ работу дороже (deopt→C1/interpreter). Rust-код тут ни при чём (Rust
+  pack 0.2ms/ch). РЕШЕНИЕ: CRUS_PACK=1 ОПТ-ИН (default OFF), код+цифры
+  оставлены — на 8+ ядрах может сыграть иначе.
+
+### ROOT-CAUSE: layoutBulk short-overflow (жил с рождения)
+- Стек-форензика (диагностический boot + forceload 16x16):
+  `ArrayIndexOutOfBoundsException: Index -32768 out of bounds for length
+  98304 at layoutBulk` — `short var14` (смещение секции): 8x4096=32768
+  переполняет Short.MAX_VALUE → var19=-32768 → var3[negative] → AIOOBE
+  на секции 8 КАЖДОГО чанка → catch → layoutV1-ремонт → bulkBroken.
+- «glob=8.0» в каждом статс-линии истории = ровно 8 секций до взрыва —
+  признак висел в логах неделями. Все «bulk» прогоны истории (включая
+  cont-169 headline) были layoutV1-repair + double-write overhead.
+- ФИКС: int var14/var19. Результат: bulk=ok ВСЮ СЕССИЮ, НОЛЬ AIOOBE,
+  все 9600 секций через bulk (mixed=3399 air=6201), layout 12.4 → 0.26
+  ms/ch, волна 14.61-15.13 → **12.79-13.01 ms/ch** (pair A/B, same jar).
+- Сопутствующие фиксы: ssbSnap snapshot-pairing (layoutBulk vs extendPalette
+  race длин), opaqueCache.clear() в extendPalette (латентный AIOOBE
+  rebuildHeightmaps при росте id-пространства), стек-форензика в catch.
+
+### Итоги (честный harness-wall, 576-окно, 2 ядра, watchdog off)
+- cont-166 baseline 59.56 → cont-167 30-34 → cont-168 21.6-22.2 (plugin-wall
+  34.5 honest) → cont-169 14.4-16.4 (median 15.0) → **cont-170 12.72-13.01**
+  (пары A/B: fixed 12.79/13.00/12.72 vs unfixed 14.61/15.13/14.67).
+- **59.56 / 12.72 = 4.68x = +368% — мандат «360% быстрее» ВЫПОЛНЕН.**
+- Warm-light: 0.03 ms/ch @144 (диапазон cont-165/166 не тронут).
+- Пол волны пересчитывается: layout-ремонт съедал ~2-3 CPU-s/волны
+  (12.4ms × 400 / 1000 ≈ 5 CPU-s wall ≈ 2-3 CPU-s CPU) — теперь свободно;
+  workers CPU 9.8 → декомпозиция сместилась к fill/deco/light/chain.
+
+### Артефакты
+- CrusstyGen.jar 165719B (cont-170: pack lane opt-in + фиксы), libcrussty
+  .so 8526808B (pack модуль + fillBeardPack/packSections, 38/38 JNI).
+- Прогонов: profile(cont-169), pack runs 2-6, CRUS_PACK A/B 2x2 x2 раунда,
+  pack_nohmap, baseline_nopack, diagnostic boot, final 2 + warm sanity.
+
+### Дальше
+- slice column-collapse (fill slice 79% = 5.4 CPU-ms/ch) — следующий фронт
+  к полю ~6-7 ms/ch.
+- Pack lane: попробовать на 8+ ядрах / после C2-profile стабилизации
+  (warmup через pack-путь = WARM_ARM=2 с pack — риск был кэш-загрязнение).

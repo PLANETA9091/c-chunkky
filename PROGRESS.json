@@ -693,5 +693,46 @@
   ],
   "date": "2026-12-03",
   "window": "3000,3000 WN=11 (144 chunks)"
+ },
+ "cont170": {
+  "date": "2026-12-04",
+  "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst)",
+  "value_ms_per_chunk": 12.87,
+  "range": [
+   12.72,
+   13.01
+  ],
+  "vs_cont166_baseline": {
+   "baseline_ms_per_chunk": 59.56,
+   "speedup": "4.68x (+368%)",
+   "mandat_360pct": "DONE"
+  },
+  "root_cause": "layoutBulk short var14 overflow at section 8 (8*4096=32768 > Short.MAX) -> AIOOBE every chunk -> layoutV1 repair + permanent bulkBroken; bulk never worked since birth (glob=8.0 signature)",
+  "fix": "short var14 -> int; ssbSnap pairing; opaqueCache.clear() in extendPalette; stack forensics in catch",
+  "layout_wall_ms_per_chunk": {
+   "v1_repair": 12.4,
+   "fixed_bulk": 0.26
+  },
+  "pack_lane": {
+   "status": "opt-in (CRUS_PACK=1, default OFF)",
+   "parity": "verifyChunk 256 chunks PASS, HMAP-MISMATCH=0, bulk=ok",
+   "layout_wall": 0.04,
+   "wave_wall_verdict": "regression 12.8-15.1 -> 16.5-17.9 (workers +1.8 CPU-s, deco +36%/chunk, JIT/deopt interaction on 2 cores) - not shipped as default"
+  },
+  "warm_light_sanity": "0.03 ms/ch @144 (cont-165/166 range intact)",
+  "runs": {
+   "final_1": 13.01,
+   "final_2": 12.72,
+   "pair_fixed": [
+    12.79,
+    13.0,
+    12.72
+   ],
+   "pair_unfixed_same_jar": [
+    14.61,
+    15.13,
+    14.67
+   ]
+  }
  }
 }

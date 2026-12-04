@@ -738,6 +738,11 @@ pub fn jni_prof_snapshot() -> String {
         JP_TREE_SKIPPED.load(Relaxed),
         MT_ROW4_TAKEN.load(Relaxed),
         MT_ROW4_ROWS.load(Relaxed),
+    ) + &format!(
+        " pack[{}ch wall={:.2}ms fail={}]",
+        crate::pack::PACK_CHUNKS.load(Relaxed),
+        crate::pack::PACK_NS.load(Relaxed) as f64 / crate::pack::PACK_CHUNKS.load(Relaxed).max(1) as f64 / 1e6,
+        crate::pack::PACK_FAIL.load(Relaxed),
     )
 }
 

@@ -115,6 +115,21 @@ public final class ChunkGenNative {
       long var0, int var2, int var3, long var4, int[] var6, long[] var7, short[] var8, long[] var9, long[] var10, boolean var11
    );
 
+   // cont-170 PACK lane: Rust emits per-section modes/palette/bit-packed
+   // words + counters + ticking positions + raw heightmap words; Java does
+   // reflection assembly only (layoutPack). Failure is signalled via
+   // secMeta[0] = -1 (Java runs the legacy layout for the chunk).
+   public static native int packSections(
+      short[] var0, int var1, int[] var2, byte[] var3, byte[] var4, byte[] var5, byte[] var6, byte[] var7,
+      long[] var8, int[] var9, long[] var10, int[] var11, int[] var12, short[] var13, int[] var14
+   );
+
+   public static native int fillBeardPack(
+      long var0, int var2, int var3, short[] var4, long[] var5, int[] var6, int var7, int[] var8,
+      byte[] var9, byte[] var10, byte[] var11, byte[] var12, byte[] var13, long[] var14, int[] var15,
+      long[] var16, int[] var17, int[] var18, short[] var19, int[] var20
+   );
+
    private ChunkGenNative() {
    }
 

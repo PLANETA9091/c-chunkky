@@ -142,6 +142,21 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static boolean[] matSpecial;
    private static final Map<Object, boolean[]> opaqueCache;
    public static volatile String bulkFailReason;
+   // cont-170 PACK lane: Rust emits per-section palette/words + heightmap
+   // words; layoutBulk's 4x4096 scans and rebuildHeightmaps' column scans
+   // collapse to reflection assembly. Kill-switch: CRUS_PACK=0.
+   // cont-170: OPT-IN (CRUS_PACK=1). The Rust pack lane is parity-verified
+   // (verifyChunk + HMAP-MISMATCH=0) and collapses layout to 0.04ms/ch, but
+   // on the 2-core box the burst wave wall regresses ~3ms/ch (JIT/deopt
+   // interaction with the deco paths: workers +1.8 CPU-s, deco +36% per
+   // chunk). The FIXED layoutBulk (short-overflow fix below) is equally
+   // cheap (0.26ms/ch) and faster end-to-end, so it stays the default lane.
+   private static final boolean PACK_ON = "1".equals(System.getenv("CRUS_PACK"));
+   private static final boolean PACK_HMAP = !"0".equals(System.getenv("CRUS_PACK_HMAP"));
+   private static final ThreadLocal<CrusstyChunkGenerator.PackScratch> PACK_SCRATCH =
+      ThreadLocal.withInitial(CrusstyChunkGenerator.PackScratch::new);
+   private static final java.util.concurrent.atomic.AtomicLong HMAP_MISMATCH =
+      new java.util.concurrent.atomic.AtomicLong();
    public static volatile String swapFail;
    static volatile boolean swapProbed;
    static volatile boolean carveSwapOk;
@@ -1011,6 +1026,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
          }
 
          CrusstyChunkGenerator.CachedFill var22 = null;
+         CrusstyChunkGenerator.PackScratch packedScratch = null;
          boolean var23 = false;
          if (DIRECT_ENABLED && !this.directFailed) {
             var22 = this.directTake(var3, var4);
@@ -1034,6 +1050,19 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
             var20 = 0L;
             DIRECT_HITS.incrementAndGet();
             this.directMarkServed(var3, var4);
+            if (PACK_ON) {
+               // cont-170: pack the cached buffer for the pack lane (the
+               // fill itself is a cache hit; the pack is a pure function of
+               // out[] + tables)
+               CrusstyChunkGenerator.PackScratch ps = tryBuildPackTables(var5);
+               if (ps != null && ChunkGenNative.packSections(
+                  var14, ps.globalBits, ps.globalId, ps.matTickingB, ps.matFluidTickingB,
+                  ps.matSpecialB, ps.known, ps.opaque, ps.hmapWords, ps.secMeta,
+                  ps.words, ps.palIds, ps.counters, ps.tickPos, ps.tickOff
+               ) == 0) {
+                  packedScratch = ps;
+               }
+            }
          } else {
             if (DIRECT_ENABLED) {
                DIRECT_LIVE.incrementAndGet();
@@ -1050,7 +1079,20 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
             long var26 = System.nanoTime();
 
             try {
-               var19 = ChunkGenNative.fillBeard(var35, var3, var4, var14, var15, var16);
+               CrusstyChunkGenerator.PackScratch ps = PACK_ON ? tryBuildPackTables(var5) : null;
+               if (ps != null) {
+                  var19 = ChunkGenNative.fillBeardPack(
+                     var35, var3, var4, var14, var15, var16,
+                     ps.globalBits, ps.globalId, ps.matTickingB, ps.matFluidTickingB,
+                     ps.matSpecialB, ps.known, ps.opaque, ps.hmapWords, ps.secMeta,
+                     ps.words, ps.palIds, ps.counters, ps.tickPos, ps.tickOff
+                  );
+                  if (ps.secMeta[0] >= 0) {
+                     packedScratch = ps;
+                  }
+               } else {
+                  var19 = ChunkGenNative.fillBeard(var35, var3, var4, var14, var15, var16);
+               }
             } finally {
                var13[0].unlock();
             }
@@ -1067,7 +1109,11 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
          }
 
          long var36 = System.nanoTime();
-         layout(var5, var10, var11, var14);
+         if (packedScratch != null) {
+            layoutPack(var5, var10, var11, var14, packedScratch);
+         } else {
+            layout(var5, var10, var11, var14);
+         }
          long var37 = System.nanoTime() - var36;
          long var28 = System.nanoTime();
          markFluidUpdates(var5, var15, var19);
@@ -1737,7 +1783,8 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static void layoutBulk(ChunkData var0, int var1, int var2, short[] var3, Material[] var4) {
       long var5 = System.nanoTime();
       Object[] var7 = new Object[valuesScratch.length];
-      int[] var8 = new int[sectionStatesById != null ? sectionStatesById.length : 1];
+      // cont-170: var8 is allocated below from the ssbSnap snapshot (race fix)
+
 
       try {
          Object var9 = mGetHandle.invoke(var0);
@@ -1757,13 +1804,27 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
          GenStats.LAY_SETUP_TOTAL.addAndGet(System.nanoTime() - var5);
          long var12 = System.nanoTime();
-         short var14 = 0;
+         // cont-170: snapshot pairing — var8 is sized by the table length
+         // captured HERE; extendPalette may replace sectionStatesById with a
+         // LONGER array mid-call (lazy deco state registration), and the old
+         // code then indexed var8 with ids valid only against the new table
+         // -> AIOOBE -> permanent bulkBroken -> layoutV1 for the rest of the
+         // run. All layoutBulk reads now go through the same snapshot.
+         Object[] ssbSnap = sectionStatesById;
+         int[] var8 = new int[ssbSnap != null ? ssbSnap.length : 1];
+         // cont-170 ROOT-CAUSE FIX: this was `short var14` — 8 sections x
+         // 4096 = 32768 overflows Short.MAX_VALUE, the offset goes negative
+         // (-32768) and layoutBulk throws AIOOBE on EVERY chunk (section 8),
+         // the catch repairs via layoutV1 and bulkBroken goes permanent.
+         // The bulk path has NEVER processed more than 8 sections since
+         // birth (LAY_PATH glob=8.0 in every stats line was the signature).
+         int var14 = 0;
 
          for (int var15 = 0; var15 < var10.length; var15++) {
             Object var16 = var10[var15];
             short var17 = var3[var14];
             boolean var18 = var17 != 0;
-            short var19 = var14;
+            int var19 = var14;
 
             for (int var20 = 1; var20 < 4096; var20++) {
                if (var3[var19 + var20] != 0) {
@@ -1798,13 +1859,13 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
                   for (int var34 = 0; var34 < 4096 && !var33; var34++) {
                      short var35 = var3[var19 + var34];
-                     if (var35 != 0 && sectionStatesById[var35] != null && var8[var35] == 0) {
+                     if (var35 != 0 && ssbSnap[var35] != null && var8[var35] == 0) {
                         if (var59 >= 16) {
                            var33 = true;
                            break;
                         }
 
-                        var7[var59] = sectionStatesById[var35];
+                        var7[var59] = ssbSnap[var35];
                         var8[var35] = var59;
                         var31[var32++] = var35;
                         var59++;
@@ -1822,7 +1883,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                            for (int var39 = 0; var39 < 4096; var39++) {
                               short var40 = var3[var19 + var39];
                               int var41;
-                              if (var40 != 0 && sectionStatesById[var40] != null) {
+                              if (var40 != 0 && ssbSnap[var40] != null) {
                                  var41 = globalIdById[var40];
                                  var53++;
                                  if (matTicking[var40]) {
@@ -1861,7 +1922,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                      Object var71 = null;
                      Object var74 = null;
                      if (var59 == 1) {
-                        Object var76 = var3[var19] != 0 ? sectionStatesById[var3[var19]] : airState;
+                        Object var76 = var3[var19] != 0 ? ssbSnap[var3[var19] & 0xFFFF] : airState;
                         if (var76 != null) {
                            var74 = cfgSingleton;
                            var71 = mPalCreate263
@@ -1977,19 +2038,19 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                   for (int var63 = 0; var63 < 4096; var63++) {
                      short var68 = var3[var19 + var63];
                      if (var68 != 0) {
-                        Object var72 = sectionStatesById[var68];
+                        Object var72 = var68 > 0 && (var68 & 0xFFFF) < ssbSnap.length ? ssbSnap[var68 & 0xFFFF] : null;
                         if (var72 != null) {
                            mGetAndSetUnch.invoke(var51, var63 & 15, var63 >> 8, var63 >> 4 & 15, var72);
                            var58++;
-                           if (matTicking[var68]) {
+                           if (var68 < matTicking.length && matTicking[var68]) {
                               var60++;
                            }
 
-                           if (matFluidTicking[var68]) {
+                           if (var68 < matFluidTicking.length && matFluidTicking[var68]) {
                               var61++;
                            }
 
-                           if (matSpecial[var68]) {
+                           if (var68 < matSpecial.length && matSpecial[var68]) {
                               var62++;
                            }
                         }
@@ -2071,6 +2132,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
          bulkBroken = true;
          bulkFailReason = "runtime " + var46.getClass().getSimpleName() + ": " + var46.getMessage();
          LOG.warning("bulk layout failed once, disabling: " + var46);
+         LOG.log(java.util.logging.Level.WARNING, "bulk layout AIOOBE stack:", var46);
          layoutV1(var0, var1, var2, var3, var4);
       }
    }
@@ -2329,6 +2391,323 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
       }
 
       return null;
+   }
+
+   // cont-170 PACK lane scratch: reused per worker thread. The table refs
+   // (globalId, bits) are immutable snapshots — extendPalette publishes fresh
+   // arrays instead of mutating in place.
+   private static final class PackScratch {
+      final int[] secMeta = new int[24 * 4];
+      final int[] counters = new int[24 * 4];
+      final int[] palIds = new int[24 * 16];
+      final int[] tickOff = new int[24];
+      long[] words = new long[24 * 683];
+      short[] tickPos = new short[8192];
+      long[] hmapWords = new long[8 * 36];
+      byte[] known = new byte[0];
+      byte[] opaque = new byte[0];
+      byte[] matTickingB = new byte[0];
+      byte[] matFluidTickingB = new byte[0];
+      byte[] matSpecialB = new byte[0];
+      int[] globalId;
+      int globalBits;
+      final Object[] hmapTypes = new Object[8];
+      final Object[] hmapHms = new Object[8];
+      int nHmap;
+   }
+
+   /// Snapshot the id tables + fused heightmap opaque masks for ONE pack
+   /// call. Reads the CURRENT static table refs (extendPalette replaces the
+   /// arrays atomically; the old ones are never mutated) — consistent view,
+   /// immune to the layoutBulk stale-length AIOOBE race. Returns null when
+   /// the pack lane cannot run for this chunk (legacy layout is used).
+   private static volatile boolean packSkipLogged;
+   private static volatile long packSkipCount;
+
+   private static CrusstyChunkGenerator.PackScratch tryBuildPackTables(ChunkData var0) {
+      CrusstyChunkGenerator.PackScratch ps = PACK_SCRATCH.get();
+      try {
+         if (buildPackTables(var0, ps) != 0) {
+            packSkipCount++;
+            if (!packSkipLogged) {
+               packSkipLogged = true;
+               LOG.warning("[pack] lane skipped: bulkReady=" + bulkReady + " bulkBroken=" + bulkBroken
+                  + " reason=" + bulkFailReason + " (skips will be counted, first log only)");
+            }
+            return null;
+         }
+         return ps;
+      } catch (Throwable var4) {
+         packSkipCount++;
+         if (!packSkipLogged) {
+            packSkipLogged = true;
+            LOG.warning("[pack] lane skipped (throw): " + var4);
+         }
+         return null;
+      }
+   }
+
+   private static int buildPackTables(ChunkData var0, CrusstyChunkGenerator.PackScratch ps) throws Throwable {
+      if (!bulkReady || bulkBroken) {
+         return 1;
+      }
+      Object[] ssb = sectionStatesById;
+      boolean[] mt = matTicking;
+      boolean[] mf = matFluidTicking;
+      boolean[] ms = matSpecial;
+      int[] gid = globalIdById;
+      if (ssb == null || mt == null || mf == null || ms == null || gid == null || airState == null) {
+         return 1;
+      }
+      int n = ssb.length;
+      if (ps.known.length < n) {
+         ps.known = new byte[n];
+         ps.opaque = new byte[n];
+         ps.matTickingB = new byte[n];
+         ps.matFluidTickingB = new byte[n];
+         ps.matSpecialB = new byte[n];
+      } else {
+         Arrays.fill(ps.known, 0, n, (byte)0);
+         Arrays.fill(ps.opaque, 0, n, (byte)0);
+         Arrays.fill(ps.matTickingB, 0, n, (byte)0);
+         Arrays.fill(ps.matFluidTickingB, 0, n, (byte)0);
+         Arrays.fill(ps.matSpecialB, 0, n, (byte)0);
+      }
+      for (int i = 0; i < n; i++) {
+         ps.known[i] = ssb[i] != null ? (byte)1 : (byte)0;
+         ps.matTickingB[i] = (byte)(i < mt.length && mt[i] ? 1 : 0);
+         ps.matFluidTickingB[i] = (byte)(i < mf.length && mf[i] ? 1 : 0);
+         ps.matSpecialB[i] = (byte)(i < ms.length && ms[i] ? 1 : 0);
+      }
+      ps.globalId = gid;
+      ps.globalBits = globalBits;
+      // fused heightmap opaque masks (rebuildHeightmaps fused branch, <= 8)
+      Object handle = mGetHandle.invoke(var0);
+      Object hmap = hGet(mhChunkHmapsGet, fChunkHeightmaps, handle);
+      if (!(hmap instanceof Map)) {
+         return 1;
+      }
+      int t = 0;
+      for (Map.Entry<?, ?> e : ((Map<?, ?>)hmap).entrySet()) {
+         if (t >= 8) {
+            return 1;
+         }
+         Object type = e.getKey();
+         Object hmv = e.getValue();
+         if (hmv == null) {
+            return 1;
+         }
+         boolean[] oc = opaqueCache.computeIfAbsent(type, k -> {
+            try {
+               @SuppressWarnings("rawtypes")
+               Predicate pred = (Predicate)hGet(mhIsOpaqueGet, fIsOpaque, hmv);
+               boolean[] arr = new boolean[n];
+               for (int i = 0; i < n; i++) {
+                  try {
+                     arr[i] = ssb[i] != null && pred.test(ssb[i]);
+                  } catch (Throwable tt) {
+                     arr[i] = false;
+                  }
+               }
+               return arr;
+            } catch (Throwable tt) {
+               return new boolean[n];
+            }
+         });
+         byte bit = (byte)(1 << t);
+         for (int i = 0; i < n; i++) {
+            if (i < oc.length && oc[i]) {
+               ps.opaque[i] |= bit;
+            }
+         }
+         ps.hmapTypes[t] = type;
+         ps.hmapHms[t] = hmv;
+         t++;
+      }
+      ps.nHmap = t;
+      return 0;
+   }
+
+   // cont-170: layoutBulk replacement driven by the Rust pack output. Every
+   // section is one of: 0 = all-air (skip, BULK_AIR), 2 = linear palette
+   // (<= 15 distinct + air), 3 = global packed words, 4 = per-block fallback
+   // (mGetAndSetUnch loop, counters recomputed) — the exact layoutBulk paths
+   // with the scans/packing loops already done in Rust. Heightmaps: raw
+   // words per type written via Heightmap.setRawData (rebuildHeightmaps
+   // replaced). Self-verify + bulkBroken semantics preserved.
+   private static void layoutPack(ChunkData var0, int var1, int var2, short[] var3, CrusstyChunkGenerator.PackScratch ps) {
+      long setup0 = System.nanoTime();
+      try {
+         Object var9 = mGetHandle.invoke(var0);
+         Object[] var10 = (Object[])mGetSectionsAcc.invoke(var9);
+         if (var10 == null || var10.length == 0 || bulkRegistryObj == null) {
+            layoutV1(var0, var1, var2, var3, GenStats.MATERIALS);
+            return;
+         }
+
+         GenStats.LAY_SETUP_TOTAL.addAndGet(System.nanoTime() - setup0);
+         long sec0 = System.nanoTime();
+         int wOff = 0;
+         int sN = Math.min(var10.length, 24);
+
+         for (int s = 0; s < sN; s++) {
+            Object var16 = var10[s];
+            int mode = ps.secMeta[s * 4];
+            int palCount = ps.secMeta[s * 4 + 1];
+            int wordCount = ps.secMeta[s * 4 + 2];
+            int tickLen = ps.secMeta[s * 4 + 3];
+            int na = ps.counters[s * 4];
+            int ti = ps.counters[s * 4 + 1];
+            int fl = ps.counters[s * 4 + 2];
+            int sp = ps.counters[s * 4 + 3];
+            if (mode == 0) {
+               GenStats.BULK_AIR.incrementAndGet();
+               continue;
+            }
+            if (var16 == null) {
+               wOff += wordCount;
+               continue;
+            }
+            Object var51 = hGet(mhBulkStatesGet, bulkFieldStates, var16);
+            boolean var52 = false;
+            long t0 = System.nanoTime();
+            byte var28 = (byte)mode;
+            try {
+               if (mode == 3) {
+                  Object var81 = ctorSimpleBit.newInstance(ps.globalBits, 4096, Arrays.copyOfRange(ps.words, wOff, wOff + wordCount));
+                  Object var84 = ctorData.newInstance(cfgGlobal, var81, globalPaletteObj);
+                  hSet(mhPalDataSet, fPalData, var51, var84);
+                  var52 = true;
+               } else if (mode == 2) {
+                  Object[] pal = new Object[palCount + 1];
+                  pal[0] = airState;
+                  boolean broken = airState == null;
+                  for (int i = 0; i < palCount; i++) {
+                     int pid = ps.palIds[s * 16 + i];
+                     Object st = pid >= 0 && pid < sectionStatesById.length ? sectionStatesById[pid] : null;
+                     pal[i + 1] = st;
+                     if (st == null) {
+                        broken = true;
+                     }
+                  }
+                  if (!broken) {
+                     Object var71 = mPalCreate263
+                        ? mPalCreate.invoke(factoryLinear, linearBits, Arrays.asList(pal))
+                        : mPalCreate.invoke(factoryLinear, linearBits, bulkRegistryObj, var51, Arrays.asList(pal));
+                     Object var67 = ctorSimpleBit.newInstance(4, 4096, Arrays.copyOfRange(ps.words, wOff, wOff + wordCount));
+                     Object var77 = ctorData.newInstance(cfgLinear, var67, var71);
+                     hSet(mhPalDataSet, fPalData, var51, var77);
+                     var52 = true;
+                  }
+               }
+               // mode 4: per-block fallback path below (Rust signalled a
+               // section it could not pack — unknown ids, Java catch-branch
+               // semantics)
+            } catch (Throwable packT) {
+               var52 = false;
+            }
+            wOff += wordCount;
+            if (!var52) {
+               var28 = 4;
+               na = 0;
+               ti = 0;
+               fl = 0;
+               sp = 0;
+               int base = s * 4096;
+               for (int var63 = 0; var63 < 4096; var63++) {
+                  short var68 = var3[base + var63];
+                  if (var68 != 0) {
+                     Object var72 = var68 < sectionStatesById.length ? sectionStatesById[var68] : null;
+                     if (var72 != null) {
+                        mGetAndSetUnch.invoke(var51, var63 & 15, var63 >> 8, var63 >> 4 & 15, var72);
+                        na++;
+                        if (var68 < matTicking.length && matTicking[var68]) {
+                           ti++;
+                        }
+                        if (var68 < matFluidTicking.length && matFluidTicking[var68]) {
+                           fl++;
+                        }
+                        if (var68 < matSpecial.length && matSpecial[var68]) {
+                           sp++;
+                        }
+                     }
+                  }
+               }
+            }
+            hSetShort(mhNonEmptySet, fNonEmpty, var16, (short)na);
+            hSetShort(mhTickingBlockSet, fTickingBlock, var16, (short)ti);
+            hSetShort(mhTickingFluidSet, fTickingFluid, var16, (short)fl);
+            hSetShort(mhSpecialSet, fSpecial, var16, (short)sp);
+            if (ti > 0) {
+               Object var64 = hGet(mhTickingListGet, fTickingList, var16);
+               int off = ps.tickOff[s];
+               for (int i = 0; i < tickLen; i++) {
+                  mTickingAdd.invoke(var64, ps.tickPos[off + i]);
+               }
+            }
+            if (var28 == 1) {
+               GenStats.BULK_FILLED.incrementAndGet();
+            } else if (var28 == 4) {
+               if (uniform2(var3, s * 4096)) {
+                  GenStats.BULK_FILLED.incrementAndGet();
+               } else {
+                  GenStats.BULK_MIXED.incrementAndGet();
+               }
+            } else {
+               GenStats.BULK_MIXED.incrementAndGet();
+            }
+            GenStats.LAY_PATH_NS[var28].addAndGet(System.nanoTime() - t0);
+            GenStats.LAY_PATH_COUNT[var28].incrementAndGet();
+         }
+
+         GenStats.LAY_SEC_TOTAL.addAndGet(System.nanoTime() - sec0);
+         long var47 = System.nanoTime();
+         boolean hmapVerify = shouldSelfVerify();
+         if (ps.nHmap > 0 && PACK_HMAP) {
+            for (int t = 0; t < ps.nHmap; t++) {
+               mSetRawData.invoke(ps.hmapHms[t], var9, ps.hmapTypes[t], Arrays.copyOfRange(ps.hmapWords, t * 36, (t + 1) * 36));
+            }
+         }
+         GenStats.LAY_HMAP_TOTAL.addAndGet(System.nanoTime() - var47);
+         if (hmapVerify && ps.nHmap > 0) {
+            // cont-170 hmap cross-check: re-run the legacy rebuildHeightmaps
+            // on the verify chunk — it recomputes AND re-sets the raw words,
+            // so a port bug self-heals here while the mismatch is logged.
+            // Every run with HMAP-MISMATCH lines = Rust port bug (must be 0).
+            long var45 = System.nanoTime();
+            rebuildHeightmaps(var9, var3, var1);
+            GenStats.LAY_HMAP_TOTAL.addAndGet(System.nanoTime() - var45);
+            for (int t = 0; t < ps.nHmap; t++) {
+               long[] mine = Arrays.copyOfRange(ps.hmapWords, t * 36, (t + 1) * 36);
+               long[] now = (long[])mGetRawData.invoke(ps.hmapHms[t]);
+               if (now != null && !Arrays.equals(mine, now)) {
+                  HMAP_MISMATCH.incrementAndGet();
+                  if (HMAP_MISMATCH.get() <= 3L) {
+                     LOG.warning("HMAP-MISMATCH n=" + HMAP_MISMATCH.get() + " type=" + ps.hmapTypes[t]);
+                  }
+               }
+            }
+         }
+         String var48 = null;
+         if (shouldSelfVerify()) {
+            long var49 = System.nanoTime();
+            var48 = verifyChunk(var0, var1, var2, var3);
+            GenStats.LAY_VER_TOTAL.addAndGet(System.nanoTime() - var49);
+         }
+
+         if (var48 != null) {
+            bulkBroken = true;
+            bulkFailReason = "verify " + var48;
+            LOG.warning("bulk layout self-check failed, repairing chunk via v1: " + var48);
+            layoutFull(var0, var1, var2, var3, GenStats.MATERIALS);
+            return;
+         }
+      } catch (Throwable var46) {
+         bulkBroken = true;
+         bulkFailReason = "runtime " + var46.getClass().getSimpleName() + ": " + var46.getMessage();
+         LOG.warning("pack layout failed once, disabling: " + var46);
+         layoutV1(var0, var1, var2, var3, GenStats.MATERIALS);
+      }
    }
 
    private static void layoutFull(ChunkData var0, int var1, int var2, short[] var3, Material[] var4) {
@@ -3002,6 +3381,11 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
             matFluidTicking = var10;
             matSpecial = var11;
             globalIdById = var12;
+            // cont-170 hygiene: the cached opaque masks are sized by the OLD
+            // id space — rebuildHeightmaps indexed them by id and threw
+            // AIOOBE once extendPalette grew the tables mid-session, which
+            // made bulkBroken permanent (layoutV1 for the rest of the run).
+            opaqueCache.clear();
             palIdxScratch = var13;
             short[] var37 = new short[var0.length];
 

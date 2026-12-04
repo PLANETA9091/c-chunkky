@@ -19,6 +19,7 @@ pub mod surface_fill;
 pub mod beard;
 pub mod carver;
 pub mod nochunk;
+pub mod pack;
 pub mod features_rng;
 pub mod features_math;
 pub mod features_placement;

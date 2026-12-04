@@ -1502,6 +1502,300 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_resetJniPr
     crate::nochunk::reset_jni_prof();
 }
 
+// ---------------------------------------------------------------------------
+// cont-170 PACK lane: chunk materialization packing in Rust
+// ---------------------------------------------------------------------------
+
+/// Read a jintArray into a Vec (elements copied; JNI_ABORT — read-only).
+unsafe fn read_int_array(env: *mut jni_sys::JNIEnv, arr: jni_sys::jintArray) -> Option<Vec<i32>> {
+    if arr.is_null() {
+        return None;
+    }
+    let tbl = *env;
+    let len = ((*tbl).v1_1.GetArrayLength)(env, arr as jni_sys::jarray) as usize;
+    let p = ((*tbl).v1_1.GetIntArrayElements)(env, arr, std::ptr::null_mut());
+    if p.is_null() {
+        return None;
+    }
+    let v = std::slice::from_raw_parts(p, len).to_vec();
+    ((*tbl).v1_1.ReleaseIntArrayElements)(env, arr, p, jni_sys::JNI_ABORT);
+    Some(v)
+}
+
+/// Read a jbyteArray into a Vec (read-only).
+unsafe fn read_byte_array(env: *mut jni_sys::JNIEnv, arr: jni_sys::jbyteArray) -> Option<Vec<u8>> {
+    if arr.is_null() {
+        return None;
+    }
+    let tbl = *env;
+    let len = ((*tbl).v1_1.GetArrayLength)(env, arr as jni_sys::jarray) as usize;
+    let p = ((*tbl).v1_1.GetByteArrayElements)(env, arr, std::ptr::null_mut());
+    if p.is_null() {
+        return None;
+    }
+    let v = std::slice::from_raw_parts(p as *const u8, len).to_vec();
+    ((*tbl).v1_1.ReleaseByteArrayElements)(env, arr, p, jni_sys::JNI_ABORT);
+    Some(v)
+}
+
+/// Copy an i64 slice into a jlongArray (writes back).
+unsafe fn write_long_array(env: *mut jni_sys::JNIEnv, arr: jni_sys::jlongArray, src: &[i64]) {
+    let tbl = *env;
+    let len = ((*tbl).v1_1.GetArrayLength)(env, arr as jni_sys::jarray) as usize;
+    let n = src.len().min(len);
+    let p = ((*tbl).v1_1.GetLongArrayElements)(env, arr, std::ptr::null_mut());
+    if p.is_null() {
+        return;
+    }
+    std::ptr::copy_nonoverlapping(src.as_ptr() as *const i64, p, n);
+    ((*tbl).v1_1.ReleaseLongArrayElements)(env, arr, p, 0);
+}
+
+unsafe fn write_int_array(env: *mut jni_sys::JNIEnv, arr: jni_sys::jintArray, src: &[i32]) {
+    let tbl = *env;
+    let len = ((*tbl).v1_1.GetArrayLength)(env, arr as jni_sys::jarray) as usize;
+    let n = src.len().min(len);
+    let p = ((*tbl).v1_1.GetIntArrayElements)(env, arr, std::ptr::null_mut());
+    if p.is_null() {
+        return;
+    }
+    std::ptr::copy_nonoverlapping(src.as_ptr(), p, n);
+    ((*tbl).v1_1.ReleaseIntArrayElements)(env, arr, p, 0);
+}
+
+unsafe fn write_short_array(env: *mut jni_sys::JNIEnv, arr: jni_sys::jshortArray, src: &[i16]) {
+    let tbl = *env;
+    let len = ((*tbl).v1_1.GetArrayLength)(env, arr as jni_sys::jarray) as usize;
+    let n = src.len().min(len);
+    let p = ((*tbl).v1_1.GetShortArrayElements)(env, arr, std::ptr::null_mut());
+    if p.is_null() {
+        return;
+    }
+    std::ptr::copy_nonoverlapping(src.as_ptr(), p, n);
+    ((*tbl).v1_1.ReleaseShortArrayElements)(env, arr, p, 0);
+}
+
+/// packSections(short[] out, int globalBits, int[] globalId, byte[] matTicking,
+///   byte[] matFluidTicking, byte[] matSpecial, byte[] known, byte[] opaqueBits,
+///   long[] hmapWords, int[] secMeta, long[] words, int[] palIds, int[] counters,
+///   short[] tickPos, int[] tickOff) -> int
+///
+/// Pack pass over an ALREADY-COMPLETED fill buffer (DIRECT cache-hit path).
+/// Returns 0 = packed, -2 = overflow/tables missing (Java runs the legacy
+/// layout), -1 = bad args.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_packSections(
+    env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    out: jni_sys::jshortArray,
+    global_bits: jni_sys::jint,
+    global_id: jni_sys::jintArray,
+    ticking: jni_sys::jbyteArray,
+    fluid_ticking: jni_sys::jbyteArray,
+    special: jni_sys::jbyteArray,
+    known: jni_sys::jbyteArray,
+    opaque: jni_sys::jbyteArray,
+    hmap_words: jni_sys::jlongArray,
+    sec_meta: jni_sys::jintArray,
+    words: jni_sys::jlongArray,
+    pal_ids: jni_sys::jintArray,
+    counters: jni_sys::jintArray,
+    tick_pos: jni_sys::jshortArray,
+    tick_off: jni_sys::jintArray,
+) -> jni_sys::jint {
+    let tbl = *env;
+    let Some(global_id) = read_int_array(env, global_id) else {
+        return -1;
+    };
+    let (Some(ticking), Some(fluid_ticking), Some(special), Some(known)) = (
+        read_byte_array(env, ticking),
+        read_byte_array(env, fluid_ticking),
+        read_byte_array(env, special),
+        read_byte_array(env, known),
+    ) else {
+        return -1;
+    };
+    let opaque = read_byte_array(env, opaque);
+    if out.is_null() || sec_meta.is_null() || words.is_null() || pal_ids.is_null()
+        || counters.is_null() || tick_pos.is_null() || tick_off.is_null() || hmap_words.is_null()
+    {
+        return -1;
+    }
+    // out under a critical window (pack reads ~98k shorts)
+    let len = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
+    if len != crate::nochunk::OUT_LEN {
+        return -1;
+    }
+    let ptr = ((*tbl).v1_2.GetPrimitiveArrayCritical)(env, out as jni_sys::jarray, std::ptr::null_mut())
+        as *mut u16;
+    if ptr.is_null() {
+        return -1;
+    }
+    let slice = std::slice::from_raw_parts(ptr, crate::nochunk::OUT_LEN);
+    let arr: &[u16; crate::nochunk::OUT_LEN] = slice.try_into().unwrap();
+
+    // output buffers: Java owns them (reused scratch); read into Rust slices
+    // via Get*ArrayElements with write-back release.
+    let sec_len = ((*tbl).v1_1.GetArrayLength)(env, sec_meta as jni_sys::jarray) as usize;
+    let words_len = ((*tbl).v1_1.GetArrayLength)(env, words as jni_sys::jarray) as usize;
+    let pal_len = ((*tbl).v1_1.GetArrayLength)(env, pal_ids as jni_sys::jarray) as usize;
+    let cnt_len = ((*tbl).v1_1.GetArrayLength)(env, counters as jni_sys::jarray) as usize;
+    let tp_len = ((*tbl).v1_1.GetArrayLength)(env, tick_pos as jni_sys::jarray) as usize;
+    let to_len = ((*tbl).v1_1.GetArrayLength)(env, tick_off as jni_sys::jarray) as usize;
+    let hw_len = ((*tbl).v1_1.GetArrayLength)(env, hmap_words as jni_sys::jarray) as usize;
+
+    let mut sec_buf = vec![0i32; sec_len];
+    let mut words_buf = vec![0i64; words_len];
+    let mut pal_buf = vec![0i32; pal_len];
+    let mut cnt_buf = vec![0i32; cnt_len];
+    let mut tp_buf = vec![0i16; tp_len];
+    let mut to_buf = vec![0i32; to_len];
+    let mut hw_buf = vec![0i64; hw_len];
+
+    let view = crate::pack::PackTablesView {
+        global_id: &global_id,
+        air_global: 0,
+        global_bits: global_bits as i32,
+        ticking: &ticking,
+        fluid_ticking: &fluid_ticking,
+        special: &special,
+        known: &known,
+    };
+    let ret = crate::pack::pack_from_out(
+        arr,
+        &view,
+        opaque.as_deref(),
+        &mut hw_buf,
+        &mut sec_buf,
+        &mut words_buf,
+        &mut pal_buf,
+        &mut cnt_buf,
+        &mut tp_buf,
+        &mut to_buf,
+    );
+    ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(
+        env,
+        out as jni_sys::jarray,
+        ptr as *mut core::ffi::c_void,
+        0,
+    );
+    if ret == 0 {
+        write_int_array(env, sec_meta, &sec_buf);
+        write_long_array(env, words, &words_buf);
+        write_int_array(env, pal_ids, &pal_buf);
+        write_int_array(env, counters, &cnt_buf);
+        write_short_array(env, tick_pos, &tp_buf);
+        write_int_array(env, tick_off, &to_buf);
+        write_long_array(env, hmap_words, &hw_buf);
+    } else {
+        sec_buf[0] = -1;
+        write_int_array(env, sec_meta, &sec_buf);
+    }
+    ret
+}
+
+/// fillBeardPack(long ctx, int cx, int cz, short[] out, long[] marks, int[] beard,
+///   int globalBits, int[] globalId, byte[] matTicking, byte[] matFluidTicking,
+///   byte[] matSpecial, byte[] known, byte[] opaqueBits,
+///   long[] hmapWords, int[] secMeta, long[] words, int[] palIds, int[] counters,
+///   short[] tickPos, int[] tickOff) -> int
+///
+/// Atomic set_beard + fill (fillBeard semantics) + PACK pass over the result.
+/// Marks count semantics == fillBeard. On pack failure secMeta[0] is set to
+/// -1 and the count is still returned (Java runs the legacy layout).
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBeardPack(
+    env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    ctx: jni_sys::jlong,
+    cx: jni_sys::jint,
+    cz: jni_sys::jint,
+    out: jni_sys::jshortArray,
+    marks: jni_sys::jlongArray,
+    beard: jni_sys::jintArray,
+    global_bits: jni_sys::jint,
+    global_id: jni_sys::jintArray,
+    ticking: jni_sys::jbyteArray,
+    fluid_ticking: jni_sys::jbyteArray,
+    special: jni_sys::jbyteArray,
+    known: jni_sys::jbyteArray,
+    opaque: jni_sys::jbyteArray,
+    hmap_words: jni_sys::jlongArray,
+    sec_meta: jni_sys::jintArray,
+    words: jni_sys::jlongArray,
+    pal_ids: jni_sys::jintArray,
+    counters: jni_sys::jintArray,
+    tick_pos: jni_sys::jshortArray,
+    tick_off: jni_sys::jintArray,
+) -> jni_sys::jint {
+    if !beard.is_null() {
+        let tbl = *env;
+        let blen = ((*tbl).v1_1.GetArrayLength)(env, beard as jni_sys::jarray) as usize;
+        if blen > 0 {
+            let bptr = ((*tbl).v1_1.GetIntArrayElements)(
+                env,
+                beard as jni_sys::jintArray,
+                std::ptr::null_mut(),
+            );
+            if !bptr.is_null() {
+                let data = std::slice::from_raw_parts(bptr, blen).to_vec();
+                ((*tbl).v1_1.ReleaseIntArrayElements)(
+                    env,
+                    beard as jni_sys::jintArray,
+                    bptr,
+                    0,
+                );
+                {
+                    let mut map = sessions_lock();
+                    let map = map.as_mut().expect("sessions map");
+                    if let Some(c) = map.get_mut(&ctx as &i64) {
+                        if let Some(st) = c.v263.as_mut() {
+                            st.beard = data;
+                        } else {
+                            c.gen.set_beard(&data);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let count = fill_jni(env, ctx, cx, cz, out, marks);
+    // pack pass over the completed buffer (best effort; failure = legacy
+    // layout via secMeta[0] == -1, never an error for the caller)
+    let pr = Java_com_planeta_crussty_ChunkGenNative_packSections(
+        env,
+        std::ptr::null_mut(),
+        out,
+        global_bits,
+        global_id,
+        ticking,
+        fluid_ticking,
+        special,
+        known,
+        opaque,
+        hmap_words,
+        sec_meta,
+        words,
+        pal_ids,
+        counters,
+        tick_pos,
+        tick_off,
+    );
+    if pr != 0 {
+        // signal the failure through secMeta[0] (already set to -1 by
+        // packSections on -2; -1 bad-args path also sets nothing — set here)
+        if !sec_meta.is_null() {
+            let tbl = *env;
+            let p = ((*tbl).v1_1.GetIntArrayElements)(env, sec_meta, std::ptr::null_mut());
+            if !p.is_null() {
+                *p = -1;
+                ((*tbl).v1_1.ReleaseIntArrayElements)(env, sec_meta, p, 0);
+            }
+        }
+    }
+    count
+}
+
 /// profStatsGlobal() -> String: the global per-fill phase snapshot.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_profStatsGlobal(
