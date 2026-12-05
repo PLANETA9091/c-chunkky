@@ -1499,6 +1499,27 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
     for (kx, kz) in order {
         let ops = bd.turn_ops(kx, kz, st, d, reg);
         let dbg = std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1");
+        if dbg {
+            let deep: Vec<(i32, u16)> = ops
+                .iter()
+                .filter(|o| o.y <= min_y + 1)
+                .map(|o| (o.y, o.state))
+                .collect();
+            let mut applied = 0;
+            for o in ops.iter() {
+                let lx = o.x - (cx << 4);
+                let lz = o.z - (cz << 4);
+                if o.y <= min_y + 1 && lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && o.y >= min_y {
+                    applied += 1;
+                }
+            }
+            crate::ffi::log_warn(&format!(
+                "[deep-diag] fill({cx},{cz}) root=({kx},{kz}) ops<=y+1: {} applied-in-C: {} states={:?}",
+                deep.len(),
+                applied,
+                &deep[..deep.len().min(6)]
+            ));
+        }
         let mut dbg_lines: Vec<String> = Vec::new();
         for op in ops.iter() {
             if dbg && dbg_lines.len() < 40 {
@@ -1716,6 +1737,60 @@ mod tests {
                     unsafe { crate::ffi::crussty_chunkgen_fill(id, cx, cz, buf.as_mut_ptr(), OUT_LEN) };
                 assert_eq!(rc, 0);
                 let bytes: Vec<u8> = buf.iter().map(|v| *v as u8).collect();
+                if bytes != first[&(cx, cz)] {
+                    let reg = crate::ffi::registry_parts(id).0;
+                    let mut shown = 0;
+                    let mut diffs = 0;
+                    for (i, (a, b)) in bytes.iter().zip(first[&(cx, cz)].iter()).enumerate() {
+                        if a != b {
+                            diffs += 1;
+                            if shown >= 12 {
+                                continue;
+                            }
+                            shown += 1;
+                            let y = (i / 256 / 2) as i32;
+                            let rem = (i / 2) % 256;
+                            let (z, x) = ((rem / 16) as i32, (rem % 16) as i32);
+                            let na = reg.get(*a as usize).map(|s| s.as_str()).unwrap_or("?");
+                            let nb = reg.get(*b as usize).map(|s| s.as_str()).unwrap_or("?");
+                            crate::ffi::log_warn(&format!(
+                                "[det-diag] fill({cx},{cz}) diff at world ({},{},{}) u16[{}]: pass1={a} ({na}) pass2={b} ({nb})",
+                                cx * 16 + x,
+                                -64 + y,
+                                cz * 16 + z,
+                                i / 2
+                            ));
+                        }
+                    }
+                    let mut by_y: Vec<(i32, usize)> = Vec::new();
+                    for (i, (a, b)) in bytes.iter().zip(first[&(cx, cz)].iter()).enumerate() {
+                        if a != b {
+                            let y = (i / 256 / 2) as i32 - 64;
+                            match by_y.iter_mut().find(|(yy, _)| *yy == y) {
+                                Some(e) => e.1 += 1,
+                                None => by_y.push((y, 1)),
+                            }
+                        }
+                    }
+                    by_y.sort();
+                    crate::ffi::log_warn(&format!(
+                        "[det-hist] fill({cx},{cz}) diffs by y: {:?}",
+                        &by_y[..by_y.len().min(28)]
+                    ));
+                    for probe in ["minecraft:bedrock", "minecraft:grass_block", "minecraft:lava", "minecraft:water", "minecraft:copper_ore", "minecraft:oak_log", "minecraft:air"] {
+                        let id = reg.iter().position(|n| n == probe);
+                        if let Some(id) = id {
+                            let c1 = bytes.chunks(2).filter(|c| c[0] as usize == id && c[1] == 0).count();
+                            let c2 = first[&(cx, cz)].chunks(2).filter(|c| c[0] as usize == id && c[1] == 0).count();
+                            crate::ffi::log_warn(&format!(
+                                "[det-id] {probe}: pass1={c1} pass2={c2}"
+                            ));
+                        }
+                    }
+                    panic!(
+                        "fill({cx},{cz}) nondeterministic: {diffs} differing u16 (hist above)"
+                    );
+                }
                 assert_eq!(bytes, first[&(cx, cz)], "fill({cx},{cz}) nondeterministic");
             }
         }

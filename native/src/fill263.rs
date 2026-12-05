@@ -880,7 +880,23 @@ impl Drop for ActiveFillGuard {
 static CONCURRENT_SEEN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Bridge-lane serial pin (armed by ffi::bridge_arm_material). The
+/// strip-parallel fill path DIVERGES from the serial one for the same chunk
+/// (measured on (40,40) @3257840388504953787: 10722 voxels — the parallel
+/// buffer loses the bedrock floor 768->377 and half the grass 273->132), and
+/// the width is HISTORY-DEPENDENT anyway (CONCURRENT_SEEN flips the path
+/// mid-process when Paper fills concurrently). The bridge contract is a
+/// deterministic material truth: same seed in, byte-identical buffer out —
+/// so the bridge ctx fills SERIAL, the verified-correct path, on every host.
+/// Fixing the parallel path's parity is a dedicated front (the server lane's
+/// judge is the A/B protocol, not byte determinism).
+pub static FILL_FORCE_SERIAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub fn fill_threads() -> usize {
+    if FILL_FORCE_SERIAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return 1;
+    }
     if let Ok(v) = std::env::var("CRUS_FILL_THREADS_263") {
         if let Ok(n) = v.parse::<usize>() {
             return n.max(1);

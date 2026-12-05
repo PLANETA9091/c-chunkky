@@ -672,6 +672,20 @@ pub fn v263_fill_tail(
     // same contract as the legacy surface_tail guard). The 26.3 biome
     // read goes through BiomeManager.getBiome (fiddle) which can pick a
     // NEIGHBOR chunk's container — the hood carries all 3x3 grids.
+    static SURF_TRACE_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let surf_trace = std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+        && SURF_TRACE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400;
+    if surf_trace {
+        log_warn(&format!(
+            "[surf-trace] fill({cx},{cz}) surface={} biomes={} grid_parked={}",
+            surface.is_some(),
+            biomes.is_some(),
+            {
+                let g = V263_GRIDS.lock().unwrap();
+                g.as_ref().map_or(false, |c| c.map.contains_key(&(cx, cz)))
+            }
+        ));
+    }
     if let Some(sf) = surface {
         // The center grid is normally parked in V263_GRIDS by fillBiomes
         // (BIOMES status). If it went missing (eviction/consumption race),
@@ -715,7 +729,14 @@ pub fn v263_fill_tail(
                     std::sync::atomic::Ordering::Relaxed,
                 );
             }
+            if surf_trace {
+                log_warn(&format!("[surf-trace] fill({cx},{cz}) surface APPLIED"));
+            }
+        } else if surf_trace {
+            log_warn(&format!("[surf-trace] fill({cx},{cz}) surface SKIPPED (no grid)"));
         }
+    } else if surf_trace {
+        log_warn(&format!("[surf-trace] fill({cx},{cz}) surface SKIPPED (no surface state)"));
     }
 }
 
@@ -1288,6 +1309,9 @@ fn bridge_arm_material(id: i64) {
         }
     }
     let seed = c.v263.as_ref().map(|v| v.g.seed).unwrap_or(0);
+    // mat3: the bridge lane fills SERIAL (see fill263::FILL_FORCE_SERIAL —
+    // the strip-parallel path is history-dependent and diverges from serial).
+    crate::fill263::FILL_FORCE_SERIAL.store(true, std::sync::atomic::Ordering::Relaxed);
     // mat3: the deco state table joins the registry (FULL state strings in
     // first-appearance order = the engine's sealed states), the FLAG_ROTATED
     // axis variants ride along, and the bridge deco state (id maps + climate
