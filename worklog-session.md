@@ -9709,3 +9709,9 @@ VM-диспетч) + deco blend 0.24ms/fill.
   (apply_surface263_mode, hood263_pub, s263_vm_parity_tests), carver263.rs
   (wrapping), s263walkbench.rs, ab_s263fast.sh + ab_s263fast_rel.sh,
   harness passthrough SF=.
+
+### cont-173 CI-ВЕРДИКТ
+- Ран 47538545222 (0ac3e53f) = SUCCESS: native ✓ (fill263golden статик-оракул
+  BIT-EXACT на CI + SIMD-парити), plugin ✓, integration ✓ (A/B surface/carvers/
+  biome bit-equal, окна в бэнде). Зеркало x7717/c-faster — 403 (токен без прав
+  на запись в x7717; канон planeta9091/c-faster обновлён).
