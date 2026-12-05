@@ -43,6 +43,9 @@ pub struct Ctx {
     /// outside the base set, first-appearance order = the JVM extendPalette
     /// semantics). None = JNI ctx (the JVM owns the id mapping, v2 paths).
     pub registry: Option<Vec<String>>,
+    /// mat3 bridge deco state (bridge ctxs with a native deco engine): the
+    /// id maps + caches + climate table of the deterministic deco tail.
+    pub bridge_deco: Option<crate::bridge_deco::BridgeDeco>,
     /// FFI-owning copies of `registry` (stable pointers for the C host).
     pub registry_c: Option<Vec<std::ffi::CString>>,
     /// FFI-owning copies of the biome name table (biome_count order =
@@ -408,6 +411,7 @@ pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
             registry: None,
             registry_c: None,
             biome_c: None,
+            bridge_deco: None,
         }),
     );
     id
@@ -489,6 +493,7 @@ pub fn ctx_new_assets(
             registry: None,
             registry_c: None,
             biome_c: None,
+            bridge_deco: None,
         }),
     );
     Ok(id)
@@ -743,67 +748,84 @@ pub fn fill(id: i64, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
     };
     // SAFETY: see the invariant above — exclusive per-ctx access, stable map.
     let ctx: &mut Ctx = unsafe { &mut *ctx_ptr };
-    if let Some(st) = ctx.v263.as_mut() {
-        let Gen263State {
-            g,
-            marks,
-            beard,
-            surface,
-            biomes,
-            ops,
-            ..
-        } = st;
-        let beard_list = std::mem::take(beard);
-        v263_fill_tail(
-            g,
-            biomes.as_ref(),
-            surface.as_ref(),
-            cx,
-            cz,
-            &beard_list,
-            out,
-            marks,
-        );
-        *beard = beard_list;
-        // cont-152 v263 carve-in-fill: the 26.3 applyCarvers tail IN-PROCESS —
-        // the exact vanilla buildTerrain order (fillFromNoise -> surface ->
-        // generateCarvers -> applyCarvingMask) in ONE JNI call. The content
-        // converges with the CarverDriver lane (same apply_carvers, same WG
-        // heightmap handoff); the ops stream vanishes (mutations land in the
-        // fill buffer the Java layout() writes), only the fluid marks remain
-        // and ride the fillMarked/fillBeard drain.
-        if carve_in_fill_env() || CARVE_IN_FILL_GLOBAL.load(std::sync::atomic::Ordering::Relaxed) {
-            static V263_TAIL_ARMED: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
-            if !V263_TAIL_ARMED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log_warn(&format!(
-                    "v263 carve-in-fill tail ACTIVE (env={} global={} cx={cx} cz={cz})",
-                    carve_in_fill_env(),
-                    CARVE_IN_FILL_GLOBAL.load(std::sync::atomic::Ordering::Relaxed)
-                ));
+    if ctx.v263.is_some() {
+        if let Some(st) = ctx.v263.as_mut() {
+            let Gen263State {
+                g,
+                marks,
+                beard,
+                surface,
+                biomes,
+                ops,
+                ..
+            } = st;
+            let beard_list = std::mem::take(beard);
+            v263_fill_tail(
+                g,
+                biomes.as_ref(),
+                surface.as_ref(),
+                cx,
+                cz,
+                &beard_list,
+                out,
+                marks,
+            );
+            *beard = beard_list;
+            // cont-152 v263 carve-in-fill: the 26.3 applyCarvers tail IN-PROCESS —
+            // the exact vanilla buildTerrain order (fillFromNoise -> surface ->
+            // generateCarvers -> applyCarvingMask) in ONE JNI call. The content
+            // converges with the CarverDriver lane (same apply_carvers, same WG
+            // heightmap handoff); the ops stream vanishes (mutations land in the
+            // fill buffer the Java layout() writes), only the fluid marks remain
+            // and ride the fillMarked/fillBeard drain.
+            if carve_in_fill_env() || CARVE_IN_FILL_GLOBAL.load(std::sync::atomic::Ordering::Relaxed) {
+                static V263_TAIL_ARMED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !V263_TAIL_ARMED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log_warn(&format!(
+                        "v263 carve-in-fill tail ACTIVE (env={} global={} cx={cx} cz={cz})",
+                        carve_in_fill_env(),
+                        CARVE_IN_FILL_GLOBAL.load(std::sync::atomic::Ordering::Relaxed)
+                    ));
+                }
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ops.clear();
+                    let top_ids = crate::surface263::TopMatIds::build(surface.as_ref());
+                    let wg = crate::fill263::take_wg_heightmap(cx, cz);
+                    let carve_marks = g.apply_carvers(
+                        cx,
+                        cz,
+                        g.seed,
+                        out,
+                        ops,
+                        surface.as_ref(),
+                        biomes.as_ref(),
+                        wg.as_deref(),
+                        &top_ids,
+                    );
+                    marks.extend(carve_marks);
+                }));
+                if res.is_err() {
+                    static V263_CARVE_PANIC: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !V263_CARVE_PANIC.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        log_warn("v263 carve-in-fill tail panicked (fill stays uncarved; further panics silenced)");
+                    }
+                }
             }
+        }
+        // mat3 bridge deco tail: the native deco engine writes the trees and
+        // the decor directly into the fill buffer (bridge ctxs only — the JNI
+        // lane keeps Java-driven deco). Kill-switch CRUS_DECO_BRIDGE=0.
+        if ctx.bridge_deco.is_some() && crate::bridge_deco::enabled_env() {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                ops.clear();
-                let top_ids = crate::surface263::TopMatIds::build(surface.as_ref());
-                let wg = crate::fill263::take_wg_heightmap(cx, cz);
-                let carve_marks = g.apply_carvers(
-                    cx,
-                    cz,
-                    g.seed,
-                    out,
-                    ops,
-                    surface.as_ref(),
-                    biomes.as_ref(),
-                    wg.as_deref(),
-                    &top_ids,
-                );
-                marks.extend(carve_marks);
+                crate::bridge_deco::deco_tail(ctx, cx, cz, out);
             }));
             if res.is_err() {
-                static V263_CARVE_PANIC: std::sync::atomic::AtomicBool =
+                static DECO_TAIL_PANIC: std::sync::atomic::AtomicBool =
                     std::sync::atomic::AtomicBool::new(false);
-                if !V263_CARVE_PANIC.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    log_warn("v263 carve-in-fill tail panicked (fill stays uncarved; further panics silenced)");
+                if !DECO_TAIL_PANIC.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log_warn("bridge deco tail panicked (fill stays undecorated; further panics silenced)");
                 }
             }
         }
@@ -827,6 +849,73 @@ pub fn fill(id: i64, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
             }
         }
     }
+}
+
+/// A TERRAIN-status fill (noise + surface + carver) into an arbitrary buffer
+/// — the deterministic view the bridge deco turns read. Marks returned for
+/// parity with the fill() path (the bridge lane discards them).
+pub fn fill_terrain_into(
+    st: &mut Gen263State,
+    cx: i32,
+    cz: i32,
+    out: &mut [u16; OUT_LEN],
+) -> Vec<i64> {
+    let mut marks: Vec<i64> = Vec::new();
+    let beard: Vec<i32> = Vec::new();
+    v263_fill_tail(
+        &mut st.g,
+        st.biomes.as_ref(),
+        st.surface.as_ref(),
+        cx,
+        cz,
+        &beard,
+        out,
+        &mut marks,
+    );
+    if carve_in_fill_env() || CARVE_IN_FILL_GLOBAL.load(std::sync::atomic::Ordering::Relaxed) {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut ops: Vec<i64> = Vec::new();
+            let Gen263State { g, biomes, surface, .. } = st;
+            let top_ids = crate::surface263::TopMatIds::build(surface.as_ref());
+            let wg = crate::fill263::take_wg_heightmap(cx, cz);
+            let carve_marks = g.apply_carvers(
+                cx,
+                cz,
+                g.seed,
+                out,
+                &mut ops,
+                surface.as_ref(),
+                biomes.as_ref(),
+                wg.as_deref(),
+                &top_ids,
+            );
+            marks.extend(carve_marks);
+        }));
+        if res.is_err() {
+            static NT_PANIC: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !NT_PANIC.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log_warn("neighbor-terrain carve panicked (terrain stays uncarved)");
+            }
+        }
+    }
+    marks
+}
+
+/// Test helper: (registry snapshot, terrain-part length = base + surface ids;
+/// the deco ids start at the terrain length).
+pub fn registry_parts(id: i64) -> (Vec<String>, usize) {
+    let guard = sessions_lock();
+    let Some(c) = guard.as_ref().and_then(|m| m.get(&id)) else {
+        return (Vec::new(), 0);
+    };
+    let reg = c.registry.clone().unwrap_or_default();
+    let terrain_len = c
+        .bridge_deco
+        .as_ref()
+        .map(|bd| bd.terrain_len)
+        .unwrap_or(reg.len());
+    (reg, terrain_len)
 }
 
 /// Global carve-in-fill gate (JNI carverSetEnabled(0, on) flips it). The
@@ -1198,6 +1287,51 @@ fn bridge_arm_material(id: i64) {
             }
         }
     }
+    let seed = c.v263.as_ref().map(|v| v.g.seed).unwrap_or(0);
+    // mat3: the deco state table joins the registry (FULL state strings in
+    // first-appearance order = the engine's sealed states), the FLAG_ROTATED
+    // axis variants ride along, and the bridge deco state (id maps + climate
+    // table) arms the deterministic deco tail of the bridge fill.
+    let mut id_map: HashMap<String, u16> = registry
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.clone(), i as u16))
+        .collect();
+    let terrain_len = registry.len();
+    let mut deco_id_of: Vec<u16> = Vec::new();
+    let mut climates: HashMap<String, (f32, bool, bool)> = HashMap::new();
+    if let Some(d) = c.deco.as_ref() {
+        {
+            let configs: Vec<(String, String)> = crate::features_vanilla_data263::VANILLA_CONFIGURED_263
+                .iter()
+                .chain(crate::features_vanilla_data263::VANILLA_PLACED_263.iter())
+                .map(|(n, t)| (n.to_string(), t.to_string()))
+                .collect();
+            crate::bridge_deco::audit_tag_coverage(&configs);
+        }
+        for s in &d.state.states {
+            if let Some(&rid) = id_map.get(s) {
+                deco_id_of.push(rid);
+            } else {
+                let rid = registry.len() as u16;
+                registry.push(s.clone());
+                id_map.insert(s.clone(), rid);
+                deco_id_of.push(rid);
+            }
+        }
+        for s in &d.state.states {
+            for v in crate::bridge_deco::axis_variants(s) {
+                if let std::collections::hash_map::Entry::Vacant(e) = id_map.entry(v.clone()) {
+                    let rid = registry.len() as u16;
+                    registry.push(v);
+                    e.insert(rid);
+                }
+            }
+        }
+        if let Some(bn) = c.v263.as_ref().and_then(|v| v.biomes.as_ref()) {
+            climates = crate::bridge_deco::biome_climates(&bn.src.biome_names);
+        }
+    }
     c.registry_c = Some(
         registry
             .iter()
@@ -1211,6 +1345,15 @@ fn bridge_arm_material(id: i64) {
             .collect(),
     );
     c.registry = Some(registry);
+    if !deco_id_of.is_empty() {
+        c.bridge_deco = Some(crate::bridge_deco::BridgeDeco::new(
+            seed,
+            terrain_len,
+            deco_id_of,
+            id_map,
+            climates,
+        ));
+    }
 }
 
 /// Bridge ctx (material phase, the C-ABI path): arms the registry-based
@@ -1229,6 +1372,14 @@ pub fn ctx_new_bridge(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64
 // ---------------------------------------------------------------------------
 // C ABI
 // ---------------------------------------------------------------------------
+
+/// Bridge fill tests serialize over the global park/take handoffs (the WG
+/// heightmap map and the biome grid cache are process-global keyed maps —
+/// two concurrent test ctxs filling the same chunk coords would consume each
+/// other's parked entries). Production lanes run ONE generator ctx per
+/// process, so this is a test-parallelism artifact only.
+#[cfg(test)]
+pub(crate) static BRIDGE_FILL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Opaque handle = ctx id.
 #[no_mangle]
@@ -3630,6 +3781,11 @@ mod material_phase_tests {
     /// present — the stone-stub era is over. Aggregate over diverse chunks.
     #[test]
     fn bridge_fill_carries_material_truth() {
+        // the WG heightmap park/take handoff is a global keyed map — bridge
+        // fill tests serialize so concurrent ctxs cannot consume each other's
+        // parked maps (test-parallelism artifact, not a production path: the
+        // production lanes run one generator ctx per process)
+        let _serial = BRIDGE_FILL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let id = ctx_new_bridge(SEED, -64, 384, 63);
         assert!(id > 0);
         let reg_len = {

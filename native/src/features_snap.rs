@@ -953,7 +953,22 @@ impl DecoLevel for ChunkLevel<'_> {
         // paper-1.21.8.jar). Unknown states fall back to the JNI bridge, so
         // an untabled override can never answer wrongly.
         if !self.no_snap {
-            if let Some(b) = crate::features_survive::survive_native(state, pos, self) {
+            let raw = crate::features_survive::survive_native(state, pos, self);
+            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1") {
+                static DIAG_N7: std::sync::atomic::AtomicU32 =
+                    std::sync::atomic::AtomicU32::new(0);
+                if DIAG_N7.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 30 {
+                    let below = BlockPos { x: pos.x, y: pos.y - 1, z: pos.z };
+                    let bn = self.world_name_at(below);
+                    let bf = self.world_flag_at(below, crate::features_snap::flags::STURDY_UP);
+                    let raws = format!("{raw:?}");
+                    crate::ffi::log_warn(&format!(
+                        "[cs-diag] can_survive {state} at ({},{},{}) native={raws} below_name={bn:?} world_flag={bf:?}",
+                        pos.x, pos.y, pos.z
+                    ));
+                }
+            }
+            if let Some(b) = raw {
                 return b;
             }
         }

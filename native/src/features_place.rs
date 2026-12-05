@@ -183,6 +183,16 @@ pub fn place_placed(
     if depth > 64 {
         return false; // vanilla has no cycles; guard against pack recursion
     }
+    static DIAG_N5: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1") {
+        let n = DIAG_N5.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n < 6000 {
+            crate::ffi::log_warn(&format!(
+                "[disp-diag] place_placed depth={depth} {name} at ({},{},{})",
+                origin.x, origin.y, origin.z
+            ));
+        }
+    }
     let Some(PlacedDef { feature, placement }) = ctx.reg.placed.get(name) else {
         return false;
     };
@@ -503,7 +513,18 @@ pub fn place_configured(
         FeatureCfg::Disk { provider, target, radius, half_height } => {
             place_disk(ctx, provider, target, radius, *half_height, rng, pos, ops)
         }
-        FeatureCfg::Tree(cfg) => crate::features_tree::place_tree(ctx, cfg, rng, pos, ops),
+        FeatureCfg::Tree(cfg) => {
+            static DIAG_N4: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+                && DIAG_N4.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 60
+            {
+                crate::ffi::log_warn(&format!(
+                    "[disp-diag] Tree dispatch at ({},{},{})",
+                    pos.x, pos.y, pos.z
+                ));
+            }
+            crate::features_tree::place_tree(ctx, cfg, rng, pos, ops)
+        }
         FeatureCfg::FallenTree {
             trunk,
             log_length,

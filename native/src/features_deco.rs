@@ -523,7 +523,20 @@ pub fn pred_matches(
             let p = BlockPos::new(pos.x + offset.0, pos.y + offset.1, pos.z + offset.2);
             Some(level.has_sturdy_face(p, *dir))
         }
-        BlockPredicate::WouldSurvive { state } => Some(level.can_survive(state, pos)),
+        BlockPredicate::WouldSurvive { state } => {
+            static DIAG_N6: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+                && DIAG_N6.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40
+            {
+                let v = level.can_survive(state, pos);
+                crate::ffi::log_warn(&format!(
+                    "[ws-diag] would_survive {state} at ({},{},{}) = {v:?}",
+                    pos.x, pos.y, pos.z
+                ));
+                return Some(v);
+            }
+            Some(level.can_survive(state, pos))
+        }
         BlockPredicate::InsideWorldBounds => Some(true), // center-chunk origins always inside
         BlockPredicate::Unobstructed => Some(true),      // approximation: no entity blocks at gen time
         BlockPredicate::Unsupported(_) => None,

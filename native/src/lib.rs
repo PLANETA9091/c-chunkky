@@ -45,6 +45,7 @@ pub mod fill263;
 pub mod biome263;
 pub mod sha256;
 pub mod surface263;
+pub mod bridge_deco;
 pub mod cplugin;
 pub mod ffi;
 

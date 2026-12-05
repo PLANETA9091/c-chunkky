@@ -397,6 +397,16 @@ impl<'a, 'b> TreeRunner<'a, 'b> {
         rng: &mut WorldgenRandom,
         axis: Option<u8>,
     ) -> bool {
+        static DIAG_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let diag = std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+            && DIAG_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 24;
+        if diag {
+            let v = valid_tree_pos(self.ctx.level, pos);
+            crate::ffi::log_warn(&format!(
+                "[log-diag] place_log ({},{},{}) valid={}",
+                pos.x, pos.y, pos.z, v
+            ));
+        }
         if valid_tree_pos(self.ctx.level, pos) {
             let mut flags = 0u8;
             if let Some(st) = sample_state(&cfg.trunk_provider, self.ctx.level, pos, rng, &mut flags)
@@ -428,6 +438,29 @@ impl<'a, 'b> TreeRunner<'a, 'b> {
         cfg: &TreeCfg,
         rng: &mut WorldgenRandom,
     ) -> bool {
+        // mat3 bridge diagnostics: why do leaves skip? (env-gated counters)
+        static DBG_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dbg = std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1");
+        if dbg {
+            let n = DBG_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 40 {
+                let level = self.ctx.level;
+                let existing = level.state_full(pos);
+                let valid = valid_tree_pos(level, pos);
+                let air = level.is_air(pos);
+                let tagr = level.tag_is(pos, "minecraft:replaceable_by_trees");
+                let mut flags_dbg = 0u8;
+                let st = sample_state(&cfg.foliage_provider, level, pos, rng, &mut flags_dbg);
+                crate::ffi::log_warn(&format!(
+                    "[leaf-diag] ({},{},{}) existing='{}' valid={valid} air={air} tag_repl={tagr} sample={}",
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    existing,
+                    st.is_some()
+                ));
+            }
+        }
         let level = self.ctx.level;
         // vanilla: skip when the EXISTING state has persistent=true (foliage
         // from a previous tree placed with the persistent property)
@@ -523,6 +556,22 @@ impl<'a, 'b> TreeRunner<'a, 'b> {
         };
         let min = pos.y.min(trunk_origin.y);
         let i3 = pos.y.max(trunk_origin.y) + tree_height + 1;
+        {
+            static DIAG_N2: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+                && DIAG_N2.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 24
+            {
+                let max_free = self.get_max_free_tree_height(tree_height, trunk_origin, cfg);
+                crate::ffi::log_warn(&format!(
+                    "[tree-diag] do_place pos=({},{},{}) h={tree_height} min={min} i3={i3} max_free={max_free} min_y={} max_y={}",
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    level.min_y(),
+                    level.max_y()
+                ));
+            }
+        }
         if min < level.min_y() + 1 || i3 > level.max_y() + 1 {
             return false;
         }
@@ -2494,6 +2543,15 @@ pub fn place_tree(
     pos: BlockPos,
     ops: &mut Vec<crate::features_place::DecoOp>,
 ) -> bool {
+    static DIAG_N3: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+        && DIAG_N3.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40
+    {
+        crate::ffi::log_warn(&format!(
+            "[tree-diag] place_tree at ({},{},{})",
+            pos.x, pos.y, pos.z
+        ));
+    }
     let mut t = TreeRunner {
         ctx,
         ops,

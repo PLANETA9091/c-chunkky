@@ -245,10 +245,8 @@ pub fn build_deco_ctx_src(
         let mut bf = crate::features_snap::BIOME_FULL.write().unwrap();
         if bf.is_empty() {
             for (b, steps) in &biome_features {
-                bf.insert(
-                    b.clone(),
-                    steps.iter().flatten().cloned().collect::<Vec<String>>(),
-                );
+                let flat: Vec<String> = steps.iter().flatten().cloned().collect();
+                bf.insert(b.clone(), expand_biome_feature_closure(&flat, &reg));
             }
         }
     }
@@ -367,6 +365,60 @@ impl DecoPlan {
     pub fn run_of(&self, placed: &str) -> Option<(usize, usize)> {
         self.index_of.get(placed).copied()
     }
+}
+
+/// The inner placed refs a configured feature body can reach (selectors,
+/// patches, boolean selectors — one level; the caller loops to closure).
+/// Vanilla resolves selector entries against the FEATURE registry without
+/// re-running the biome filter of the "_checked" placed variants (they are
+/// gated by would-survive instead), so the BiomeFilter seed must treat every
+/// reachable ref as belonging to every biome whose list reaches it.
+fn inner_placed_refs(cfg: &crate::features_json::FeatureCfg) -> Vec<String> {
+    use crate::features_json::FeatureCfg as FC;
+    match cfg {
+        FC::RandomSelector { entries, default } => {
+            let mut v = entries.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
+            v.push(default.clone());
+            v
+        }
+        FC::SimpleRandomSelector { entries } => entries.clone(),
+        FC::WeightedRandomSelector { entries } => {
+            entries.iter().map(|(_, n)| n.clone()).collect()
+        }
+        FC::RandomBoolSelector { if_true, if_false, .. } => {
+            vec![if_true.clone(), if_false.clone()]
+        }
+        FC::RandomPatch { inner, .. } => vec![inner.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// Expand a biome's placed list to the transitive closure of its inner refs
+/// (selectors/patches) so the native BiomeFilter answers like the vanilla
+/// topFeature identity for the inner variants.
+fn expand_biome_feature_closure(
+    list: &[String],
+    reg: &crate::features_json::FeatureRegistry,
+) -> Vec<String> {
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    let mut out: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = list.to_vec();
+    while let Some(name) = queue.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        out.push(name.clone());
+        if let Some(def) = reg.placed.get(&name) {
+            if let Some(cfg) = reg.configured.get(&def.feature) {
+                for inner in inner_placed_refs(cfg) {
+                    if !seen.contains(&inner) {
+                        queue.push(inner);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Per-chunk run plan: union over `region_biomes` (the 3x3 biome set filtered
