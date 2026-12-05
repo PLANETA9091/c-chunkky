@@ -9614,3 +9614,11 @@ deco freeze_top_layer (1.32 ms/ch = 9x следующего feature).
 ### Kill-switches
 - CRUS_FREEZE_NATIVE=0 → bridge-лания (pre-172 поведение);
 - CRUS_FREEZE_CHECK=1 → вердикт-дифф; CRUS_FREEZE_DIAG=1 → сэмплы цепочки.
+
+### cont-172 addendum: гейты на ОБЪЕДИНЁННОМ дереве (mat1/abi-v3 base + freeze v2)
+- Канон содержал параллельный коммит 245846e6 (mat1: C-ABI material phase,
+  abi v3, SESSIONS=Box<Ctx>, 5 новых тестов) — rebase cont-172 поверх
+  (конфликт только в STATUS.md — обе секции сохранены).
+- Гейты объединённого дерева: **107/107 lib** (102 cont-172 + 5 mat1),
+  fill263golden **BIT-EXACT**, freeze-check parity **0 расхождений / 554
+  чанка** (ice 1412). Плагин пересобран (166269B), deploys в server263.
