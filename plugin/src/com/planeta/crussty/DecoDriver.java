@@ -494,7 +494,7 @@ public final class DecoDriver extends BlockPopulator {
          for (int var3 = 0; var3 < STATES.length; var3++) {
             BlockState var4 = state(STATES[var3]);
             if (var4 != null) {
-               var2[var3] = (byte)((var4.isAir() ? 1 : 0) | (var4.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) ? 2 : 0));
+               var2[var3] = (byte)((var4.isAir() ? 1 : 0) | (var4.is(BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP) ? 2 : 0) | (var4.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) ? 4 : 0));
             }
          }
 
@@ -1219,6 +1219,63 @@ public final class DecoDriver extends BlockPopulator {
       }
    }
 
+   // ------------------------------------------------------------------
+   // cont-172: batched biome climates for the NATIVE freeze verdicts —
+   // ONE crossing per unique-name batch instead of 256 live-region column
+   // evaluations. Each name resolves through the block/biome registries
+   // (same Identifier.parse pattern as tagMembers); the climate triple
+   // (base temperature, temperatureModifier==FROZEN, hasPrecipitation) is
+   // static per biome id and cached per name. NaN temperature = the name
+   // could not be resolved (the native lane bails to the bridge).
+   // ------------------------------------------------------------------
+   private static final Map<String, float[]> FREEZE_CLIMATES = new ConcurrentHashMap<>();
+
+   public float[] freezeClimates(String[] var0) {
+      float[] var1 = new float[var0.length * 3];
+
+      for (int var2 = 0; var2 < var0.length; var2++) {
+         float[] var3 = (float[])FREEZE_CLIMATES.get(var0[var2]);
+         if (var3 == null) {
+            try {
+               Biome var4 = (Biome)this.reg().registryAccess().lookupOrThrow(Registries.BIOME).getValue(Identifier.parse(var0[var2]));
+               if (var4 == null) {
+                  var3 = new float[]{Float.NaN, 0.0F, 0.0F};
+               } else {
+                  var3 = new float[]{var4.climateSettings.temperature(), (float)(var4.climateSettings.temperatureModifier() == Biome.TemperatureModifier.FROZEN ? 1 : 0), (float)(var4.hasPrecipitation() ? 1 : 0)};
+               }
+            } catch (Throwable var6) {
+               var3 = new float[]{Float.NaN, 0.0F, 0.0F};
+            }
+
+            FREEZE_CLIMATES.put(var0[var2], var3);
+         }
+
+         var1[var2 * 3] = var3[0];
+         var1[var2 * 3 + 1] = var3[1];
+         var1[var2 * 3 + 2] = var3[2];
+      }
+
+      return var1;
+   }
+
+   // cont-172 freeze v2: the LIVE MOTION_BLOCKING heightmap for the native
+   // freeze verdicts — ONE crossing per freeze run (256 getFirstAvailable
+   // reads against the same heightmap object the bridge batch reads; the
+   // native verdicts then run with zero further Java work). +1 semantics =
+   // getFirstAvailable (the first air y above the top block), exactly what
+   // freezeChecksBatch evaluates.
+   public int[] freezeHeights(int var1, int var2) {
+      ChunkAccess var3 = this.reg().getChunk(var1, var2);
+      Heightmap var4 = (Heightmap)var3.heightmaps.get(Types.MOTION_BLOCKING);
+      int[] var5 = new int[256];
+
+      for (int var6 = 0; var6 < 256; var6++) {
+         var5[var6] = var4.getFirstAvailable(var6 & 15, var6 >> 4);
+      }
+
+      return var5;
+   }
+
    public int[] freezeChecksBatch(int var1, int var2) {
       long var3 = System.nanoTime();
 
@@ -1496,6 +1553,13 @@ public final class DecoDriver extends BlockPopulator {
 
       if (var0.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.DOWN)) {
          var1 |= 16384;
+      }
+
+      // cont-172: the only free bit of the short flag word — the Java-side
+      // cached isCollisionShapeFullBlock (SnowLayerBlock.canSurvive
+      // isFaceFull(collision, UP) clause for the NATIVE freeze verdicts).
+      if (var0.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)) {
+         var1 |= 32768;
       }
 
       return var1;

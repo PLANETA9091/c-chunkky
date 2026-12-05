@@ -178,6 +178,14 @@ struct BridgeMids {
     /// per freeze run instead of 256). Older jars without freezeChecksBatch
     /// fall back to the per-column freeze_checks loop (bit-identical).
     freeze_checks_batch: jni_sys::jmethodID,
+    /// cont-172 SOFT resolve: batched biome climates for the NATIVE freeze
+    /// verdicts (one crossing per unique-name batch, cached process-wide in
+    /// the .so). Older jars without freezeClimates keep the bridge lane.
+    freeze_climates: jni_sys::jmethodID,
+    /// cont-172 freeze v2 SOFT resolve: the LIVE MOTION_BLOCKING heightmap
+    /// (256 getFirstAvailable values, one crossing per freeze run) — the
+    /// exact truth the bridge batch reads, delivered in bulk.
+    freeze_heights: jni_sys::jmethodID,
 }
 
 pub struct JniLevel<'a> {
@@ -332,6 +340,11 @@ impl<'a> JniLevel<'a> {
                             tag_members: mid("tagMembers", "(Ljava/lang/String;)[Ljava/lang/String;"),
                             freeze_checks: mid("freezeChecks", "(II)I"),
                             freeze_checks_batch: mid("freezeChecksBatch", "(II)[I"),
+                            freeze_climates: mid(
+                                "freezeClimates",
+                                "([Ljava/lang/String;)[F",
+                            ),
+                            freeze_heights: mid("freezeHeights", "(II)[I"),
                         };
                         let ok = [
                             mids.is_air,
@@ -792,6 +805,122 @@ impl<'a> DecoLevelExt for JniLevel<'a> {
             *v = self.freeze_checks(ox + ((i & 15) as i32), oz + ((i >> 4) as i32))?;
         }
         Some(out)
+    }
+
+    /// cont-172 freeze v2: the LIVE MOTION_BLOCKING heights for the chunk
+    /// (ox, oz) — one crossing, 256 getFirstAvailable values (the exact
+    /// numbers freezeChecksBatch evaluates). None = old jar / failure.
+    fn freeze_heights(&self, ox: i32, oz: i32) -> Option<[i32; 256]> {
+        if self.noup() || self.mids.freeze_heights.is_null() {
+            static MID_NULL_LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !MID_NULL_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                crate::ffi::log_warn(&format!(
+                    "[freeze-diag] freezeHeights mid NULL={} noup={} (once)",
+                    self.mids.freeze_heights.is_null(),
+                    self.noup()
+                ));
+            }
+            return None;
+        }
+        let tbl = unsafe { *self.env };
+        unsafe {
+            let ivals = [Self::val_i(ox), Self::val_i(oz)];
+            let r = ((*tbl).v1_1.CallObjectMethodA)(
+                self.env,
+                self.obj,
+                self.mids.freeze_heights,
+                ivals.as_ptr(),
+            );
+            if r.is_null() || ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                if ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                    ((*tbl).v1_1.ExceptionClear)(self.env);
+                }
+                if !r.is_null() {
+                    ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                }
+                return None;
+            }
+            let p = ((*tbl).v1_1.GetIntArrayElements)(
+                self.env,
+                r as jni_sys::jintArray,
+                std::ptr::null_mut(),
+            );
+            if p.is_null() {
+                ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                return None;
+            }
+            let mut out = [0i32; 256];
+            std::ptr::copy_nonoverlapping(p, out.as_mut_ptr(), 256);
+            ((*tbl).v1_1.ReleaseIntArrayElements)(
+                self.env,
+                r as jni_sys::jintArray,
+                p,
+                jni_sys::JNI_ABORT,
+            );
+            ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+            Some(out)
+        }
+    }
+
+    /// cont-172: batched biome climates for the native freeze verdicts —
+    /// ONE crossing per unique-name batch: names in, flat f32 triples out
+    /// (base temperature, temperatureModifier==FROZEN, hasPrecipitation).
+    /// NaN base = the Java side could not resolve the name (registry miss).
+    fn freeze_climates(&self, names: &[String]) -> Option<Vec<(f32, bool, bool)>> {
+        if self.noup() || self.mids.freeze_climates.is_null() {
+            return None;
+        }
+        let tbl = unsafe { *self.env };
+        unsafe {
+            let Some(arr) = self.new_string_array(names) else {
+                return None;
+            };
+            let ivals = [Self::val_l(arr as jni_sys::jobject)];
+            let r = ((*tbl).v1_1.CallObjectMethodA)(
+                self.env,
+                self.obj,
+                self.mids.freeze_climates,
+                ivals.as_ptr(),
+            );
+            ((*tbl).v1_1.DeleteLocalRef)(self.env, arr as jni_sys::jobject);
+            if r.is_null() || ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                if ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                    ((*tbl).v1_1.ExceptionClear)(self.env);
+                }
+                if !r.is_null() {
+                    ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                }
+                return None;
+            }
+            let len = ((*tbl).v1_1.GetArrayLength)(self.env, r as jni_sys::jarray) as usize;
+            if len != names.len() * 3 {
+                ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                return None;
+            }
+            let p = ((*tbl).v1_1.GetFloatArrayElements)(
+                self.env,
+                r as jni_sys::jfloatArray,
+                std::ptr::null_mut(),
+            );
+            if p.is_null() {
+                ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                return None;
+            }
+            let mut out = Vec::with_capacity(names.len());
+            for i in 0..names.len() {
+                let t = *p.add(i * 3);
+                out.push((t, *p.add(i * 3 + 1) != 0.0, *p.add(i * 3 + 2) != 0.0));
+            }
+            ((*tbl).v1_1.ReleaseFloatArrayElements)(
+                self.env,
+                r as jni_sys::jfloatArray,
+                p,
+                jni_sys::JNI_ABORT,
+            );
+            ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+            Some(out)
+        }
     }
 
     /// Debug upcall: block registry key at pos (trace-only).

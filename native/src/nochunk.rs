@@ -4002,7 +4002,21 @@ impl<'e> ChunkGen<'e> {
         base_out: usize,
         out: &mut [u16; OUT_LEN],
     ) -> bool {
-        if !self.beard.is_empty() || self.skip_material || !self.aquifers_enabled {
+        // cont-172: the !aquifers_enabled gate is GONE — it made the fast
+        // path dead on the 26.3 pack path (26.3 noise_settings dropped the
+        // "aquifers_enabled" key, the parser defaults false, and every row
+        // fell back to the per-block material_rule DF walk: row4=0.54ms +
+        // fallback ~1.7ms/fill). The all-subst>0 branch is aquifer-mode
+        // INDEPENDENT by construction: material_from_substance yields
+        // None (sched=false, no fluid, no marks) for substance > 0.0 in
+        // BOTH modes — aquifer-on early-returns None inside
+        // aquifer_compute_substance, aquifer-off takes the
+        // `else if substance > 0.0 -> None` branch — then ore -> STONE
+        // (on the 26.3 path ore_veins_enabled is false too — the ore veins
+        // live in the surface263 walk's OreVeinRule — so the row shortcut's
+        // STONE write is exactly the per-block outcome). Beard rows still
+        // bail (a beard contribution can flip the sign per block).
+        if !self.beard.is_empty() || self.skip_material {
             return false;
         }
         // substances: all four must be <= 0 (ore path is per-block);

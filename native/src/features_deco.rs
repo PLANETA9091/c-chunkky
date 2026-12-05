@@ -589,6 +589,29 @@ pub trait DecoLevelExt: DecoLevel {
     fn freeze_checks(&self, _x: i32, _z: i32) -> Option<i32> {
         None
     }
+    /// cont-172: FULLY NATIVE freeze verdicts — the Rust level computes the
+    /// exact 26.3 Biome.shouldFreeze/shouldSnow semantics from its own
+    /// snapshot + overlay (no Java column work at all). Packing identical to
+    /// freeze_checks. Default None = the caller falls back to the bridge
+    /// lane (the pre-cont-172 behavior, bit-identical).
+    fn freeze_native(&self, _ox: i32, _oz: i32) -> Option<[i32; 256]> {
+        None
+    }
+    /// cont-172: climate truth for freeze_native — per biome NAME:
+    /// (climateSettings.temperature, temperatureModifier==FROZEN,
+    /// hasPrecipitation). One batched JNI crossing per unique-name batch
+    /// (Java caches per name); None = bridge cannot answer (old jar) — the
+    /// native verdicts bail and the bridge lane takes over.
+    fn freeze_climates(&self, _names: &[String]) -> Option<Vec<(f32, bool, bool)>> {
+        let _ = _names;
+        None
+    }
+    /// cont-172 freeze v2: the LIVE MOTION_BLOCKING heights for the chunk
+    /// (ox, oz) — one batched crossing (the exact values the bridge batch
+    /// reads). Default None = mocks/old jars keep the bridge lane.
+    fn freeze_heights(&self, _ox: i32, _oz: i32) -> Option<[i32; 256]> {
+        None
+    }
     /// cont-157: batched 16x16 column verdicts anchored at (ox, oz), row-major
     /// (dz outer, dx inner: index i -> column (ox + i&15, oz + i>>4)). The
     /// per-column lane costs 256 JNI crossings per freeze run — the top deco

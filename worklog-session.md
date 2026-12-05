@@ -9531,3 +9531,86 @@ column-collapse / fd-tree planes deep opt).
 - Итог итерации: colYi принято default ON (bit-exact, golden PASS, noise
   CPU -10x, cold 12.49 ≤ band, warm band цел). Следующий фронт:
   surface263-хвост (93k compute-calls, VM-диспетч) + deco freeze_top_layer.
+
+## cont-172 (2026-12-05): freeze_top_layer НАТИВНЫЙ (v2-гибрид) — cold A/B −1.20 ms/ch (−6.7%); row4-гейт разблокирован; восстановление #5
+
+Директива: фронт cont-171 «Дальше» — surface263-хвост (93k compute-calls) +
+deco freeze_top_layer (1.32 ms/ch = 9x следующего feature).
+
+### Восстановление #5 (рецикл песочницы)
+- c-faster снесён → re-clone канона (cont-171 head 1c8c3d0a); cargo registry
+  re-fetch (~280s); СТАНДАРТНЫЙ отказ std-тулчейна: rlib-архивы = метадата-
+  стабы при нормальных размерах файлов → rustup-init -y --profile minimal,
+  toolchain 1.100.1 (было 1.100.0), прокси копией из toolchains/bin (symlinks
+  запрещены).
+- ЧЕСТНОСТЬ БЕНДА: cont-171 код на новом тулчейне/среде = 10.87s/576 (тот же
+  сдвиг, что у cont-172 лан) — сдвиг wall-бенда (13.0-13.4 → 18-19 ms/ch при
+  том же коде) ЭКОЛОГИЧЕСКИЙ; все cont-172 вердикты = A/B на ОДНОМ .so+jar.
+
+### freeze-check: внутрипроцессный вердикт-дифф (инструмент)
+- CRUS_FREEZE_CHECK=1: native вер дикты (пре-freeze снапшот) vs Java
+  freezeChecksBatch (живой регион) per-column в ОДНОМ буте — ноль бут-шума.
+- Регион-таргетинг: native/src/bin/biomescan.rs (офлайн-скан биомов пакета —
+  окна с frozen_ocean/snowy_plains/snowy_slopes: -30720,-2048 и -32768,20480).
+- scripts/freeze_check_smoke.sh: бут + 4 окна + сводка mismatches/ice/snow.
+
+### Freeze v1 (высоты сканом снапшота) — ПРОВАЛ паритета и два урока
+- y_native=81 vs y_java=85: снапшот загружен на chunk-deco entry (ПРЕ-деко),
+  scan_final_height читает ТОЛЬКО снапшот — деревья (ov-записи) невидимы.
+- Эмулированная WG-карта НЕ поднимается соседскими деревьями (hm_update =
+  только свои записи) — потолок ws_wg+2 клиппит чужую крону (32 расхождения).
+- Ов-записи не несут COLLISION_FULL (в u16-флаге слова бит-15 свободен ТОЛЬКО
+  на wire) → снежный покров НА листьях терялся; ov-байт (decoSetFlags)
+  расширен битом-2 (isCollisionShapeFullBlock) с переводом на флаг-позиции.
+- state_full дефолт = "" на ChunkLevel → bit4 (snowy-rewrite) молча терялся в
+  native-лане; переопределён (ov-first → Java stateFull).
+
+### Freeze v2 (ПРИНЯТ): высоты = ОДИН batch-JNI, вер дикты = чистый Rust
+- Новые soft-mid: freezeHeights(II)[I (живые MOTION_BLOCKING getFirstAvailable
+  ×256 — РОВНО те же числа, что читает Java-лейн; O(1)/колонка на Java),
+  freezeClimates([Ljava/lang/String;)[F (per-биом climateSettings.temperature,
+  temperatureModifier==FROZEN, hasPrecipitation — статика, кэш процесса; NaN =
+  registry miss → фоллбэк).
+- Вер дикты (байткод paper-26.3 b222, javap): biomeCap skip (base>=0.15 →
+  32768), warmEnoughToRain(getTemperature(pos,sea) — FROZEN-модификатор
+  (frozen-семена 1234/3456/2345 — те же PerlinSimplexNoise-статики, что у
+  surface-движков) + height-adjust при y>sea+17), shouldFreeze (isInside +
+  light<10-ассумпция + Fluids.WATER + LiquidBlock), shouldSnow (precip +
+  isAir||isSnow + canSurvive: !CANNOT_SUPPORT_SNOW_LAYER && (SUPPORT_OVERRIDE
+  || isFaceFull(collision,UP)=COLLISION_FULL-бит || snow layers=8 — покрыт
+  collision-битом)). ICE-запись ДО shouldSnow-чтения (frozen-озёра без снега)
+  через pending-тень: применение в ov только ПОСЛЕ полного резолва 256
+  колонок — бэйл не оставляет мусора.
+- Бэйл-фоллбэк: любой структурный miss (heights/zoom/climate/tag/state) →
+  прежняя bridge-лания бит-в-бит (freezeChecksBatch); фриз не потребляет RNG —
+  бэйл не десинхронизирует стрим.
+- ПАРИТЕТ: 0 расхождений на 486-553 чанках (ice 1412, snow 5843-5846) на
+  relfast и release артефактах; 102/102 lib; fill263golden BIT-EXACT.
+
+### Perf (честный A/B, release, SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1, 2 ядра)
+- FN=0 (Java freeze): 10.359s = 17.99 ms/ch | FN=1 (native): 9.668s = 16.79
+  ms/ch → **−0.69s/576 = −1.20 ms/ch (−6.7%)**; повторная пара 18.19 → 17.19
+  (−0.57) — знак устойчив.
+- run-prof-top (S1 per-run staged clock): freeze_top_layer=407.4us/run vs
+  Java-лейн 1.32 ms/ch = 3.2x. ВНИМАНИЕ: [run-top] freeze=2148ms(484) —
+  артефакт атрибуции (batch-wall / runs поровну), не пер-ран.
+- Warm-light: inside=0 (serve-путь) — band не тронут.
+- Native-бэйлы (biome_zoomed miss на границах 3x3-грида) — единичные,
+  фоллбэк-лания.
+
+### row4-гейт разблокирован (nochunk material_row4)
+- Корень «row4 не взводится на 26.3 пак-пути»: 26.3 noise_settings НЕ содержит
+  ключей aquifers_enabled/ore_veins_enabled → парсер даёт false → гейт
+  !aquifers_enabled отсекал fast-path (row4=0.54ms + fallback ~1.7ms/fill).
+- Эквивалентность: subst>0 → aquifer-on даёт None (sched=false, без марок)
+  внутри aquifer_compute_substance, aquifer-off — None в else-ветке; далее
+  ore→STONE (26.3: ore_veins_enabled=false — руды живут в surface263
+  OreVeinRule); STONE-row shortcut идентичен per-block исходу. Гейт сведён к
+  beard/skip_material. Golden BIT-EXACT (порядок марок в дампе не контрак —
+  CI-гейт diff_fill263.py порядок-независим, RESULT: BIT-EXACT).
+- Замечание: прод-26.3 fill (Gen263) material_row4 не вызывает — правка
+  влияет на legacy/pack-движки; оставлена как корректность+гигиена.
+
+### Kill-switches
+- CRUS_FREEZE_NATIVE=0 → bridge-лания (pre-172 поведение);
+- CRUS_FREEZE_CHECK=1 → вердикт-дифф; CRUS_FREEZE_DIAG=1 → сэмплы цепочки.

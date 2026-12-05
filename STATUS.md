@@ -29,6 +29,34 @@
 - **Байтовая цена биомов**: biome names = 56 (26.3 overworld preset); сетка
   sections*64 i32 на чанк — c-saves-сторона измерит контейнерную цену
   (mat2), v3 payload — следующий шаг кампании.
+## cont-172 (2026-12-05): freeze_top_layer НАТИВНЫЙ (v2-гибрид) — cold A/B −1.20 ms/ch (−6.7%)
+- **Freeze v2**: высоты = ОДИН batch-JNI (freezeHeights — живые MOTION_BLOCKING
+  getFirstAvailable ×256, ровно числа Java-лейна), вер дикты = чистый Rust:
+  biomeCap skip, warmEnoughToRain (getTemperature(pos,sea): FROZEN-модификатор
+  + height-adjust, frozen-семена 1234/3456/2345), shouldFreeze (Fluids.WATER +
+  LiquidBlock), shouldSnow (precip + isAir||isSnow + canSurvive: 26.3-теги
+  CANNOT/SUPPORT_OVERRIDE_SNOW_LAYER + COLLISION_FULL-бит), ICE-до-snow
+  упорядочение через pending-тень. Климаты = один freezeClimates-апколл на
+  уникальный батч имён (кэш процесса).
+- **Паритет**: 0 расхождений на 486-553 чанках (ice 1412, snow 5843) через
+  CRUS_FREEZE_CHECK=1 (внутрипроцессный дифф native vs Java per-column);
+  102/102 lib; fill263golden BIT-EXACT. Бэйл = бит-в-бит bridge-фоллбэк.
+- **Honest A/B** (release, один .so+jar, SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1,
+  2 ядра): FN=0 10.359s = 17.99 → FN=1 9.668s = **16.79 ms/ch (−1.20, −6.7%)**;
+  повтор 18.19 → 17.19 (−0.57) — знак устойчив. run-prof-top: freeze 407µs/run
+  vs Java 1.32 ms/ch (3.2x). Warm-light: inside=0 — band цел.
+- **Честность бенда**: cont-171 код на новом тулчейне (восстановление #5:
+  std-rlib-стабы → rustup 1.100.1) = 10.87s — сдвиг wall-бенда (13→18-19)
+  ЭКОЛОГИЧЕСКИЙ, все вердикты = A/B на одном артефакте.
+- **row4-гейт**: !aquifers_enabled снят (26.3 noise_settings без ключа —
+  fast-path был мёртв); эквивалентность subst>0 доказана по обоим режимам;
+  golden BIT-EXACT (порядок марок не контрак). Прод-26.3 fill material_row4
+  не использует — правка = корректность legacy/pack-движков.
+- Инструменты: freeze_check_smoke.sh, biomescan.rs (офлайн-таргетинг окон),
+  freeze-check/диаг в place. Kill-switches: CRUS_FREEZE_NATIVE=0 /
+  CRUS_FREEZE_CHECK=1 / CRUS_FREEZE_DIAG=1.
+- Следующий фронт (данные готовы): surface263-хвост (93k compute-calls
+  stone_depth/biome/vgrad, VM-диспетч) + deco blend 0.24ms/fill.
 
 ## cont-171 (2026-12-05): colYi — generalized y-invariant column memo; восстановление #4
 - **colYi**: col-кэш расширен с Cache2d/FlatCache (36 слотов) на ВСЕ

@@ -4060,6 +4060,89 @@ fn chest_facing_state(ctx: &PlaceCtx, pos: BlockPos) -> String {
 /// Returns true unconditionally (vanilla `return true`).
 fn place_freeze_top_layer(ctx: &PlaceCtx, origin: BlockPos, ops: &mut Vec<DecoOp>) -> bool {
     let level = ctx.level;
+    // cont-172 CHECK mode (CRUS_FREEZE_CHECK=1): per-column verdict A/B
+    // inside ONE boot — the native verdicts (pre-freeze snapshot state) vs
+    // the Java bridge batch (its own live writes; comparable for columns
+    // 1..255 — column 0 rides the preflight, skip it). Zero boot noise;
+    // the Java lane's live writes + the native op re-emission are
+    // idempotent, so the final blocks stay identical while every verdict
+    // divergence is logged (first 12).
+    let check = std::env::var("CRUS_FREEZE_CHECK").map_or(false, |v| v == "1");
+    // cont-172: the NATIVE verdict lane first — the Rust level computes the
+    // exact 26.3 shouldFreeze/shouldSnow semantics from its own snapshot +
+    // climate cache with ZERO Java column work (the bridge lane below spent
+    // 1.32 ms/ch inside freezeChecksBatch). The pass consumes no RNG, so a
+    // bail (None) before any op cannot desync the stream — the bridge lane
+    // then runs the exact pre-172 sequence.
+    let native = level.freeze_native(origin.x, origin.z);
+    if let Some(verdicts) = native {
+        if check {
+            let java = level.freeze_checks_chunk(origin.x, origin.z);
+            if let Some(jv) = java {
+                let mut mism = 0usize;
+                for i in 0..256usize {
+                    let nv = verdicts[i] & 7;
+                    let jvv = jv[i] & 7;
+                    if nv != jvv {
+                        mism += 1;
+                        if mism <= 12 {
+                            let x = origin.x + ((i & 15) as i32);
+                            let z = origin.z + ((i >> 4) as i32);
+                            let y = (verdicts[i] >> 3) - 4096;
+                            // post-batch live view: the Java lane's writes are
+                            // applied — SNOW/ICE here reveal the java verdict's
+                            // own writes
+                            let top_full = level.state_full(BlockPos::new(x, y, z));
+                            let below_full = level.state_full(BlockPos::new(x, y - 1, z));
+                            crate::ffi::log_warn(&format!(
+                                "[freeze-check] verdict MISMATCH col={i} ({},{}) native={nv:x} java={jvv:x} y_native={} y_java={} java_top='{}' java_below='{}'",
+                                x, z,
+                                (verdicts[i] >> 3) - 4096,
+                                (jv[i] >> 3) - 4096,
+                                top_full, below_full,
+                            ));
+                        }
+                    }
+                }
+                let ice_n = verdicts.iter().filter(|v| (*v >> 3) != 0 && *v & 1 != 0).count();
+                let snow_n = verdicts.iter().filter(|v| (*v >> 3) != 0 && *v & 2 != 0).count();
+                crate::ffi::log_warn(&format!(
+                    "[freeze-check] chunk ({},{}) columns=256 mismatches={} ice_verdicts={} snow_verdicts={}",
+                    origin.x, origin.z, mism, ice_n, snow_n,
+                ));
+            } else {
+                crate::ffi::log_warn("[freeze-check] java batch unavailable — check void");
+            }
+        }
+        for i in 0..256usize {
+            let x = origin.x + ((i & 15) as i32);
+            let z = origin.z + ((i >> 4) as i32);
+            let packed = verdicts[i];
+            let y = (packed >> 3) - 4096;
+            let verdict = (packed & 7) as u8;
+            if verdict & 1 != 0 {
+                ctx.emit(ops, BlockPos::new(x, y - 1, z), "minecraft:ice", 0);
+            }
+            if verdict & 2 != 0 {
+                ctx.emit(ops, BlockPos::new(x, y, z), "minecraft:snow", 0);
+            }
+            if verdict & 4 != 0 {
+                // vanilla: belowState.setValue(SnowyBlock.SNOWY, true) — every
+                // other property preserved. The only vanilla SNOWY blocks are
+                // grass_block and mycelium (snowy is their sole property), so
+                // the rewritten string is one of the two pre-indexed states.
+                let below = BlockPos::new(x, y - 1, z);
+                let cur = level.state_full(below);
+                let next = crate::features_json::state_set_prop(&cur, "snowy", "true");
+                if next != cur && ctx.state_index.contains_key(&next) {
+                    ctx.emit(ops, below, &next, 0);
+                }
+                // next == cur (unknown/full state) or un-indexed -> skip the
+                // op rather than write table state #0
+            }
+        }
+        return true;
+    }
     // pre-flight: a bridge without the freezeChecks mid (older jar / upcalls
     // disabled) bails with ZERO ops — no RNG in this feature, so bailing
     // cannot desync any stream; the judge-visible behavior degrades to
