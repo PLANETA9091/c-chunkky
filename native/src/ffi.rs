@@ -14,6 +14,8 @@ use std::sync::Mutex;
 // Sessions own a leaked Env (seed-bound); ChunkGen reuses it by &'static.
 // Single global map guarded by a Mutex: Paper worker threads serialize per
 // ctx in the plugin (ReentrantLock), the global lock is uncontended.
+use std::os::raw::c_char;
+
 pub struct Ctx {
     gen: ChunkGen<'static>,
     /// 26.3 engine (df263 router + aquifer 26.3 + beardifier 26.3). Some =
@@ -36,6 +38,16 @@ pub struct Ctx {
     /// vanilla applyCarvers order (post-surface), no section-pack round
     /// trip. None on the v263 path (the 26.3 carver lives in fill263).
     pub carver: Option<crate::carver::CarverState>,
+    /// Material phase (abi v3), bridge ctxs only: id -> plain block name for
+    /// EVERY id the fill can emit (the frozen base 22 + the surface states
+    /// outside the base set, first-appearance order = the JVM extendPalette
+    /// semantics). None = JNI ctx (the JVM owns the id mapping, v2 paths).
+    pub registry: Option<Vec<String>>,
+    /// FFI-owning copies of `registry` (stable pointers for the C host).
+    pub registry_c: Option<Vec<std::ffi::CString>>,
+    /// FFI-owning copies of the biome name table (biome_count order =
+    /// the fill_biomes grid indexes). None = no native biome stage.
+    pub biome_c: Option<Vec<std::ffi::CString>>,
 }
 
 /// 26.3 per-ctx mutable state (marks buffer + last beard list + carve ops).
@@ -224,7 +236,7 @@ fn build_biome_state(
     })
 }
 
-pub(crate) static SESSIONS: Mutex<Option<HashMap<i64, Ctx>>> = Mutex::new(None);
+pub(crate) static SESSIONS: Mutex<Option<HashMap<i64, Box<Ctx>>>> = Mutex::new(None);
 static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
 
 /// Panic-tolerant SESSIONS lock. The deco JNI entries catch placement panics
@@ -235,7 +247,7 @@ static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new
 /// The map itself stays consistent: the guarded calls (chunk_plan /
 /// run_feature_master) mutate no cross-run invariants, and every deco panic
 /// is logged at its catch site.
-pub(crate) fn sessions_lock() -> std::sync::MutexGuard<'static, Option<HashMap<i64, Ctx>>> {
+pub(crate) fn sessions_lock() -> std::sync::MutexGuard<'static, Option<HashMap<i64, Box<Ctx>>>> {
     SESSIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -386,7 +398,17 @@ pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
     let mut map = sessions_lock();
     map.get_or_insert_with(HashMap::new).insert(
         id,
-        Ctx { gen, v263, biomes: None, surface: None, deco, carver: None },
+        Box::new(Ctx {
+            gen,
+            v263,
+            biomes: None,
+            surface: None,
+            deco,
+            carver: None,
+            registry: None,
+            registry_c: None,
+            biome_c: None,
+        }),
     );
     id
 }
@@ -457,7 +479,17 @@ pub fn ctx_new_assets(
     let mut map = sessions_lock();
     map.get_or_insert_with(HashMap::new).insert(
         id,
-        Ctx { gen, v263: None, biomes, surface, deco, carver },
+        Box::new(Ctx {
+            gen,
+            v263: None,
+            biomes,
+            surface,
+            deco,
+            carver,
+            registry: None,
+            registry_c: None,
+            biome_c: None,
+        }),
     );
     Ok(id)
 }
@@ -695,15 +727,19 @@ pub fn fill(id: i64, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
     // (a) the Java CtxPool lock serializes JNI calls per ctx (fills, carves,
     //     base_height on their own ctxs) — a ctx is never touched by two
     //     threads at once;
-    // (b) the map itself is mutation-frozen during generation: ctxs are
-    //     created at world load and freed at world unload, both outside the
-    //     chunk pipeline, so no rehash can move the value under the pointer.
+    // (b) Box<Ctx> makes the heap value stable across map rehash: ctx
+    //     creation/removal may interleave with a fill (test harnesses do it
+    //     today) and the pointer cannot dangle; per-ctx exclusivity (a)
+    //     still rests on the CtxPool lock.
     // Holding the lock across the whole fill serialized ALL noise fills AND
     // the biome fills against each other (~13ms exclusive each).
     let ctx_ptr: *mut Ctx = {
         let mut map_guard = sessions_lock();
         let map = map_guard.as_mut().expect("sessions map");
-        map.get_mut(&id).expect("ctx id") as *mut Ctx
+        // Box<Ctx>: the heap value is STABLE across map rehash — the
+        // raw-borrow invariant (b) is structural now, not protocol.
+        let boxed: &mut Box<Ctx> = map.get_mut(&id).expect("ctx id");
+        &mut **boxed as *mut Ctx
     };
     // SAFETY: see the invariant above — exclusive per-ctx access, stable map.
     let ctx: &mut Ctx = unsafe { &mut *ctx_ptr };
@@ -1063,6 +1099,134 @@ pub fn carve_fetch(
 }
 
 // ---------------------------------------------------------------------------
+// Material phase (abi v3): the bridge carries the FULL material truth
+// ---------------------------------------------------------------------------
+
+/// The frozen base registry (repo-root block_registry.txt order = the
+/// c-saves CGREGISTRY). Ids 0..21 NEVER change — the v2 wire contract.
+pub const BASE_REGISTRY: [&str; 22] = [
+    "minecraft:air",
+    "minecraft:stone",
+    "minecraft:bedrock",
+    "minecraft:water",
+    "minecraft:grass_block",
+    "minecraft:dirt",
+    "minecraft:deepslate",
+    "minecraft:sand",
+    "minecraft:gravel",
+    "minecraft:granite",
+    "minecraft:diorite",
+    "minecraft:andesite",
+    "minecraft:tuff",
+    "minecraft:sandstone",
+    "minecraft:clay",
+    "minecraft:powder_snow",
+    "minecraft:ice",
+    "minecraft:lava",
+    "minecraft:copper_ore",
+    "minecraft:raw_copper_block",
+    "minecraft:deepslate_iron_ore",
+    "minecraft:raw_iron_block",
+];
+
+/// Embedded vanilla biome temperatures (the surfaceSetTemps payload the JVM
+/// sends on the plugin path): per biome_names index — base temperature and
+/// the FROZEN temperature-modifier flag. A biome without an embedded json
+/// or without a "temperature" field gets the vanilla default 0.5 / not
+/// frozen, logged once (never silent).
+fn embedded_biome_temps(names: &[String]) -> (Vec<f32>, Vec<bool>) {
+    use crate::features_vanilla_data263::VANILLA_BIOMES_263;
+    let mut temps = Vec::with_capacity(names.len());
+    let mut frozen = Vec::with_capacity(names.len());
+    for n in names {
+        let text = VANILLA_BIOMES_263.iter().find(|(k, _)| k == n).map(|(_, t)| *t);
+        match text.and_then(|tx| crate::json::parse(tx).ok()) {
+            Some(j) => {
+                temps.push(j.get("temperature").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32);
+                frozen.push(match j.get("temperature_modifier") {
+                    Some(crate::json::Json::Str(s)) => s == "frozen",
+                    _ => false,
+                });
+            }
+            None => {
+                log_warn(&format!("surface263: no embedded biome json for {n} — default temp 0.5"));
+                temps.push(0.5);
+                frozen.push(false);
+            }
+        }
+    }
+    (temps, frozen)
+}
+
+/// Material-phase arm (bridge ctxs only): the registry-based surface ids +
+/// bandlands + prog (the exact surface_assign_ids v263 arm), the embedded
+/// vanilla temps and the v3 name tables. JNI ctxs keep the plain path — the
+/// JVM handshake assigns its own NMS mapping there and my assignment would
+/// be overwritten (and worse, it would arm the native surface tail with a
+/// foreign id space); that is why the bridge is a SEPARATE constructor.
+fn bridge_arm_material(id: i64) {
+    let mut guard = sessions_lock();
+    let Some(c) = guard.as_mut().and_then(|m| m.get_mut(&id)) else {
+        return;
+    };
+    let biome_names: Vec<String> = c
+        .v263
+        .as_ref()
+        .and_then(|v| v.biomes.as_ref())
+        .map(|b| b.src.biome_names.clone())
+        .unwrap_or_default();
+    let mut registry: Vec<String> = BASE_REGISTRY.iter().map(|s| s.to_string()).collect();
+    if let Some(st) = c.v263.as_mut() {
+        if let Some(s) = st.surface.as_mut() {
+            let mut ids = Vec::with_capacity(s.cfg.states.len());
+            for st_str in &s.cfg.states {
+                let base = st_str.split('[').next().unwrap_or(st_str);
+                let pos = registry.iter().position(|n| n == base).unwrap_or_else(|| {
+                    registry.push(base.to_string());
+                    registry.len() - 1
+                });
+                ids.push(pos as u16);
+            }
+            s.cfg.ids = ids;
+            let factory = crate::surface::root_factory(st.g.seed);
+            s.cfg.bandlands = crate::surface::generate_bands(&s.cfg, &factory);
+            s.cfg.prog = crate::surface::compile_program(&s.cfg);
+            if !biome_names.is_empty() {
+                let (temps, frozen) = embedded_biome_temps(&biome_names);
+                s.temps = temps;
+                s.frozen = frozen;
+            }
+        }
+    }
+    c.registry_c = Some(
+        registry
+            .iter()
+            .map(|n| std::ffi::CString::new(n.as_str()).expect("plain block name"))
+            .collect(),
+    );
+    c.biome_c = Some(
+        biome_names
+            .iter()
+            .map(|n| std::ffi::CString::new(n.as_str()).expect("plain biome name"))
+            .collect(),
+    );
+    c.registry = Some(registry);
+}
+
+/// Bridge ctx (material phase, the C-ABI path): arms the registry-based
+/// surface ids, the embedded vanilla temps and the v3 name tables so a fill
+/// emits the FULL vanilla material vocabulary (bedrock floor, grass/dirt/
+/// sand surfaces, extended states at ids 22+) against a discoverable
+/// registry. The JNI ctx_new keeps the plain path byte-identically.
+pub fn ctx_new_bridge(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
+    let id = ctx_new(seed, min_y, height, sea_level);
+    if id != 0 {
+        bridge_arm_material(id);
+    }
+    id
+}
+
+// ---------------------------------------------------------------------------
 // C ABI
 // ---------------------------------------------------------------------------
 
@@ -1074,7 +1238,109 @@ pub extern "C" fn crussty_chunkgen_abi_version() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn crussty_chunkgen_ctx_new(seed: i64, min_y: i32, height: i32) -> i64 {
-    ctx_new(seed, min_y, height, 63)
+    ctx_new_bridge(seed, min_y, height, 63)
+}
+
+/// Material phase v3 — the registry discovery pair. registry_len returns 0
+/// on a non-bridge ctx (JNI): the host falls back to the frozen v2 contract.
+/// Ids 0..21 are the frozen base names; ids 22+ are the ctx's extended
+/// surface states in first-appearance order.
+#[no_mangle]
+pub extern "C" fn crussty_chunkgen_registry_len(ctx: i64) -> i32 {
+    let guard = sessions_lock();
+    guard
+        .as_ref()
+        .and_then(|m| m.get(&ctx))
+        .and_then(|c| c.registry.as_ref())
+        .map(|r| r.len() as i32)
+        .unwrap_or(0)
+}
+
+/// Borrowed name for registry id `idx` — valid for the ctx lifetime
+/// (the Vec<CString> is built once at ctx creation and never mutated).
+#[no_mangle]
+pub extern "C" fn crussty_chunkgen_registry_name(ctx: i64, idx: i32) -> *const c_char {
+    let guard = sessions_lock();
+    guard
+        .as_ref()
+        .and_then(|m| m.get(&ctx))
+        .and_then(|c| c.registry_c.as_ref())
+        .and_then(|r| r.get(idx as usize))
+        .map(|s| s.as_ptr())
+        .unwrap_or(std::ptr::null())
+}
+
+/// Native biome table size (0 = no native biome stage — the host keeps the
+/// plains-stub Biomes of the v2 payload).
+#[no_mangle]
+pub extern "C" fn crussty_chunkgen_biome_count(ctx: i64) -> i32 {
+    let guard = sessions_lock();
+    guard
+        .as_ref()
+        .and_then(|m| m.get(&ctx))
+        .and_then(|c| c.biome_c.as_ref())
+        .map(|r| r.len() as i32)
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn crussty_chunkgen_biome_name(ctx: i64, idx: i32) -> *const c_char {
+    let guard = sessions_lock();
+    guard
+        .as_ref()
+        .and_then(|m| m.get(&ctx))
+        .and_then(|c| c.biome_c.as_ref())
+        .and_then(|r| r.get(idx as usize))
+        .map(|s| s.as_ptr())
+        .unwrap_or(std::ptr::null())
+}
+
+/// Fill the chunk's biome grid: sections*64 i32 biome indexes (biome_count
+/// order), layout `sy*64 + x*16 + y*4 + z` (the fillBiomes263 wire layout).
+/// Returns 0 ok, -1 bad args (null / out_len < sections*64), -2 no native
+/// biome stage, -3 unknown ctx. The fill runs OUTSIDE the sessions lock
+/// (the Arc pattern of the JNI biome lane — never serialize against noise
+/// fills).
+#[no_mangle]
+pub unsafe extern "C" fn crussty_chunkgen_fill_biomes(
+    ctx: i64,
+    cx: i32,
+    cz: i32,
+    out: *mut i32,
+    out_len: usize,
+) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let (b, min_y, height) = {
+        let guard = sessions_lock();
+        let Some(c) = guard.as_ref().and_then(|m| m.get(&ctx)) else {
+            return -3;
+        };
+        let Some(v) = c.v263.as_ref() else {
+            return -2;
+        };
+        match v.biomes.as_ref() {
+            Some(b) => (std::sync::Arc::clone(b), v.g.min_y, v.g.height),
+            None => return -2,
+        }
+    };
+    let sections = (height as usize) / 16;
+    let need = sections * 64;
+    if out_len < need {
+        return -1;
+    }
+    let slice = std::slice::from_raw_parts_mut(out, need);
+    crate::biome263::fill_biomes263(&b, min_y, height, cx, cz, slice);
+    0
+}
+
+/// Arm the in-fill 26.3 carver tail globally (the bridge cannot set env vars
+/// safely in a foreign process; the plugin path keeps the env/global knobs).
+#[no_mangle]
+pub extern "C" fn crussty_chunkgen_arm_carve_in_fill(flag: i32) -> i32 {
+    CARVE_IN_FILL_GLOBAL.store(flag != 0, std::sync::atomic::Ordering::Relaxed);
+    0
 }
 
 #[no_mangle]
@@ -2532,11 +2798,17 @@ pub fn surface_assign_temps(id: i64, temps: &[f32], frozen: &[bool]) -> Result<(
 /// Rust-side helper: native biome name table of a ctx.
 pub fn ctx_biome_names_of(id: i64) -> Option<Vec<String>> {
     let guard = sessions_lock();
-    guard
-        .as_ref()
-        .and_then(|m| m.get(&id))
-        .and_then(|c| c.biomes.as_ref())
-        .map(|b| b.src.biome_names.clone())
+    guard.as_ref().and_then(|m| m.get(&id)).and_then(|c| {
+        c.biomes
+            .as_ref()
+            .map(|b| b.src.biome_names.clone())
+            .or_else(|| {
+                c.v263
+                    .as_ref()
+                    .and_then(|v| v.biomes.as_ref())
+                    .map(|b| b.src.biome_names.clone())
+            })
+    })
 }
 
 /// Rust-side helper: surface state strings of a ctx.
@@ -3183,5 +3455,144 @@ mod s1_batch_parity {
         // If a future pack ever exceeds the cap, revisit the carry order
         // (cont-139 S1 report).
         assert!(!old.is_empty(), "the mock plan must produce ops (nonempty stream)");
+    }
+}
+
+#[cfg(test)]
+mod material_phase_tests {
+    use super::*;
+
+    const SEED: i64 = 3257840388504953787;
+
+    /// The JNI constructor keeps the plain path: no registry tables, the
+    /// JVM handshake owns ids/temps exactly as before (byte-identical).
+    #[test]
+    fn jni_ctx_new_stays_plain() {
+        let id = ctx_new(SEED, -64, 384, 63);
+        assert!(id > 0);
+        let guard = sessions_lock();
+        let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
+        assert!(c.registry.is_none(), "JNI ctx must carry no bridge registry");
+    }
+
+    /// The bridge registry covers EVERY surface state and keeps the frozen
+    /// base 22 at ids 0..21 (the v2 wire contract).
+    #[test]
+    fn bridge_registry_covers_all_states() {
+        let id = ctx_new_bridge(SEED, -64, 384, 63);
+        assert!(id > 0);
+        // NO helper-under-lock: sessions_lock is not reentrant, the accessors
+        // (surface_states_of) take it themselves.
+        let (reg, reg_c_len) = {
+            let guard = sessions_lock();
+            let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
+            (
+                c.registry.as_ref().expect("bridge registry").clone(),
+                c.registry_c.as_ref().unwrap().len(),
+            )
+        };
+        assert_eq!(&reg[..22], &BASE_REGISTRY, "ids 0..21 frozen");
+        let states = surface_states_of(id).expect("surface states");
+        assert!(states.len() >= 30, "the embedded 26.3 tree has 36 states");
+        for st_str in &states {
+            let base = st_str.split('[').next().unwrap_or(st_str);
+            assert!(
+                reg.iter().any(|n| n == base),
+                "state {st_str} must resolve in the bridge registry"
+            );
+        }
+        assert_eq!(reg.len(), reg_c_len);
+    }
+
+    /// A bridge fill emits registry-conforming ids and the FULL vanilla
+    /// material truth: bedrock floor present, surface materials (grass/dirt)
+    /// present — the stone-stub era is over. Aggregate over diverse chunks.
+    #[test]
+    fn bridge_fill_carries_material_truth() {
+        let id = ctx_new_bridge(SEED, -64, 384, 63);
+        assert!(id > 0);
+        let reg_len = {
+            let guard = sessions_lock();
+            let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
+            c.registry.as_ref().unwrap().len()
+        };
+        let mut hist = std::collections::BTreeMap::<u16, usize>::new();
+        let mut out = [0u16; OUT_LEN];
+        for (cx, cz) in [(0, 0), (140, -96), (-500, 800), (2000, 2000), (-1400, 300)] {
+            fill(id, cx, cz, &mut out);
+            for &v in out.iter() {
+                assert!(
+                    (v as usize) < reg_len,
+                    "id {v} outside the bridge registry (len {reg_len})"
+                );
+                *hist.entry(v).or_insert(0) += 1;
+            }
+        }
+        let reg = {
+            let guard = sessions_lock();
+            let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
+            c.registry.as_ref().unwrap().clone()
+        };
+        let id_of = |name: &str| reg.iter().position(|n| n == name).expect(name) as u16;
+        // bedrock floor: the surface rule writes it at the world bottom
+        assert!(hist.contains_key(&id_of("minecraft:bedrock")), "bedrock floor missing");
+        // surface materials: grass/dirt must exist somewhere in the window
+        assert!(hist.contains_key(&id_of("minecraft:grass_block")), "grass_block missing");
+        assert!(hist.contains_key(&id_of("minecraft:dirt")), "dirt missing");
+        // the v2 era constants: stone/air/water stay dominant and frozen
+        assert_eq!(reg[0], "minecraft:air");
+        assert_eq!(reg[1], "minecraft:stone");
+    }
+
+    /// The v3 biome exposure: populated name table (minecraft:-prefixed),
+    /// grid parity between the C symbol and the direct fill_biomes263 walk.
+    #[test]
+    fn bridge_biome_grid_and_names() {
+        let id = ctx_new_bridge(SEED, -64, 384, 63);
+        assert!(id > 0);
+        let count = crussty_chunkgen_biome_count(id);
+        assert!(count >= 40, "26.3 overworld preset has 60+ biomes, got {count}");
+        let names = ctx_biome_names_of(id).expect("biome names");
+        assert_eq!(names.len() as i32, count);
+        assert!(names.iter().all(|n| n.starts_with("minecraft:")));
+        let (cx, cz) = (17i32, -5i32);
+        let (b, min_y, height) = {
+            let guard = sessions_lock();
+            let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
+            let v = c.v263.as_ref().expect("v263");
+            (
+                std::sync::Arc::clone(v.biomes.as_ref().expect("biomes")),
+                v.g.min_y,
+                v.g.height,
+            )
+        };
+        let sections = (height as usize) / 16;
+        let need = sections * 64;
+        let mut via_c = vec![0i32; need];
+        let rc = unsafe {
+            crussty_chunkgen_fill_biomes(id, cx, cz, via_c.as_mut_ptr(), via_c.len())
+        };
+        assert_eq!(rc, 0, "fill_biomes rc");
+        let mut direct = vec![0i32; need];
+        crate::biome263::fill_biomes263(&b, min_y, height, cx, cz, &mut direct);
+        assert_eq!(via_c, direct, "C symbol must equal the direct walk");
+        // every emitted index resolves into the name table
+        for &v in via_c.iter() {
+            assert!((v as usize) < names.len(), "biome idx {v} outside the table");
+        }
+    }
+
+    /// Bad args surface as negative codes, never as UB.
+    #[test]
+    fn fill_biomes_arg_guards() {
+        let id = ctx_new_bridge(SEED, -64, 384, 63);
+        assert!(id > 0);
+        let rc = unsafe { crussty_chunkgen_fill_biomes(id, 0, 0, std::ptr::null_mut(), 6144) };
+        assert_eq!(rc, -1, "null out");
+        let mut buf = vec![0i32; 6144];
+        let rc = unsafe { crussty_chunkgen_fill_biomes(999_999, 0, 0, buf.as_mut_ptr(), 6144) };
+        assert_eq!(rc, -3, "unknown ctx");
+        assert_eq!(crussty_chunkgen_registry_len(999_999), 0);
+        assert_eq!(crussty_chunkgen_biome_count(999_999), 0);
     }
 }

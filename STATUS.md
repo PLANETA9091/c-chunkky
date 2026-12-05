@@ -1,5 +1,35 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## mat1 (2026-12-05): material phase — the bridge carries the FULL material truth (abi v3)
+- **ДИАГНОЗ**: matgap-бин (+эмпирика) — C-ABI мост до mat1 выдавал stone-stub:
+  air/stone/water/lava БЕЗ bedrock-пола, поверхностей и карверов. Корень дважды:
+  (1) surface-хвост молча SKIP на bridge-пути — guard `temps.is_empty()` (setTemps
+  делает только JVM); (2) extendPalette-словарь (36 states) не выставлялся наружу.
+- **ctx_new_bridge** (C-ABI ctx_new теперь БРИДЖ; JNI ctx_new байт-идентичен):
+  registry-ids из states-таблицы (base 22 заморожены, extended 22+ в
+  first-appearance порядке = JVM extendPalette-семантика) + bandlands + prog
+  (тот же arm, что surface_assign_ids) + embedded-vanilla temps/frozen из
+  VANILLA_BIOMES_263 json (temperature / temperature_modifier:"frozen",
+  default 0.5 / not-frozen c log_warn — никогда не молча).
+- **C ABI v3 (additive)**: crussty_chunkgen_registry_len/registry_name,
+  biome_count/biome_name, fill_biomes (sections*64 i32, layout sy*64+x*16+y*4+z,
+  Arc-fill ВНЕ sessions-лока), arm_carve_in_fill. abi_version 2 -> 3 (плагин
+  abi не зашит; v2-хосты принимают старый контракт, ids 0..21 НЕИЗМЕННЫ).
+- **Box<Ctx>**: SESSIONS HashMap<i64, Box<Ctx>> — raw-borrow инвариант (b)
+  теперь СТРУКТУРНЫЙ (rehash не двигает heap-value), пер-ctx эксклюзивность (a)
+  остаётся на CtxPool-локах. ДОФИКСА был реальным UB: параллельный тестовый
+  прогон (создание ctx concurrent с fill) падал 16-гигабайтной аллокацией /
+  SIGSEGV; после Box — параллельный набор зелёный.
+- **Гейты**: 107/107 lib (5 новых material-phase: JNI-путь байт-идентичен /
+  registry покрывает все states / fill несёт bedrock+grass+dirt / C-символ
+  fill_biomes == прямой fill_biomes263 walk / arg-guards отрицательными
+  кодами), fill263golden BIT-EXACT в наборе, nm -D: все 10 crussty_chunkgen_*
+  экспортированы. matgap «после»: bedrock-пол 377-397/чанк, deepslate-тело
+  7.6-8.3k, dirt/grass/sand/gravel-поверхности, copper/iron-руды, tuff/granite.
+- **Байтовая цена биомов**: biome names = 56 (26.3 overworld preset); сетка
+  sections*64 i32 на чанк — c-saves-сторона измерит контейнерную цену
+  (mat2), v3 payload — следующий шаг кампании.
+
 ## cont-171 (2026-12-05): colYi — generalized y-invariant column memo; восстановление #4
 - **colYi**: col-кэш расширен с Cache2d/FlatCache (36 слотов) на ВСЕ
   compile-time-proven y-invariant узлы арены (yi_idx + BatchMemo::yicol,

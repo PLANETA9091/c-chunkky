@@ -60,5 +60,5 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
 }
 
 pub fn abi_version() -> u32 {
-    2
+    3
 }
