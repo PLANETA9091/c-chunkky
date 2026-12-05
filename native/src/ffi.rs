@@ -2381,6 +2381,20 @@ fn compute_grid263(
     buf
 }
 
+/// Bin-facing wrapper around hood263 (the offline benches build the 3x3
+/// neighborhood without a ctx / V263_GRIDS).
+#[allow(clippy::too_many_arguments)]
+pub fn hood263_pub(
+    b263: Option<&std::sync::Arc<crate::biome263::BiomeState263>>,
+    min_y: i32,
+    height: i32,
+    cx: i32,
+    cz: i32,
+    center_override: Option<Box<[i32]>>,
+) -> Option<crate::surface263::Neighborhood263> {
+    hood263(b263, min_y, height, cx, cz, center_override)
+}
+
 /// Build the 3x3 biome-grid neighborhood for the 26.3 surface pass (fiddle
 /// pick can land in a neighbor chunk's container). The center grid comes
 /// from `center_override` when given (compute-on-missing path), else from
@@ -3455,6 +3469,113 @@ mod s1_batch_parity {
         // If a future pack ever exceeds the cap, revisit the carry order
         // (cont-139 S1 report).
         assert!(!old.is_empty(), "the mock plan must produce ops (nonempty stream)");
+    }
+}
+
+#[cfg(test)]
+mod s263_vm_parity_tests {
+    use super::*;
+
+    const SEED: i64 = 3257840388504953787;
+
+    /// cont-173 HARD GATE: the FAST surface VM (flat program + arith col_thr
+    /// + biome row memo + bitset membership) must be BIT-IDENTICAL to the
+    /// cont-89 walk (recursive try_apply + per-cond caches, the parity-proven
+    /// path) on full chunks — buffers AND fluid marks. Both legs run through
+    /// the SAME .so (apply_surface263_mode overrides the env kill-switch),
+    /// sharing one terrain seed buffer and one hood per chunk.
+    #[test]
+    fn s263_vm_fast_slow_bit_identical() {
+        let (min_y, height, sea) = (-64i32, 384i32, 63i32);
+        let mut g = crate::fill263::Gen263::new(SEED, min_y, height, sea);
+        let src = crate::biomes::BiomeSourceData::from_params263(include_str!(
+            "params263_overworld.json"
+        ))
+        .expect("preset parse");
+        let biomes = std::sync::Arc::new(crate::biome263::BiomeState263 {
+            src,
+            climate: g.climate.clone(),
+            y_invariant: [true, true, true, true, false, true],
+        });
+        let mut sf = crate::surface263::build_surface263(SEED, min_y, height, 8, sea, Some(&biomes))
+            .expect("surface build");
+        // the surface_assign_ids arm — id assignment is arbitrary but MUST be
+        // shared by both legs (the walk emits cfg.ids[state]; the diff is
+        // leg-vs-leg). bandlands + prog need ids, same as surface_assign_ids.
+        sf.cfg.ids = (0..sf.cfg.states.len() as u16).collect();
+        let factory = crate::surface::root_factory(SEED);
+        sf.cfg.bandlands = crate::surface::generate_bands(&sf.cfg, &factory);
+        sf.cfg.prog = crate::surface::compile_program(&sf.cfg);
+        let nb = biomes.src.biome_names.len();
+        sf.temps = vec![0.5f32; nb];
+        sf.frozen = vec![false; nb];
+        assert!(!sf.cfg.prog.is_empty(), "prog must compile for the FAST leg");
+        let zoom = crate::sha256::obfuscate_seed(SEED);
+        let sections = (height as usize) / 16;
+        let need = sections * 64;
+        let chunks = [
+            (0i32, 0i32),
+            (1, -2),
+            (3, 1),
+            (-2, 3),
+            (140, -96),
+            (-500, 800),
+            (2000, 2000),
+            (-1400, 300),
+        ];
+        let mut terrain = [0u16; crate::nochunk::OUT_LEN];
+        let mut out_fast = [0u16; crate::nochunk::OUT_LEN];
+        let mut out_slow = [0u16; crate::nochunk::OUT_LEN];
+        let mut fill_marks = Vec::new();
+        let mut total_rewrites = 0usize;
+        for &(cx, cz) in &chunks {
+            let beard = [0i32, 0];
+            g.fill_chunk(cx, cz, &beard, &mut terrain, &mut fill_marks);
+            fill_marks.clear();
+            out_fast.copy_from_slice(&terrain);
+            out_slow.copy_from_slice(&terrain);
+            let mut center = vec![0i32; need];
+            crate::biome263::fill_biomes263(&biomes, min_y, height, cx, cz, &mut center);
+            let hood = hood263(
+                Some(&biomes),
+                min_y,
+                height,
+                cx,
+                cz,
+                Some(center.into_boxed_slice()),
+            )
+            .expect("hood");
+            let mut mk_fast = Vec::new();
+            let mut mk_slow = Vec::new();
+            crate::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, cx, cz, &mut out_fast, &mut mk_fast, &hood, zoom,
+                Some(true),
+            );
+            crate::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, cx, cz, &mut out_slow, &mut mk_slow, &hood, zoom,
+                Some(false),
+            );
+            assert_eq!(
+                out_fast, out_slow,
+                "surface VM fast-vs-slow buffer divergence at chunk ({cx},{cz})"
+            );
+            assert_eq!(
+                mk_fast, mk_slow,
+                "fluid mark divergence at chunk ({cx},{cz})"
+            );
+            total_rewrites += out_fast
+                .iter()
+                .zip(terrain.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+        }
+        // both-legs-silent guard: the tail must actually rewrite blocks
+        // (deepslate/bedrock/surface bands), else the gate proves nothing.
+        assert!(
+            total_rewrites > 10000,
+            "surface tail rewrote only {total_rewrites} blocks across {} chunks — legs likely skipped",
+            chunks.len()
+        );
     }
 }
 

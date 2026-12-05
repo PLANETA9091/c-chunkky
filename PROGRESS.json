@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-05T13:30+00:00",
+ "updated": "2026-12-05T16:05+00:00",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -772,5 +772,20 @@
    "cold_note": "below cont-170 band 12.72-13.01; relfast pair OFF 13.31 / ON 13.00-13.35 (wall-neutral)",
    "warm_light": "0.02-0.03 ms/ch @144 preserved (legs 3,5,4,3ms after box settle; CYI=0 control 3ms)"
   }
- }
+ },
+ "conts": [
+  {
+   "id": "cont-173",
+   "date": "2026-12-05",
+   "title": "surface263 FAST VM (flat program + arith col_thr + biome bitset + PROF-gated counters)",
+   "parity": "108/108 lib (+s263_vm_fast_slow_bit_identical HARD GATE), fill263golden BIT-EXACT, df263goldens OK",
+   "perf": "walk CPU -79us/ch (-1.9%) release/prod-config; wall neutral (release pair 17.63->17.56 ms/ch); row-memo measured NET LOSS and removed",
+   "fixes": [
+    "OreVein terminal-op in compiled program skipped all rules after the ore kids (root: bedrock, ores, surface, underground) — fail now advances pc",
+    "carver263 seed+index overflow: wrapping_add (Java long semantics; decode_matches_pack red since birth on 1.100.1)"
+   ],
+   "lesson": "cont-131 '93k compute-calls ~2.0ms' was Instant-inflated + pack-path; real cond arithmetic is hundreds of us; tail floor = aux ore-DF volume samples ~1.9ms + vgrad RNG",
+   "next": "aux phase of the surface tail (ore-vein volume samples) + deco blend 0.24ms/fill (probably floor)"
+  }
+ ]
 }

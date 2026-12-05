@@ -1,5 +1,56 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-173 (2026-12-05): surface263-хвост — FAST VM (flat program + arith col_thr + bitset) — бит-точен, walk CPU −1.9%, wall-нейтрал; байтовая правда о «93k compute-calls»
+
+- **ФРОНТ ПО ДАННЫМ cont-171**: surface263-хвост «93k compute-calls (stone_depth
+  39.5k / biome 27k / vgrad 14.5k, VM-диспетч) + deco blend 0.24ms/fill».
+- **РЕАЛИЗАЦИЯ** (cont-134 VM-порт на 26.3-walk): (1) flat-program прогон —
+  cfg.prog (компилируется в surface_assign_ids с самого cont-134, 26.3-путь его
+  НЕ исполнял — try_apply остался рекурсивным) → prog_apply pc-цикл; (2) arith
+  fast-path — StoneDepth/Water/YAbove = 2-3 ALU-оперы над col_thr (колонно-
+  константные пороги в update_xz, арифметика идентична compute()); (3) Biome —
+  bitset-членство (biome_masks) вместо set.contains по Vec<u32>; (4) PROF-гейт
+  diag-счётчиков + предвычисленный cond_kind_idx (матч на каждый визит снят).
+  Килл-свитч CRUS_S263_FAST=0 — байт-в-байт старый путь.
+- **ДВА УЛОВЛЕННЫХ БАГА (оба на паритет-гейтах, до пуша)**:
+  (1) **OreVein в compiled-программе терминален** — 26.3-корень =
+  [bedrock_floor, copper_ore_vein, iron_ore_vein, IF(above_preliminary)→surface,
+  underground]: отказ руды (density<=0 — почти всегда) в VM возвращал None и
+  ПРОПУСКАЛ ВСЁ ПОСЛЕ рудных правил (grass/dirt исчезали — bridge-тест
+  «grass_block missing»). Рекурсия возвращала None в Sequence → следующий kid.
+  Фикс: отказ руды → pc+=1. (Легаси-VM 1.21.8 не тронут — там свой паритет.)
+  (2) **row-memo биома — ЧИСТЫЙ ПРОИГРЫШ**: (parent_quart_y,(y-2)&3)-мемо
+  (правильная гранулярность для 26.3-fiddle) измерено −165..−245µs ХУЖЕ —
+  биом-визиты в проде ~1-per-y, двухуровневый gen-stamp lookup дороже выгоды;
+  удалено, cont-89 single-point memo остался (он дедуплицирует подряд-запросы
+  того же y). Урок: «9 computes на кварт-селлу» cont-131 был атрибутом ПАК-пути.
+- **ПАРИТЕТ**: 108/108 lib (+новый HARD GATE s263_vm_fast_slow_bit_identical —
+  FAST≡SLOW бит-в-бит на 8 реальных чанках через apply_surface263_mode, буферы
+  +marks, one-.so); fill263golden BIT-EXACT (0 mismatches, marks MATCH);
+  df263goldens OK (432 points). Побочный фикс: carver263 seed+index overflow —
+  wrapping_add (Java long молча оборачивается; debug-Rust абортил — тест
+  decode_matches_pack с seed=i64::MAX был красным с рождения на 1.100.1).
+- **Честные замеры (release fat-LTO, простой бокс, изолированный бенч
+  s263walkbench — apply_surface263 целиком, попеременно ноги, one-.so)**:
+  прод-конфиг (PROF=0): FAST 3997µs vs SLOW 4077µs = **−79µs (−1.9%)**;
+  PROF=1 (счётчики): FAST +185µs — архитектура FAST-счётчиков (arith-инкремент
+  ~60k) дороже легаси при включённом проф. Хвост по фазам: aux 1.9ms (ore-DF
+  volume-сэмплы) + walk ~2.0ms — «93k compute-calls ≈ 2.0ms» cont-131 был
+  Instant-инфляцией (~+40% признавалась тогда) + пак-путь; реальная
+  арифметика условий — сотни µs, пол хвоста = aux-сэмплы и vgrad-RNG.
+- **Honest wall**: relfast ABAB 2 пары (один .so+jar, 576-окно, SG=4 WN=23
+  PW=0 WARM_ARM=1 CS=6): SLOW 20.57/18.94 vs FAST 18.51/18.36 (знак − в обеих,
+  но шум бокса); release-пара: 17.63 → 17.56 ms/ch (−0.2%) — wall-нейтрал
+  (срез поглощается moonrise-пузырями, ритм cont-171).
+- **ПРИНЯТО default ON** (прод-путь PROF=0 выигрывает walk-CPU, паритет
+  бит-точен, килл-свитч в плейсе). Инструменты: s263walkbench (изолированный
+  хвост, режимы через apply_surface263_mode), ab_s263fast.sh / ab_s263fast_rel.sh.
+- **СЛЕДУЮЩИЙ ФРОНТ** (пересмотренный по данным): aux-фаза хвоста 1.9ms/чанк
+  (ore-vein volume-сэмплы copper/iron/richness поверх warmed toggle/mask —
+  где реально горит время) + deco blend 0.24ms/fill (41 col-вызов × 5.8µs,
+  ~1.4ns/pt — вероятно пол); deco-сторона после cont-172 freeze — деревья
+  0.15ms/ch и ниже, резерв кончился.
+
 ## mat1 (2026-12-05): material phase — the bridge carries the FULL material truth (abi v3)
 - **ДИАГНОЗ**: matgap-бин (+эмпирика) — C-ABI мост до mat1 выдавал stone-stub:
   air/stone/water/lava БЕЗ bedrock-пола, поверхностей и карверов. Корень дважды:

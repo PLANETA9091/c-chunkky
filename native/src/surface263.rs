@@ -66,7 +66,20 @@ fn cond_kind(c: &SrCond) -> usize {
 }
 use crate::n263::{NormalNoiseParameters, Normalization};
 use crate::rng::{XoroshiroPositionalRandomFactory, XoroshiroRandomSource};
-use crate::surface::{SrCond, SrRule, SurfaceConfig, TempNoises};
+use crate::surface::{SrCond, SrOp, SrRule, SurfaceConfig, TempNoises};
+
+/// cont-173 kill-switch: CRUS_S263_FAST=0 restores the cont-89 VM byte-for-byte
+/// (recursive try_apply, per-visit unconditional diag counters, single-point
+/// biome memo, no arith col_thr, no row memo, no bitset fast path). Default ON.
+fn s263_fast() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("CRUS_S263_FAST")
+            .ok()
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
+}
 
 /// 26.3 surface runtime state (built once per ctx at world load).
 pub struct SurfaceState263 {
@@ -575,6 +588,20 @@ struct Walk263<'a> {
     /// point; one memo slot kills the repeats. Miss = exactly the old path.
     biome_memo_key: (i32, i32, i32),
     biome_memo_val: usize,
+    /// cont-173: FAST-path enable (CRUS_S263_FAST, cached per walk; the old
+    /// VM stays byte-identical when false).
+    fast: bool,
+    /// cont-173: PROF gate for the diag counters (the unconditional per-visit
+    /// increment + cond-kind matches! showed up on the 93k-visit profile;
+    /// off-path counters stay zero and the aggregate is only read under PROF).
+    prof: bool,
+    /// cont-173: precomputed diag-kind index per cond (replaces the per-visit
+    /// matches! dispatch).
+    cond_kind_idx: Vec<u8>,
+    /// cont-173 (cont-134 port): column-constant arithmetic thresholds —
+    /// col_thr[s] rebuilt in update_xz; per-eval cost 2-3 ALU ops over the
+    /// walk counters (StoneDepth/Water/YAbove sites only).
+    col_thr: Vec<i32>,
 }
 
 impl<'a> Walk263<'a> {
@@ -615,6 +642,36 @@ impl<'a> Walk263<'a> {
             self.st.chunk_surface_level.sample_value(&mut self.ctx_csl, bx, 0, bz)
         };
         self.min_surface_level = mth_floor(csl as f64) + self.surface_depth - 8;
+        // cont-173: rebuild the column-constant arithmetic thresholds (pure
+        // ALU over column constants; surface_secondary stays lazily memoized —
+        // the noise eval fires once per column iff some StoneDepth site has
+        // sec != 0, same as the old per-miss path). Identical arithmetic to
+        // compute(), the fold order matches (1 + offset + j + k / offset +
+        // sd*mult).
+        if self.fast {
+            let n = self.cfg.arith_sites.len();
+            for s in 0..n {
+                let site = self.cfg.arith_sites[s];
+                self.col_thr[s] = match site.kind {
+                    1 => {
+                        let j = if site.sd_asd { self.surface_depth } else { 0 };
+                        let k = if site.sec != 0 {
+                            mth_map(
+                                self.surface_secondary(),
+                                -1.0,
+                                1.0,
+                                0.0,
+                                site.sec as f64,
+                            ) as i32
+                        } else {
+                            0
+                        };
+                        1 + site.a + j + k
+                    }
+                    _ => site.a + self.surface_depth * site.b,
+                };
+            }
+        }
     }
 
     #[inline]
@@ -638,6 +695,12 @@ impl<'a> Walk263<'a> {
 
     #[inline]
     fn biome_idx_at(&mut self, bx: i32, y: i32, bz: i32) -> usize {
+        // cont-89 single-point memo (both VM paths): biome_idx_at is pure per
+        // (bx, y, bz) within one walk; rules consult it ~2.6x per distinct
+        // point — the consecutive same-y queries (multi-cond chains) hit the
+        // single slot. The cont-173 row memo was measured a NET LOSS on the
+        // prod tree (27k biome visits are ~1-per-y — the two-level gen-stamp
+        // lookup cost more than it saved) and was removed in the same cont.
         if self.biome_memo_key == (bx, y, bz) {
             return self.biome_memo_val;
         }
@@ -786,32 +849,111 @@ impl<'a> Walk263<'a> {
     // -- condition evaluation ------------------------------------------------
 
     fn test(&mut self, ci: usize) -> bool {
-        // diag: per-kind evaluation demand (before the memo check — counts
-        // every rule-tree visit so the cache-hit rate stays observable)
-        let k = cond_kind(&self.cfg.conds[ci]);
-        self.calls[k] = self.calls[k].wrapping_add(1);
+        if !self.fast {
+            // cont-89 legacy VM (CRUS_S263_FAST=0): byte-identical — the diag
+            // counter runs before the memo check and counts every visit.
+            let k = cond_kind(&self.cfg.conds[ci]);
+            self.calls[k] = self.calls[k].wrapping_add(1);
+            match &self.cfg.conds[ci] {
+                SrCond::Not(inner) => {
+                    let i = *inner;
+                    return !self.test(i);
+                }
+                _ => {
+                    let is_y_lazy = matches!(
+                        &self.cfg.conds[ci],
+                        SrCond::Biome { .. }
+                            | SrCond::StoneDepth { .. }
+                            | SrCond::Water { .. }
+                            | SrCond::YAbove { .. }
+                            | SrCond::VerticalGradient { .. }
+                            | SrCond::Temperature
+                            | SrCond::AbovePreliminary
+                            | SrCond::NoiseThreshold { is_3d: true, .. }
+                    );
+                    let counter = if is_y_lazy { self.y_counter } else { self.xz_counter };
+                    let v = {
+                        let cache: &Vec<(u64, bool)> = if is_y_lazy { &self.y_cache } else { &self.xz_cache };
+                        let (last, cached) = cache[ci];
+                        if last == counter {
+                            Some(cached)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(v) = v {
+                        return v;
+                    }
+                    let v = self.compute(ci);
+                    {
+                        let cache: &mut Vec<(u64, bool)> = if is_y_lazy {
+                            &mut self.y_cache
+                        } else {
+                            &mut self.xz_cache
+                        };
+                        cache[ci] = (counter, v);
+                    }
+                    return v;
+                }
+            }
+        }
+        // cont-173 FAST: arith conds (StoneDepth/Water/YAbove) bypass the
+        // whole cache machinery — 2-3 ALU ops over col_thr (column-constant
+        // thresholds rebuilt in update_xz). Bit-exactness: identical
+        // arithmetic to compute(); the folded terms are column constants
+        // (surface_depth / surface_secondary), the per-y state stays live.
+        let ar = self.cfg.cond_arith[ci];
+        if ar != 0 {
+            if self.prof {
+                let k = match ar {
+                    1 => SR_CALL_STONE_DEPTH,
+                    2 => SR_CALL_WATER,
+                    _ => SR_CALL_YABOVE,
+                };
+                self.calls[k] = self.calls[k].wrapping_add(1);
+            }
+            return self.arith_eval(ci, ar);
+        }
+        // diag: per-kind visit demand, PROF-gated (cont-173: the
+        // unconditional increment + cond-kind matches! per visit cost real
+        // time on the 93k-visit profile; off-path counters stay zero and the
+        // aggregate is only read under PROF anyway).
+        if self.prof {
+            let k = self.cond_kind_idx[ci] as usize;
+            self.calls[k] = self.calls[k].wrapping_add(1);
+        }
         match &self.cfg.conds[ci] {
             SrCond::Not(inner) => {
                 let i = *inner;
                 !self.test(i)
             }
             _ => {
-                let is_y_lazy = matches!(
-                    &self.cfg.conds[ci],
-                    SrCond::Biome { .. }
-                        | SrCond::StoneDepth { .. }
-                        | SrCond::Water { .. }
-                        | SrCond::YAbove { .. }
-                        | SrCond::VerticalGradient { .. }
-                        | SrCond::Temperature
-                        | SrCond::AbovePreliminary
-                        // 26.3 is_3d noise thresholds re-sample per block y
-                        // (vanilla MaterialRuleContext.createNoiseSampler3d
-                        // caches on lastUpdateY, NOT on the column) — the
-                        // xz-cache painted whole columns with the value from
-                        // the top block (sulfur/cinnabar band swaps).
-                        | SrCond::NoiseThreshold { is_3d: true, .. }
-                );
+                // cont-173 FAST: Biome conds — per-cond y_cache probe (most
+                // conds visit each block-y once; the probe is cheaper than
+                // any richer memo), then the bitset membership over the
+                // single-point memo biome — identical truth table to
+                // set.contains(biome_idx_at(...)). The hood-miss sentinel
+                // (usize::MAX) can never match a parsed set — the width guard
+                // states that explicitly instead of indexing past the mask.
+                if !self.cfg.biome_masks[ci].is_empty() {
+                    let (last, cached) = self.y_cache[ci];
+                    if last == self.y_counter {
+                        return cached;
+                    }
+                    let bi = self.biome_idx_at(self.block_x, self.block_y, self.block_z) as u32;
+                    let m = &self.cfg.biome_masks[ci];
+                    let v = if (bi as usize) >= m.len() * 64 {
+                        false
+                    } else {
+                        (m[(bi >> 6) as usize] >> (bi & 63)) & 1 == 1
+                    };
+                    self.y_cache[ci] = (self.y_counter, v);
+                    return v;
+                }
+                // lazily cached per site (vanilla LazyXZ/LazyY semantics;
+                // granularity precomputed at parse time). Biome conds are
+                // handled above when the mask fast path is on.
+                let is_y_lazy = self.cfg.cond_cache[ci] != 0;
                 let counter = if is_y_lazy { self.y_counter } else { self.xz_counter };
                 let v = {
                     let cache: &Vec<(u64, bool)> = if is_y_lazy { &self.y_cache } else { &self.xz_cache };
@@ -835,6 +977,142 @@ impl<'a> Walk263<'a> {
                     cache[ci] = (counter, v);
                 }
                 v
+            }
+        }
+    }
+
+    /// cont-173 (cont-134 port): arithmetic condition eval over col_thr —
+    /// 2-3 ALU ops, no cache probe, no compute() dispatch.
+    #[inline]
+    fn arith_eval(&self, ci: usize, ar: u8) -> bool {
+        let s = self.cfg.arith_slot[ci] as usize;
+        let site = self.cfg.arith_sites[s];
+        match ar {
+            // StoneDepth: i <= thr (thr = 1+offset+(asd?sd:0)+(sec?map:0))
+            1 => {
+                let i = if site.ceiling {
+                    self.stone_depth_below
+                } else {
+                    self.stone_depth_above
+                };
+                i <= self.col_thr[s]
+            }
+            // Water: y2 >= water_height + thr (thr = offset+sd*mult; wh is
+            // per-y walk state and stays live)
+            2 => {
+                if self.water_height == i32::MIN {
+                    return true;
+                }
+                let y2 = self.block_y + if site.asd { self.stone_depth_above } else { 0 };
+                y2 >= self.water_height + self.col_thr[s]
+            }
+            // YAbove: y2 >= thr (thr = anchor+sd*mult)
+            _ => {
+                let y2 = self.block_y + if site.asd { self.stone_depth_above } else { 0 };
+                y2 >= self.col_thr[s]
+            }
+        }
+    }
+
+    /// cont-173 (cont-134 VM port): the flat-program per-block walk. The
+    /// compiled program preserves control flow: a rule's ops are contiguous
+    /// and its single fail-exit is the op index right after that slice —
+    /// every false branch (cond false, or a then-chain that produced nothing)
+    /// resumes exactly where the recursive try_apply returned None.
+    fn prog_apply(&mut self, prog: &[SrOp]) -> Option<u16> {
+        let mut pc: usize = 0;
+        loop {
+            match prog[pc] {
+                SrOp::Test { ci, false_pc } => {
+                    if self.test(ci as usize) {
+                        pc += 1;
+                    } else {
+                        pc = false_pc as usize;
+                    }
+                }
+                SrOp::Block { id } => return Some(id),
+                SrOp::Bandlands => {
+                    // same body as try_apply's Bandlands arm
+                    let h = self.st.clay_handle;
+                    let v = self.noise(h).get(self.block_x as f64, 0.0, self.block_z as f64) * 4.0;
+                    // Math.round(f64): floor(v + 0.5) semantics
+                    let r = (v + 0.5).floor() as i64;
+                    let y = self.block_y as i64;
+                    let idx = ((y + r + 192) % 192) as usize;
+                    let st_idx = self
+                        .cfg
+                        .bandlands
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(self.cfg.terracotta[0]);
+                    return Some(self.cfg.ids[st_idx as usize]);
+                }
+                SrOp::OreVein {
+                    ore,
+                    raw,
+                    filler,
+                    raw_chance,
+                    density_df,
+                    richness_df,
+                    gap_df,
+                } => {
+                    // density/richness: volume-path prefilled buffers (26.3
+                    // getDensitiesInChunk(prefill=true)); gap: point eval.
+                    // cont-173 FIX: an OreVein rule is NOT terminal in the
+                    // 26.3 tree — the root sequence is
+                    // [bedrock_floor, copper_ore_vein, iron_ore_vein,
+                    //  IF(above_preliminary)->surface, underground], so a
+                    // failed vein must fall through to the NEXT sibling like
+                    // the recursive try_apply's None does (the legacy VM's
+                    // terminal OreVein was correct only because 1.21.8's
+                    // compiled trees never had rules after the vein).
+                    let st = self.st;
+                    let density = self
+                        .ore_buffer(density_df, self.block_x, self.block_y, self.block_z)
+                        .unwrap_or_else(|| {
+                            st.dfs[density_df as usize].sample_value(
+                                &mut self.ctx_ore,
+                                self.block_x,
+                                self.block_y,
+                                self.block_z,
+                            )
+                        });
+                    if density <= 0.0 {
+                        pc += 1;
+                        continue;
+                    }
+                    let mut rnd = self.st.ore_factory.at(self.block_x, self.block_y, self.block_z);
+                    if rnd.next_f32() > density {
+                        pc += 1;
+                        continue;
+                    }
+                    let richness = self
+                        .ore_buffer(richness_df, self.block_x, self.block_y, self.block_z)
+                        .unwrap_or_else(|| {
+                            st.dfs[richness_df as usize].sample_value(
+                                &mut self.ctx_ore,
+                                self.block_x,
+                                self.block_y,
+                                self.block_z,
+                            )
+                        });
+                    let gap = st.dfs[gap_df as usize].sample_value(
+                        &mut self.ctx_ore,
+                        self.block_x,
+                        self.block_y,
+                        self.block_z,
+                    );
+                    if (rnd.next_f32() as f64) < richness as f64 && gap < 0.0 {
+                        if rnd.next_f32() < raw_chance {
+                            return Some(self.cfg.ids[raw as usize]);
+                        } else {
+                            return Some(self.cfg.ids[ore as usize]);
+                        }
+                    } else {
+                        return Some(self.cfg.ids[filler as usize]);
+                    }
+                }
+                SrOp::Halt => return None,
             }
         }
     }
@@ -1187,6 +1465,29 @@ pub fn apply_surface263(
     hood: &Neighborhood263,
     zoom_seed: i64,
 ) {
+    apply_surface263_mode(
+        st, min_y, height, sea_level, cx, cz, out, marks, hood, zoom_seed, None,
+    )
+}
+
+/// cont-173: apply_surface263 with an explicit VM-mode override —
+/// `Some(false)` forces the cont-89 walk, `Some(true)` forces the FAST VM
+/// (the s263_fast() env read is bypassed). The parity gate test drives both
+/// legs of the SAME .so through this to prove FAST ≡ SLOW bit-for-bit.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_surface263_mode(
+    st: &SurfaceState263,
+    min_y: i32,
+    height: i32,
+    sea_level: i32,
+    cx: i32,
+    cz: i32,
+    out: &mut [u16; crate::nochunk::OUT_LEN],
+    marks: &mut Vec<i64>,
+    hood: &Neighborhood263,
+    zoom_seed: i64,
+    fast_ov: Option<bool>,
+) {
     // guards mirroring the legacy surface_tail (ids/temps must be live)
     if st.cfg.ids.len() != st.cfg.states.len()
         || st.cfg.bandlands.len() != 192
@@ -1340,7 +1641,7 @@ pub fn apply_surface263(
                 let (mk, calls) = walk_columns(
                     st, hood, zoom_seed, hm_ref, volume_ref, csl_vol_ref, csl_ref,
                     cu_ref, ir_ref, ri_ref, sea_level, cx, cz, min_y, z0, z1,
-                    &mut priv_out,
+                    fast_ov, &mut priv_out,
                 );
                 (mk, calls, priv_out)
             }));
@@ -1351,7 +1652,7 @@ pub fn apply_surface263(
             let (mk, calls) = walk_columns(
                 st, hood, zoom_seed, hm_ref, volume_ref, csl_vol_ref, csl_ref,
                 cu_ref, ir_ref, ri_ref, sea_level, cx, cz, min_y, z0, z1,
-                &mut priv_out,
+                fast_ov, &mut priv_out,
             );
             results.push((mk, calls, priv_out));
         }
@@ -1369,7 +1670,7 @@ pub fn apply_surface263(
             let (mk, calls) = walk_columns(
                 st, hood, zoom_seed, hm_ref, volume_ref, csl_vol_ref, csl_ref,
                 cu_ref, ir_ref, ri_ref, sea_level, cx, cz, min_y, z0, z1,
-                &mut priv_out,
+                fast_ov, &mut priv_out,
             );
             results.push((mk, calls, priv_out));
         }
@@ -1421,6 +1722,7 @@ fn walk_columns(
     min_y: i32,
     z0: i32,
     z1: i32,
+    fast_ov: Option<bool>,
     out: &mut [u16; crate::nochunk::OUT_LEN],
 ) -> (Vec<i64>, [u32; SR_CALL_KINDS]) {
     let cond_count = st.cfg.conds.len();
@@ -1430,6 +1732,25 @@ fn walk_columns(
         .iter()
         .map(|s| s.starts_with("minecraft:water") || s.starts_with("minecraft:lava"))
         .collect();
+    // cont-173: FAST path (flat program + arith col_thr + biome row memo).
+    // Falls back to the cont-89 VM when the kill-switch is set or the ctx
+    // never went through surface_assign_ids (prog not compiled — bins).
+    let fast = fast_ov.unwrap_or_else(s263_fast) && !st.cfg.prog.is_empty();
+    let prof = crate::df263::PROF_ON_263.load(std::sync::atomic::Ordering::Relaxed);
+    let cond_kind_idx: Vec<u8> = st
+        .cfg
+        .conds
+        .iter()
+        .map(|c| cond_kind(c) as u8)
+        .collect();
+    // biome row memo was REMOVED in cont-173 (measured net loss: prod biome
+    // visits are ~1-per-y; the cont-89 single-point memo already dedupes the
+    // consecutive same-y queries).
+    let prog: Option<Vec<SrOp>> = if fast {
+        Some(st.cfg.prog.clone())
+    } else {
+        None
+    };
     let mut walk = Walk263 {
         cfg: &st.cfg,
         st,
@@ -1471,6 +1792,10 @@ fn walk_columns(
         calls: [0; SR_CALL_KINDS],
         biome_memo_key: (i32::MIN, i32::MIN, i32::MIN),
         biome_memo_val: usize::MAX,
+        fast,
+        prof,
+        cond_kind_idx,
+        col_thr: vec![0i32; st.cfg.arith_sites.len()],
     };
     let mut marks: Vec<i64> = Vec::new();
     for lz in z0..z1 {
@@ -1524,7 +1849,14 @@ fn walk_columns(
                     let sdb = y - stone_bottom + 1;
                     walk.update_y(depth, sdb, water_height, y);
                     // 26.3: NO default-block gate — tryApply at every solid.
-                    if let Some(new_st) = walk.try_apply(st.cfg.root) {
+                    // cont-173: FAST = the flat-program VM (prog_apply); the
+                    // compiled program's fail-exits are the recursive
+                    // try_apply's None-return points (see compile_rule).
+                    let applied = match &prog {
+                        Some(p) => walk.prog_apply(p),
+                        None => walk.try_apply(st.cfg.root),
+                    };
+                    if let Some(new_st) = applied {
                         if out[bi] != new_st {
                             out[bi] = new_st;
                             if walk.fluid_states.get(new_st as usize).copied().unwrap_or(false) {
@@ -1869,6 +2201,12 @@ pub fn top_material263(
         calls: [0; SR_CALL_KINDS],
         biome_memo_key: (i32::MIN, i32::MIN, i32::MIN),
         biome_memo_val: usize::MAX,
+        fast: s263_fast(),
+        prof: false,
+        cond_kind_idx: (0..cond_count)
+            .map(|i| cond_kind(&st.cfg.conds[i]) as u8)
+            .collect(),
+        col_thr: vec![0i32; st.cfg.arith_sites.len()],
     };
     walk.update_xz(px, pz);
     let water_height = if under_fluid { py + 1 } else { i32::MIN };

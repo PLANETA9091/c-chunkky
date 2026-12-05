@@ -754,7 +754,11 @@ pub fn generate_carver_mask(seed: i64, cx: i32, cz: i32, min_gen_y: i32, gen_dep
                 // WorldgenRandom.setLargeFeatureSeed(seed + index, sx, sz) — 26.3:
                 // setSeed(s); xScale=nextLong(); zScale=nextLong();
                 // setSeed(sx*xScale ^ sz*zScale ^ s)
-                let s = seed + index as i64;
+                // cont-173: wrapping — Java long addition wraps silently
+                // (decode_matches_pack feeds seed=i64::MAX); release Rust
+                // wrapped implicitly, debug aborted. Bit-identical to Java
+                // in BOTH profiles now.
+                let s = seed.wrapping_add(index as i64);
                 rng.set_seed(s);
                 let x_scale = rng.next_long();
                 let z_scale = rng.next_long();

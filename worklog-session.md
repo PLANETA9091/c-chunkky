@@ -9622,3 +9622,90 @@ deco freeze_top_layer (1.32 ms/ch = 9x следующего feature).
 - Гейты объединённого дерева: **107/107 lib** (102 cont-172 + 5 mat1),
   fill263golden **BIT-EXACT**, freeze-check parity **0 расхождений / 554
   чанка** (ice 1412). Плагин пересобран (166269B), deploys в server263.
+
+## cont-173 (2026-12-05): surface263-хвост — FAST VM; байтовая правда о «93k compute-calls»
+
+Директива: фронт cont-172 — surface263-хвост (93k compute-calls stone_depth/biome/vgrad,
+VM-диспетч) + deco blend 0.24ms/fill.
+
+### Восстановление #6 (рецикл песочницы)
+- c-faster снесён → re-clone канона (cont-172 head ecc06df7); cargo registry
+  src/index пустые стабы → rm + re-fetch (~30s); JDK из jdk25.tar.gz (tools/jdk-25.0.5.1+2);
+  env.sh прокси-блок восстановил cargo/rustc. База зелёная (relfast 52s).
+
+### Разведка
+- cfg.prog (flat program) компилируется для 26.3-cfg с самого cont-134
+  (surface_assign_ids: `s.cfg.prog = compile_program(&s.cfg)`), но 26.3-walk
+  его НЕ исполнял: try_apply остался рекурсивным, test() матчил cond_kind на
+  каждый визит, счётчики calls[] инкрементировались БЕЗУСЛОВНО. Весь арсенал
+  cont-134 (arith col_thr, biome_masks, cond_cache) жил только в legacy-движке.
+
+### Реализация (surface263.rs, килл-свитч CRUS_S263_FAST=0)
+- prog_apply: pc-цикл по SrOp (Test/Block/Bandlands/OreVein/Halt), prog клонируется
+  один раз на strip-walk (SrOp: Copy). try_apply сохранён (topMaterial point-путь).
+- arith: col_thr[s] в update_xz (1+offset+j+k / offset+sd*mult — те же f64/i32
+  порядки, что compute()); arith_eval = 2-3 ALU-оперы; bypass y_cache-машины.
+- Biome: bitset (biome_masks[ci]) + width-guard (hood-miss sentinel usize::MAX
+  не паникует — явный false). y_cache-probe перед маской (per-cond 1-entry —
+  биом-визиты ~1-per-y, дешевле любых богатых мемо).
+- Счётчики: prof-гейт (PROF_ON_263, один relaxed load на strip-walk) +
+  cond_kind_idx (Vec<u8>, один collect на walk). SLOW-путь = байт-в-байт cont-89.
+- apply_surface263_mode(..., fast_ov: Option<bool>) — явный override VM-режима
+  (паритет-гейт и бенчи гоняют обе ноги одного .so); hood263_pub для бинов.
+
+### Баг 1: терминальный OreVein в программе (пойман bridge-тестом «grass_block missing»)
+- 26.3-корень = SEQ[bedrock_floor, copper_ore_vein, iron_ore_vein,
+  IF(above_preliminary)→overworld/surface, underground] — рудные правила В
+  СЕРЕДИНЕ. Легаси-SrOp::OreVein — терминальный op (return): отказ руды
+  (density<=0.0) завершал программу → kids 3-4 (ВСЕ surface-правила) не
+  исполнялись. Рекурсия возвращала None в Sequence → следующий kid.
+  Фикс в 26.3-prog_apply: отказ → pc+=1 (успех → Some(id) как раньше).
+  Легаси-VM 1.21.8 НЕ ТРОНУТ (там свой паритет-след).
+- Bisect-механика: временные ручки ARITH/ROWMEMO/MASK/PROG — все ноги красные
+  кроме PROG=0 → виновник локализован за один цикл сборки; ручки удалены.
+
+### Баг 2: row-memo биома — измеренный чистый проигрыш (удалён)
+- Идея была математически верна ((parent_y,(y-2)&3) ↔ y биективно, pick —
+  чистая функция колонки), но экономика отрицательная: биом-визиты в проде
+  ~1-per-y → мемо почти всегда miss + store, двухуровневый lookup (Vec<[u32;4]>
+  gen-stamp) дороже y_cache-пробы cont-89. Замер: walk +8.4..+11.4% с мемо,
+  после удаления вернулся к базовой линии. Удалено полностью (поля, bump,
+  таблицы). Урок записан в STATUS.
+
+### Побочный фикс: carver263 seed+index overflow
+- decode_matches_pack (seed=i64::MAX) абортился в debug: `seed + index as i64`.
+  Java long складывается молча с обёрткой — wrapping_add бит-идентичен Java в
+  ОБОИХ профилях (release и так оборачивал неявно). Тест был красным с рождения
+  на тулчейне 1.100.1 (восстановление #5); с фиксом — 108/108.
+
+### Паритет-гейты
+- 108/108 lib (+HARD GATE s263_vm_fast_slow_bit_identical: 8 реальных чанков,
+  FAST≡SLOW бит-в-бит, буферы + fluid marks, one-.so, total_rewrites > 10k
+  guard против «обе ноги молча скипнули»).
+- fill263golden BIT-EXACT (0 mismatches, marks MATCH); df263goldens OK (432
+  points, 7882 volume).
+
+### Честные замеры
+- Инструмент: native/src/bin/s263walkbench.rs — apply_surface263 ЦЕЛИКОМ
+  (aux+walk) на 64 реальных чанках, попеременно ноги, медианы; паритет-assert
+  внутри; PROF-гейт env. Координаты окна 3000..3007.
+- Release (fat LTO), простой бокс: PROF=0 (прод): FAST 3997.4 vs SLOW 4076.6µs
+  = −79.3µs (−1.9%); PROF=1 (счётчики): +184.9µs — FAST-архитектура счётчиков
+  (arith-инкремент) при вкл. профе дороже легаси-матча; срез = layout/branch
+  эффекты (~2.8ns/визит). aux ≈ 1.9ms в ОБОИХ ногах (не тронут).
+- relfast-бенч шумит ±150µs между сборками (без LTO) — relfast годен для
+  знаковых вердиктов на сервере, изолированные µs — только release.
+- Серверные честные стены (576-окно, SG=4 WN=23 PW=0 WARM_ARM=1 CS=6, one .so+jar):
+  relfast ABAB: SLOW 20.57/18.94 vs FAST 18.51/18.36 (знак − обе пары, шум);
+  release-пара: SLOW 17.63 → FAST 17.56 (−0.2%) — wall-нейтрал.
+- **БАЙТОВАЯ ПРАВДА О ФРОНТЕ**: «93k compute-calls ≈ 2.0ms» (cont-131 NS-профиль)
+  был Instant-инфляцией (~+40% тогда же признана) + пак-путем; реальная
+  условная арифметика 26.3-walk — сотни µs. Пол хвоста: aux ore-DF volume-сэмплы
+  (~1.9ms) + vgrad-RNG + колонный шум. VM-порт снял диспетч-надбавку и сделал
+  счётчики честными по стоимости.
+
+### Артефакты
+- surface263.rs (prog_apply/arith/bitset/prof-гейт/килл-свитч), ffi.rs
+  (apply_surface263_mode, hood263_pub, s263_vm_parity_tests), carver263.rs
+  (wrapping), s263walkbench.rs, ab_s263fast.sh + ab_s263fast_rel.sh,
+  harness passthrough SF=.
