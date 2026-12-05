@@ -1385,6 +1385,32 @@ fn ore_edge_term(top: f32, bottom: f32, yv: f32) -> f32 {
     (v * 0.01) + (-0.2)
 }
 
+// cont-174: aux band clip. The ore material rules read the prefilled
+// density/richness buffers only on world y in [-60, 50) — copper is
+// rc(y, 0, 50, ..) and iron rc(y, -60, -8, ..); BOTH out-of-range branches
+// are the CONSTANT -1.0 (no toggle/mask dependence), and the richness read
+// is gated by `density <= 0.0 -> advance` in the walk (before any RNG draw),
+// so it can only happen where density may exceed 0 — inside the bands, which
+// are a subset of [-60, 50). Therefore the volume-exact aux values are only
+// ever READ on that band; computing them elsewhere is dead work (73% of the
+// full-height 16x384x16 volume). cont-174 computes the toggle/mask volumes
+// and the fused sweep on the band only, prefills the rest of the full-size
+// walk buffers with the vanilla constants (copper/iron -1.0 — the exact
+// RangeChoice out-branch value; richness 0.0 sentinel, never read), and the
+// walk keeps its full-height geometry so ore_buffer never falls back to the
+// point path. Bit-exact by construction (per-point formula unchanged, corner
+// grids at the same world positions — the band only shrinks the y extent).
+// Pinned by the aux_band_clip_bit_identical HARD GATE (band vs full, real
+// chunks, buffers AND marks) + fill263golden static oracle.
+// Kill-switch: CRUS_AUX_BAND=0.
+const AUX_BAND_LO: i32 = -60; // inclusive, world y (iron band start)
+const AUX_BAND_HI: i32 = 50; // exclusive, world y (copper band end)
+
+fn aux_band_enabled() -> bool {
+    static AUX_BAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AUX_BAND.get_or_init(|| std::env::var("CRUS_AUX_BAND").ok().as_deref() != Some("0"))
+}
+
 fn ore_fused_sweep(
     vol: &DensityVolume,
     t: &[f32],
@@ -1392,6 +1418,24 @@ fn ore_fused_sweep(
     copper: &mut [f32],
     iron: &mut [f32],
     richness: &mut [f32],
+) {
+    let sy_full = vol.size_y as usize;
+    ore_fused_sweep_band(vol, t, m, copper, iron, richness, sy_full, 0);
+}
+
+/// The fused sweep over `vol` (band or full geometry), scattering rows into
+/// full-height output buffers: out row = vol row + `row0`, out column base
+/// uses `sy_full`. The per-point math is the shared inline body (one math
+/// implementation for both sweeps — no fork to drift).
+fn ore_fused_sweep_band(
+    vol: &DensityVolume,
+    t: &[f32],
+    m: &[f32],
+    copper: &mut [f32],
+    iron: &mut [f32],
+    richness: &mut [f32],
+    sy_full: usize,
+    row0: usize,
 ) {
     // index = y + (x + z*size_x)*size_y — y is the fastest axis, so each
     // (x,z) column is a contiguous size_y run.
@@ -1401,15 +1445,17 @@ fn ore_fused_sweep(
     for cz in 0..sz {
         for cx in 0..sx {
             let base = (cx + cz * sx) * sy;
+            let base_f = (cx + cz * sx) * sy_full + row0;
             for yy in 0..sy {
                 let i = base + yy;
+                let o = base_f + yy;
                 let yv = ore_y_gradient(vol.block_y(yy as i32));
                 let tv = t[i];
                 let mv = m[i];
                 let ec = ore_edge_term(50.0, 0.0, yv);
                 let ei = ore_edge_term(-8.0, -60.0, yv);
                 // copper: rc(y, 0, 50, rc(m, 0, 1e6, rc((t-0.4)+ec, 0, 1e6, 0.7, -1), -1), -1)
-                copper[i] = if yv >= 0.0 && yv < 50.0 {
+                copper[o] = if yv >= 0.0 && yv < 50.0 {
                     if mv >= 0.0 && mv < 1_000_000.0 {
                         let v = (tv - 0.4) + ec;
                         if v >= 0.0 && v < 1_000_000.0 {
@@ -1424,7 +1470,7 @@ fn ore_fused_sweep(
                     -1.0
                 };
                 // iron: rc(y, -60, -8, rc(m, 0, 1e6, rc((-t-0.4)+ei, 0, 1e6, 0.7, -1), -1), -1)
-                iron[i] = if yv >= -60.0 && yv < -8.0 {
+                iron[o] = if yv >= -60.0 && yv < -8.0 {
                     if mv >= 0.0 && mv < 1_000_000.0 {
                         let v = (-tv - 0.4) + ei;
                         if v >= 0.0 && v < 1_000_000.0 {
@@ -1447,8 +1493,31 @@ fn ore_fused_sweep(
                 } else {
                     a
                 };
-                richness[i] = (a * 1.0) + (-0.3);
+                richness[o] = (a * 1.0) + (-0.3);
             }
+        }
+    }
+}
+
+/// Scatter band-geometry rows into full-height buffers (the non-fused band
+/// path): out row = band row + row0, out column base uses the full size_y.
+fn scatter_band_rows(
+    band: &[f32],
+    full: &mut [f32],
+    band_vol: &DensityVolume,
+    full_vol: &DensityVolume,
+    row0: i32,
+) {
+    let sx = band_vol.size_x as usize;
+    let sy_b = band_vol.size_y as usize;
+    let sz = band_vol.size_z as usize;
+    let sy_f = full_vol.size_y as usize;
+    let row0 = row0.max(0) as usize;
+    for cz in 0..sz {
+        for cx in 0..sx {
+            let src = (cx + cz * sx) * sy_b;
+            let dst = (cx + cz * sx) * sy_f + row0;
+            full[dst..dst + sy_b].copy_from_slice(&band[src..src + sy_b]);
         }
     }
 }
@@ -1466,7 +1535,7 @@ pub fn apply_surface263(
     zoom_seed: i64,
 ) {
     apply_surface263_mode(
-        st, min_y, height, sea_level, cx, cz, out, marks, hood, zoom_seed, None,
+        st, min_y, height, sea_level, cx, cz, out, marks, hood, zoom_seed, None, None,
     )
 }
 
@@ -1474,6 +1543,9 @@ pub fn apply_surface263(
 /// `Some(false)` forces the cont-89 walk, `Some(true)` forces the FAST VM
 /// (the s263_fast() env read is bypassed). The parity gate test drives both
 /// legs of the SAME .so through this to prove FAST ≡ SLOW bit-for-bit.
+/// cont-174: `band_ov` overrides the aux band clip the same way (Some(false)
+/// = full-height aux volumes, the cont-173 behavior) — the band gate drives
+/// both legs through the SAME .so to prove band ≡ full bit-for-bit.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_surface263_mode(
     st: &SurfaceState263,
@@ -1487,6 +1559,7 @@ pub fn apply_surface263_mode(
     hood: &Neighborhood263,
     zoom_seed: i64,
     fast_ov: Option<bool>,
+    band_ov: Option<bool>,
 ) {
     // guards mirroring the legacy surface_tail (ids/temps must be live)
     if st.cfg.ids.len() != st.cfg.states.len()
@@ -1522,6 +1595,26 @@ pub fn apply_surface263_mode(
         }
     }
     let volume = DensityVolume::block_step((16, height, 16), (cx * 16, min_y, cz * 16));
+    // cont-174 aux band clip: the volume-exact aux values are only ever READ
+    // on world y in [AUX_BAND_LO, AUX_BAND_HI) (see the band-clip comment at
+    // ore_fused_sweep_band); the walk keeps the full-height volume so its
+    // ore_buffer reads never fall back. The band volume clamps to the chunk's
+    // own y range (non-overworld floors/heights) and may come out empty when
+    // the chunk lives entirely outside the band — then everything stays at
+    // the vanilla constants and the ore rules skip exactly as they would on
+    // the full-volume -1.0 out-branch values.
+    let band_on = band_ov.unwrap_or_else(aux_band_enabled);
+    let band_lo = AUX_BAND_LO.max(min_y);
+    let band_hi = AUX_BAND_HI.min(min_y + height);
+    let aux_volume = if band_on && band_hi > band_lo {
+        DensityVolume::block_step(
+            (16, band_hi - band_lo, 16),
+            (cx * 16, band_lo, cz * 16),
+        )
+    } else {
+        volume.clone()
+    };
+    let band_rows = (aux_volume.size_y as usize) != (volume.size_y as usize);
     let mut ctx_ore = SamplerCtx263::cached();
     let mut ctx_csl = SamplerCtx263::cached();
     let prof_on = crate::df263::PROF_ON_263.load(std::sync::atomic::Ordering::Relaxed);
@@ -1539,14 +1632,14 @@ pub fn apply_surface263_mode(
     let mut fused = ore_fuse_enabled();
     if fused {
         if let crate::df263::DfSam263::Cache { id, a } = &*st.dfs[st.ore_toggle as usize] {
-            ctx_ore.warm_volume_cache(*id, a, &volume);
+            ctx_ore.warm_volume_cache(*id, a, &aux_volume);
         } else {
             fused = false;
         }
     }
     if fused {
         if let crate::df263::DfSam263::Cache { id, a } = &*st.dfs[st.ore_mask as usize] {
-            ctx_ore.warm_volume_cache(*id, a, &volume);
+            ctx_ore.warm_volume_cache(*id, a, &aux_volume);
         } else {
             fused = false;
         }
@@ -1571,16 +1664,38 @@ pub fn apply_surface263_mode(
                 ctx_ore.cache_volume_buffer(mid),
             ) {
                 (Some(tbuf), Some(mbuf))
-                    if tbuf.len() >= volume.size() && mbuf.len() >= volume.size() =>
+                    if tbuf.len() >= aux_volume.size() && mbuf.len() >= aux_volume.size() =>
                 {
-                    ore_fused_sweep(
-                        &volume,
-                        tbuf,
-                        mbuf,
-                        &mut copper_buf,
-                        &mut iron_buf,
-                        &mut richness_buf,
-                    );
+                    if band_rows {
+                        // band clip: vanilla constants everywhere (copper/iron
+                        // -1.0 = the exact RangeChoice out-branch values the
+                        // full-volume sweep produces outside the bands; the
+                        // richness sentinel 0.0 is unreachable — the walk's
+                        // density<=0 skip fires first), then the band rows are
+                        // overwritten volume-exact by the scatter sweep.
+                        copper_buf.fill(-1.0);
+                        iron_buf.fill(-1.0);
+                        richness_buf.fill(0.0);
+                        ore_fused_sweep_band(
+                            &aux_volume,
+                            tbuf,
+                            mbuf,
+                            &mut copper_buf,
+                            &mut iron_buf,
+                            &mut richness_buf,
+                            volume.size_y as usize,
+                            (band_lo - min_y).max(0) as usize,
+                        );
+                    } else {
+                        ore_fused_sweep(
+                            &aux_volume,
+                            tbuf,
+                            mbuf,
+                            &mut copper_buf,
+                            &mut iron_buf,
+                            &mut richness_buf,
+                        );
+                    }
                 }
                 _ => {
                     fused = false;
@@ -1589,9 +1704,36 @@ pub fn apply_surface263_mode(
         }
     }
     if !fused {
-        st.dfs[st.ore_copper as usize].sample_volume(&mut ctx_ore, &mut copper_buf, &volume);
-        st.dfs[st.ore_iron as usize].sample_volume(&mut ctx_ore, &mut iron_buf, &volume);
-        st.dfs[st.ore_richness as usize].sample_volume(&mut ctx_ore, &mut richness_buf, &volume);
+        if band_rows {
+            // non-fused band path: the three tree walks run on the band
+            // volume, then scatter band rows into the prefilled full buffers
+            // (same constants + row mapping as the fused band path).
+            copper_buf.fill(-1.0);
+            iron_buf.fill(-1.0);
+            richness_buf.fill(0.0);
+            let mut bc = ctx_ore.scratch.acquire(aux_volume.size());
+            let mut bi = ctx_ore.scratch.acquire(aux_volume.size());
+            let mut br = ctx_ore.scratch.acquire(aux_volume.size());
+            st.dfs[st.ore_copper as usize].sample_volume(&mut ctx_ore, &mut bc, &aux_volume);
+            st.dfs[st.ore_iron as usize].sample_volume(&mut ctx_ore, &mut bi, &aux_volume);
+            st.dfs[st.ore_richness as usize].sample_volume(&mut ctx_ore, &mut br, &aux_volume);
+            scatter_band_rows(
+                &bc, &mut copper_buf, &aux_volume, &volume, band_lo - min_y,
+            );
+            scatter_band_rows(
+                &bi, &mut iron_buf, &aux_volume, &volume, band_lo - min_y,
+            );
+            scatter_band_rows(
+                &br, &mut richness_buf, &aux_volume, &volume, band_lo - min_y,
+            );
+            ctx_ore.scratch.release(bc);
+            ctx_ore.scratch.release(bi);
+            ctx_ore.scratch.release(br);
+        } else {
+            st.dfs[st.ore_copper as usize].sample_volume(&mut ctx_ore, &mut copper_buf, &volume);
+            st.dfs[st.ore_iron as usize].sample_volume(&mut ctx_ore, &mut iron_buf, &volume);
+            st.dfs[st.ore_richness as usize].sample_volume(&mut ctx_ore, &mut richness_buf, &volume);
+        }
     }
     // vanilla getMinSurfaceLevel: chunk_surface_level prefilled over the
     // 16x1x16 slab at world y=0 (expectedVolume xz extent, y=0), VOLUME path.

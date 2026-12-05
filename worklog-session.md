@@ -9715,3 +9715,76 @@ VM-диспетч) + deco blend 0.24ms/fill.
   BIT-EXACT на CI + SIMD-парити), plugin ✓, integration ✓ (A/B surface/carvers/
   biome bit-equal, окна в бэнде). Зеркало x7717/c-faster — 403 (токен без прав
   на запись в x7717; канон planeta9091/c-faster обновлён).
+
+---
+
+## CONT-174 (2026-12-05, sandbox #10 rebuild): aux band clip — рудные volume-сэмплы только на полосе y∈[−60,50)
+
+### Восстановление (#10)
+- Рецикл: c-faster/ и c-faster-restored/ исчезли; download/ сохранил cont172 артефакты.
+  Ре-клон PLANETA9091/c-chunkky (токен из чата), remote URL очищен; toolchain из
+  scripts/env.sh (RUSTUP_HOME/CARGO_HOME + LD_LIBRARY_PATH); JDK25 → tools/jdk-25.0.5.1+2
+  (каноничное имя для harness JAVA-пути). Cargo registry: рецикл оставил ПУСТЫЕ
+  extracted-dir (jni-sys, jni-sys-macros, jvmti-bindings, proc-macro2, quote, syn,
+  unicode-ident) — "failed to find in path source"; фикс = rm пустых dir, cargo
+  пере-распаковывает из cache/.crate. plugin/CrusstyGen.jar пересобран (md5 7dfdd6c5).
+
+### Геометрия фронта (байтовая правда ore-дерева)
+- copper = rc(y, 0, 50, ..), iron = rc(y, −60, −8, ..): ОБЕ out-ветки — КОНСТАНТА −1.0
+  (RangeChoice, без зависимости от toggle/mask). Чтение richness в walk (обе VM-ноги)
+  гейтится `density <= 0.0 → advance` ДО RNG-драотов → richness читается только там,
+  где density может быть > 0 — внутри рудных полос ⊂ [−60,50). => volume-exact aux
+  нужен только на 110 рядах из 384 (28.6%); фулл-высота за полосой — мёртвая работа (71%).
+- КОНТРАКТ ОРАКУЛА: toggle = cache(interpolated(rc(y,−64,57,noise(veininess,1.5,1.5),0),4,8));
+  mask = cache(rc(toggle,−0.4,0.4,−1, 0.08−max(abs(interp(vein_a,4,4)),abs(interp(vein_b,4,4))))).
+  Corners band- и full-громкостей — одни и те же мировые позиции (кратны 8 по y:
+  floor_div(−60,8)=−8 → −64,−56,...; floor_div(−64,8)=−8) → per-point биты идентичны.
+
+### Реализация (surface263.rs)
+- AUX_BAND_LO=−60 / AUX_BAND_HI=50; aux_band_enabled() = env CRUS_AUX_BAND != "0"
+  (OnceLock). apply_surface263_mode(+band_ov: Option<bool>): band-громкость
+  block_step((16,110,16),(cx·16,−60,cz·16)) с клампом [min_y, min_y+height); пустая
+  полоса → старый путь. band_rows = aux_volume.size_y != volume.size_y.
+- Fused band-путь: warm toggle/mask на aux_volume; префилл copper/iron=−1.0,
+  richness=0.0; ore_fused_sweep_band(vol,t,m,&c,&i,&r, sy_full, row0) пишет сразу в
+  полноразмерные буферы (o = base_f + yy, base_f = (x+z·16)·sy_full + row0).
+  ore_fused_sweep = обёртка (sy_full=vol.size_y, row0=0) — ОДНА математика на оба
+  пути (no fork to drift). Non-fused ветка: три tree-walk на band-громкости +
+  scatter_band_rows (копия band-строк в префилленные полные).
+- WALK НЕ ТРОНУТ: своя громкость остаётся фулл-высотой → ore_buffer (index_of_block)
+  валиден на всех чтениях → point-фоллбэк (биты ≠ volume-пути) не срабатывает никогда.
+- apply_surface263 (wrapper) и все call-сайты (ffi-гейты, bench) получили band_ov=None;
+  bench: BANDAB=1 переключает A/B ног на band/full (fast по env), паритет-ассерт внутри.
+
+### Паритет
+- 114/114 lib: НОВЫЙ HARD GATE aux_band_clip_bit_identical — leg A = FAST VM + band,
+  leg B = legacy walk + full (композиция оверрайдов; гейт попутно переподтверждает
+  ортогональность клипа к VM-режиму), 8 реальных чанков (0,0)/(1,−2)/(3,1)/(−2,3)/
+  (140,−96)/(−500,800)/(2000,2000)/(−1400,300), буферы И marks, one-.so,
+  total_rewrites>10k guard. ore_fused_bit_exact_vs_walks — не тронут (старая сигнатура).
+- fill263golden (release, клип ON): BIT-EXACT по harness/diff_fill263.py
+  (cells 129273/129273, id mismatches 0, marks MATCH). Построчный `diff` ловил 498
+  «лишних» строк оракула — ДУБЛИКАТЫ mark-строк в Java-оракуле (set-семантика
+  инструмента). Проверено: CRUS_AUX_BAND=0 даёт тот же построчный diff (pre-existing).
+- df263goldens OK: 432 points, 7882 volume samples.
+
+### Честные замеры
+- Изолированный (release fat-LTO, one .so, 64 чанка × 6 итераций, попеременно ноги):
+  band 2924.0 vs full 4011.8µs = −1087.8µs (−27.1%) на ВЕСЬ surface263-хвост;
+  stage split (PROF=1): aux 949.2 vs 1995.1µs = −52%, walk-контроль −0.5% (срез чистый).
+  fast/slow контроль на этом боксе: −112µs (−3.7%) — консистентно с cont-173.
+- Серверный ABAB (576-окно, SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1,
+  release .so+jar, свежий мир на бут): B1 9.929 / F2 10.566 / B3 10.628 / F4 10.725 —
+  пара 1 −0.637 ms/ch (−6.0%), пара 2 −0.097 (−0.9%); знак − в ОБОИХ парах. Абсолютный
+  уровень (9.9-10.7) ниже cont-171 band 12.49 — environmental; вердикт по дельтам.
+
+### deco blend 0.24ms/fill — верифицирован ПОЛ
+- blended_col_fill уже колонно-оптимизирован (cont-131-132); Perlin-ядро на полу
+  noisemicro8 (17.3ns/сэмпл, «ширина не помогает» — обходы пермутаций). Рычага без
+  потери бит-точности нет; следующий крупный рычаг fill-пути — material fallback
+  (row4 fast-path не взводится на 26.3 пак-пути, ~1.7ms/fill), mat3 — turn-конвейер.
+
+### Артефакты
+- surface263.rs (band consts + sweep_band + scatter + band-ветки apply_surface263_mode),
+  ffi.rs (band gate), bin/s263walkbench.rs (BANDAB), scripts/ab_auxband.sh,
+  harness passthrough AB= → CRUS_AUX_BAND.

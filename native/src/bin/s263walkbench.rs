@@ -59,23 +59,42 @@ fn main() {
     }
 
     // parity sanity inside the bench: buffers must be identical (legs share
-    // this process; a mismatch invalidates the timing comparison)
+    // this process; a mismatch invalidates the timing comparison).
+    // BANDAB=1 switches the A/B to the cont-174 aux band clip: the timed legs
+    // alternate band_ov Some(true)/Some(false) (fast follows the env), and the
+    // parity assert compares the band legs.
+    let bandab = std::env::var("BANDAB").ok().map(|v| v != "0").unwrap_or(false);
     {
         let mut a = terrains[0];
         let mut b = terrains[0];
         let mut mf = Vec::new();
         let mut ms = Vec::new();
-        crussty_chunkgen::surface263::apply_surface263_mode(
-            &sf, min_y, height, sea, chunks[0].0, chunks[0].1, &mut a, &mut mf, &hoods[0], zoom,
-            Some(true),
-        );
-        crussty_chunkgen::surface263::apply_surface263_mode(
-            &sf, min_y, height, sea, chunks[0].0, chunks[0].1, &mut b, &mut ms, &hoods[0], zoom,
-            Some(false),
-        );
-        assert_eq!(a, b, "fast-vs-slow divergence — timings void");
+        if bandab {
+            crussty_chunkgen::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, chunks[0].0, chunks[0].1, &mut a, &mut mf, &hoods[0], zoom,
+                None, Some(true),
+            );
+            crussty_chunkgen::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, chunks[0].0, chunks[0].1, &mut b, &mut ms, &hoods[0], zoom,
+                None, Some(false),
+            );
+        } else {
+            crussty_chunkgen::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, chunks[0].0, chunks[0].1, &mut a, &mut mf, &hoods[0], zoom,
+                Some(true), None,
+            );
+            crussty_chunkgen::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, chunks[0].0, chunks[0].1, &mut b, &mut ms, &hoods[0], zoom,
+                Some(false), None,
+            );
+        }
+        assert_eq!(a, b, "leg divergence — timings void");
         assert_eq!(mf, ms, "mark divergence — timings void");
-        println!("parity: chunk 0 fast==slow bit-exact (marks {})", mf.len());
+        println!(
+            "parity: chunk 0 legs bit-exact ({} mode, marks {})",
+            if bandab { "band A/B" } else { "fast/slow A/B" },
+            mf.len()
+        );
     }
 
     // warmup both legs once (page faults, caches)
@@ -83,11 +102,19 @@ fn main() {
         let mut o = terrains[i];
         let mut mk = Vec::new();
         crussty_chunkgen::surface263::apply_surface263_mode(
-            &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, Some(false),
+            &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, Some(false), None,
         );
         crussty_chunkgen::surface263::apply_surface263_mode(
-            &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, Some(true),
+            &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, Some(true), None,
         );
+        if bandab {
+            crussty_chunkgen::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, None, Some(false),
+            );
+            crussty_chunkgen::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, None, Some(true),
+            );
+        }
     }
 
     let mut fast_us: Vec<f64> = Vec::new();
@@ -114,7 +141,9 @@ fn main() {
             );
             let t0 = std::time::Instant::now();
             crussty_chunkgen::surface263::apply_surface263_mode(
-                &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom, Some(first),
+                &sf, min_y, height, sea, cx, cz, &mut o, &mut mk, &hoods[i], zoom,
+                if bandab { None } else { Some(first) },
+                if bandab { Some(first) } else { None },
             );
             let d_first = t0.elapsed().as_secs_f64() * 1e6;
             let (w1, a1) = (
@@ -125,7 +154,9 @@ fn main() {
             let mut mk2 = Vec::new();
             let t1 = std::time::Instant::now();
             crussty_chunkgen::surface263::apply_surface263_mode(
-                &sf, min_y, height, sea, cx, cz, &mut o2, &mut mk2, &hoods[i], zoom, Some(second),
+                &sf, min_y, height, sea, cx, cz, &mut o2, &mut mk2, &hoods[i], zoom,
+                if bandab { None } else { Some(second) },
+                if bandab { Some(second) } else { None },
             );
             let d_second = t1.elapsed().as_secs_f64() * 1e6;
             let (w2, a2) = (

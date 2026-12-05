@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-05T16:05+00:00",
+ "updated": "2026-12-05T19:00+00:00",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -247,6 +247,11 @@
   {
    "t": "2026-12-05T13:30+00:00",
    "event": "cont-172: freeze_top_layer NATIVE (v2 hybrid) — heights via ONE freezeHeights crossing (live MOTION_BLOCKING, the exact Java-lane numbers), verdicts pure Rust (26.3 bytecode semantics; climates batched+cached; canSurvive via CANNOT/SUPPORT_OVERRIDE tags + new COLLISION_FULL flag bit). Parity: 0 verdict mismatches on 486-553 chunks (ice 1412 / snow 5843) via in-process freeze-check; 102/102 lib; fill263golden BIT-EXACT. Honest release A/B (same .so+jar): 17.99 -> 16.79 ms/ch (-1.20, -6.7%); repeat 18.19 -> 17.19. Freeze per-run 407us vs Java 1.32ms (3.2x). Warm-light untouched (inside=0). row4 gate unblocked (26.3 noise_settings lacks aquifers_enabled — subst>0 equivalence proven for both modes). Honest-band shift (13->18-19) proven ENVIRONMENTAL (cont-171 code on the new toolchain = same wall); all cont-172 verdicts are same-artifact A/Bs. Kill-switches: CRUS_FREEZE_NATIVE=0 / CRUS_FREEZE_CHECK=1 / CRUS_FREEZE_DIAG=1."
+  },
+  {
+   "t": "2026-12-05T19:00+00:00",
+   "event": "cont-174: aux band clip — the ore volume-DF aux (toggle/mask warm + fused copper/iron/richness sweep) is computed ONLY on world y in [-60,50) (110 of 384 rows): copper rc(y,0,50,..)/iron rc(y,-60,-8,..) out-branches are the CONSTANT -1.0 and the walk's richness read is gated by density<=0 (before RNG), so volume-exact values are only ever READ inside the band; full-size walk buffers are prefilled with the vanilla constants (-1.0/-1.0/0.0-sentinel unreachable) and band rows are scattered volume-exact — walk geometry untouched, ore_buffer never falls back to the point path. ONE sweep body for band+full (ore_fused_sweep_band, scatter row0/sy_full); non-fused leg gets the same clip (tree walks on band volume + scatter). Kill-switch CRUS_AUX_BAND=0. Parity: 114/114 lib (+HARD GATE aux_band_clip_bit_identical: band+FAST vs full+legacy on 8 real chunks, buffers AND marks, one .so), fill263golden BIT-EXACT on release (marks MATCH — post-row diff hits only duplicate oracle mark lines, set semantics), df263goldens OK (432 pts). Honest: isolated band 2924.0 vs full 4011.8us = -1087.8us (-27.1%) whole tail; aux stage 949 vs 1995us = -52% (walk control -0.5%); server 576-window ABAB: 9.929 vs 10.566 (-0.637 ms/ch, -6.0%) and 10.628 vs 10.725 (-0.097, -0.9%) — minus in BOTH pairs, isolated slice partly absorbed by moonrise bubbles (cont-171 rhythm). deco blend 0.24ms/fill verified FLOOR (blended_col_fill already column-optimized, Perlin core at noisemicro8 floor). Next levers: material fallback (row4 fast-path not armed on the 26.3 pack path, ~1.7ms/fill) + mat3 turn-pipeline parallelism.",
+   "next": "material fallback (row4) on the fill path; mat3 turn-pipeline parallelism + ore cell loops; CI verdict for cont-174"
   }
  ],
  "ab_protocol": "wipe server263/world* before each config; coords RX1=2000 RZ1=2000, WX=500 WZ=500; NW=2..3; report window means + crusgenstats p50/p99; never compare across different regions",

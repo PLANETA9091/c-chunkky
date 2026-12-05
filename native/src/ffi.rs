@@ -3724,11 +3724,11 @@ mod s263_vm_parity_tests {
             let mut mk_slow = Vec::new();
             crate::surface263::apply_surface263_mode(
                 &sf, min_y, height, sea, cx, cz, &mut out_fast, &mut mk_fast, &hood, zoom,
-                Some(true),
+                Some(true), None,
             );
             crate::surface263::apply_surface263_mode(
                 &sf, min_y, height, sea, cx, cz, &mut out_slow, &mut mk_slow, &hood, zoom,
-                Some(false),
+                Some(false), None,
             );
             assert_eq!(
                 out_fast, out_slow,
@@ -3746,6 +3746,104 @@ mod s263_vm_parity_tests {
         }
         // both-legs-silent guard: the tail must actually rewrite blocks
         // (deepslate/bedrock/surface bands), else the gate proves nothing.
+        assert!(
+            total_rewrites > 10000,
+            "surface tail rewrote only {total_rewrites} blocks across {} chunks — legs likely skipped",
+            chunks.len()
+        );
+    }
+
+    /// cont-174 HARD GATE: the aux band clip (toggle/mask volumes + fused
+    /// sweep computed on world y in [-60, 50) only, full-size walk buffers
+    /// prefilled with the vanilla RangeChoice out-branch constants) must
+    /// produce BIT-IDENTICAL walk output to the cont-173 full-height aux on
+    /// real chunks — buffers AND fluid marks. The legs compose the overrides:
+    /// band+FAST VM vs full+legacy walk, so the gate simultaneously re-proves
+    /// that the band clip is orthogonal to the VM mode. Both legs share one
+    /// terrain seed buffer and one hood per chunk, SAME .so.
+    #[test]
+    fn aux_band_clip_bit_identical() {
+        let (min_y, height, sea) = (-64i32, 384i32, 63i32);
+        let mut g = crate::fill263::Gen263::new(SEED, min_y, height, sea);
+        let src = crate::biomes::BiomeSourceData::from_params263(include_str!(
+            "params263_overworld.json"
+        ))
+        .expect("preset parse");
+        let biomes = std::sync::Arc::new(crate::biome263::BiomeState263 {
+            src,
+            climate: g.climate.clone(),
+            y_invariant: [true, true, true, true, false, true],
+        });
+        let mut sf = crate::surface263::build_surface263(SEED, min_y, height, 8, sea, Some(&biomes))
+            .expect("surface build");
+        sf.cfg.ids = (0..sf.cfg.states.len() as u16).collect();
+        let factory = crate::surface::root_factory(SEED);
+        sf.cfg.bandlands = crate::surface::generate_bands(&sf.cfg, &factory);
+        sf.cfg.prog = crate::surface::compile_program(&sf.cfg);
+        let nb = biomes.src.biome_names.len();
+        sf.temps = vec![0.5f32; nb];
+        sf.frozen = vec![false; nb];
+        let zoom = crate::sha256::obfuscate_seed(SEED);
+        let sections = (height as usize) / 16;
+        let need = sections * 64;
+        let chunks = [
+            (0i32, 0i32),
+            (1, -2),
+            (3, 1),
+            (-2, 3),
+            (140, -96),
+            (-500, 800),
+            (2000, 2000),
+            (-1400, 300),
+        ];
+        let mut terrain = [0u16; crate::nochunk::OUT_LEN];
+        let mut out_band = [0u16; crate::nochunk::OUT_LEN];
+        let mut out_full = [0u16; crate::nochunk::OUT_LEN];
+        let mut fill_marks = Vec::new();
+        let mut total_rewrites = 0usize;
+        for &(cx, cz) in &chunks {
+            let beard = [0i32, 0];
+            g.fill_chunk(cx, cz, &beard, &mut terrain, &mut fill_marks);
+            fill_marks.clear();
+            out_band.copy_from_slice(&terrain);
+            out_full.copy_from_slice(&terrain);
+            let mut center = vec![0i32; need];
+            crate::biome263::fill_biomes263(&biomes, min_y, height, cx, cz, &mut center);
+            let hood = hood263(
+                Some(&biomes),
+                min_y,
+                height,
+                cx,
+                cz,
+                Some(center.into_boxed_slice()),
+            )
+            .expect("hood");
+            let mut mk_band = Vec::new();
+            let mut mk_full = Vec::new();
+            // band leg: FAST VM + band clip (the new production path)
+            crate::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, cx, cz, &mut out_band, &mut mk_band, &hood, zoom,
+                Some(true), Some(true),
+            );
+            // full leg: legacy walk + full-height aux (the cont-173 path)
+            crate::surface263::apply_surface263_mode(
+                &sf, min_y, height, sea, cx, cz, &mut out_full, &mut mk_full, &hood, zoom,
+                Some(false), Some(false),
+            );
+            assert_eq!(
+                out_band, out_full,
+                "aux band clip buffer divergence at chunk ({cx},{cz})"
+            );
+            assert_eq!(
+                mk_band, mk_full,
+                "aux band clip fluid mark divergence at chunk ({cx},{cz})"
+            );
+            total_rewrites += out_band
+                .iter()
+                .zip(terrain.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+        }
         assert!(
             total_rewrites > 10000,
             "surface tail rewrote only {total_rewrites} blocks across {} chunks — legs likely skipped",
