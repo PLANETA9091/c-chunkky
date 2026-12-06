@@ -9834,3 +9834,28 @@ VM-диспетч) + deco blend 0.24ms/fill.
   (cont-155) часто байлит (uncached summary / water-over-lava / bh) — копать сплит fb-строк.
 - mat3 turn-pipeline parallelism (56.1 ms/ch bridge deco) — прежний фронт без изменений.
 - CI-вердикт cont-175 (коммит a00676d5) — получить.
+
+### cont-175 добивка (диагностика, коммит 3e2a9e56)
+- [batch-t] нативный сплит decoRunBatch (wall/lock/setup/runs, каждые 200 вызовов):
+  boot-wide avg n=3800: wall=11.58ms lock=0.046 setup=0.043 runs=11.49 —
+  run_batch_core = 99% стены вызова; лок и setup — шум. Остаточная deco-стена =
+  нативный compute + растяжка планировщиком.
+- acq= (Java, decoAcquire ctx-пул): leg175d acq=9203.99ms/484 = 19ms/ch БЛОКИРОВКИ
+  на пуле — вторая половина deco-сериализации; FEATURES-волна ограничена
+  throughput = lanes(2 ctx, dedicatedDecoPool(2) захардкожен) × стена вызова.
+- POOL=0 нога (выделенный 2-ctx пул активен, verified): wall 10.690s vs POOL=1
+  10.732s — ВИД пула не рычаг; рычаг = lanes × стена.
+- [run-prof] реконсиляция: native= per 16-chunk tick качался 20-59ms (бокс шумит,
+  ноги 10.7-17.0s сегодня); state_full upcalls = 50-70% нативного compute deco
+  (21-43ms из 47-59ms per tick, 23-32k вызовов per 16 чанков ~ 1.9-2k/чанк).
+- [run-prof-top]: terralith:canyon/cliff/grass_lower = 21-31ms за ОДИН run,
+  grass_upper 11-16ms (biome-лимитированы, ~30 runs/window суммарно ~1.4s).
+- DecoStats.reset: FREEZE_*/UP_FREEZE никогда не обнулялись (misattribution #4
+  предотвращена), ACQ_*/BATCH_BY_KIND ресетятся с окном.
+### ФРОНТ cont-176 (по данным cont-175)
+1. Нативное зеркало состояния для JNI-deco лейна: state_full upcalls 50-70%
+   compute (таблицы mat3-моста block_flags/tags/climate уже есть — ChunkLevel
+   должен отдавать их JNI-лейну). Ожидаемый срез: ~1.3-2.7ms/ch compute → ~0.3.
+2. Стены canyon cliff runs (21-31ms/run) — инспекция place-цикла (массовые
+   state_full/block reads в stamped-фичах).
+3. После среза compute — пере-оценка lanes×wall (пул 2 ctx может стать достаточным).
