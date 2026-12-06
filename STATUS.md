@@ -721,3 +721,50 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 - остался jni-проф-счётчик НЕ сбрасываемым "crusgenstats reset" (JP_* в nochunk
   не трогаются fill263ProfReset) — счётчики с Boot накопление, окно-срез читает
   native= отдельной строкой честно.
+
+## CONT-177 (2026-12-06, sandbox #10 rebuild): row4 fbwhy-сплит + nsrow_batched; CI-вердикты; canyon/lane вердикты
+
+- **ВОССТАНОВЛЕНИЕ**: рецикл снёс ворктри (c-faster/ пуст); канон переклонён (08c3aebb = cont-176),
+  toolchain в /tmp/my-project/tools уцелел, JDK-симлинк в my-project/tools восстановлен.
+  fbwhy-зонд прошлой сессии был незакоммичен и потерян — реализован заново и ЗАКОММИЧЕН.
+- **CI-ВЕРДИКТЫ**: cont-176 (08c3aebb, ран 47660883744) = SUCCESS (native/plugin/integration).
+  Провал 06ba1703 (cont-175 pool, ран 47645476694) = ТОЛЬКО integration/Build probe263 —
+  сетевой флейк curl exit 22 при тулчейн-скачивании; superset-коммит cont-176 зелёный — не код.
+- **fbwhy-сплит (восстановленный зонд, ungated)**: bail-категории material_row4:
+  beard/bh/unc/ns/mix/wol/mm0; печать в jni_prof + reset с окном. leg177b (NSROW=0):
+  fb=633472/3922592 (16.2%), из них **ns=595610 (94.0%), unc=37862 (6.0%), mix=wol=mm0=bh=0** —
+  цифры bit-в-bit совпали с потерянным leg177a → зонды валидированы; mixed-sign строк
+  в окне НЕТ (mm0=0) — cont-155 lane в этом регионе не нужен.
+- **nsrow_batched (главный рычаг)**: all-neg строки с unc/ns/mix-summaries больше не байлят
+  в per-block: 12-candidate скан амортизируется per base-cell variant (4 z-лейна строки
+  шарят (x,y) и ≤2 gz), статусы резолвятся в vanilla scan-порядке (all_same early-stop),
+  summary-хранилище реплицирует NET per-block состояние ((true,first) / (false,0)); per-lane
+  вердикт/pressure/marks/ore — точная реплика aquifer_compute_substance + material_from_substance
+  (marks от aquifer-вердикта, ore rule 2, prof-счётчики). Kill-switch CRUS_NSROW=0 (дефолт 1).
+- **ПАРИТЕТ**: fill263golden BIT-EXACT (блоки+marks) в NSROW=0/1/дефолт; 16-чанковый fill
+  A/B (nsrow_ab: golden-сетка + окно + широкий разброс, 11.7MB dump) IDENTICAL blocks+marks;
+  116/116 lib; fill263bench SIMD gate 0/25. row4-сплит офлайн (nsrow_diag, ungated counters):
+  NSROW=0 fb 78.2% (весь unc) → NSROW=1 taken 98.26%/fb 1.74%.
+- **ЗАМЕРЫ (honest window, SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1 RP=1)**:
+  leg B (NSROW=0): e2e=9.08, deco_tail=3342, fb=633472, material=2.91, waves2 wall=7247ms.
+  leg C (NSROW=1): e2e=9.51, deco_tail=2819, **fb=36131 (−94.3%), taken=99.08%**, material=2.69,
+  waves2 wall=6989ms (−3.6%).
+  leg D (дефолт-1 финальный .so): e2e=10.13, deco_tail=3137, taken=3886461/3922592 = leg C
+  ТОЧНО (детерминизм), material=2.99. Вывод: e2e-эффект в пределах шума бокса (±0.5-1.0 ms/ch),
+  fb/сплит стабильны; материал −0.1..−0.3 ms/fill. Пара не изолирована ABAB — для финального
+  e2e-вердикта нужны пары; паритет-часть закрыта полностью.
+- **КАНЬОН/КЛИФФ (пере-профиль после среза state_full)**: в run-top ноги B больше НЕТ
+  terralith:canyon/cliff/grass_lower (было 21-31ms за ОДИН run в cont-175); единственный
+  canyon-хвост = grass_upper 89.31ms/484 (0.18ms/fill) — срез state_full→snap-palette закрыл
+  canyon-стены. run-top теперь плоский: minecraft:* фичи 87-99ms/окно (0.18-0.2ms/fill каждая).
+- **lanes×wall (пере-оценка)**: deco mean 11.3-11.5ms/fill (run=10.2) × 484 fills / 2 ctx lanes
+  ≈ 2.73s — measured deco_tail 2819-3342ms = НА ПОТОЛОЧКЕ throughput-bound: lanes(2)×wall.
+  TERRAIN-волна 3.7-3.8s сопоставима с deco — филлы больше не доминируют. Следующий рычаг
+  deco-стены = FREEZE-kind (3552-4050ms/433/22724 = 8-9ms/call — freeze_top_layer 145ms/484
+  в run-top) и acq-wait (1870-2665ms/484 = 3.9-5.5ms/fill ожидания пула) — не lanes.
+  Поднимать lanes на 2 ядрах = oversubscription с fill-волной — не делать.
+- **harness**: rcon.py connect-retry (5×1s) — rcon-лейн после рецикла флапал при буте;
+  e2e_honest_window прокидывает CRUS_NSROW/CRUS_MIXROW; NSROW/MIXROW env пустые строки
+  безопасны (парсер дефолтит). Грабли: SKIP_SETUP=1 после рецикла наследует мир прошлой
+  сессии → окно уже на диске → waves2 «выполняется» за 508ms с inside=0; ноги конт-177
+  гонялись с полным wipe.

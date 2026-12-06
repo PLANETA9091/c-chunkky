@@ -168,6 +168,16 @@ struct AquiferState {
     grid_size_z: i32,
 }
 
+/// cont-177: one 12-neighborhood candidate, precomputed per base-cell variant
+/// in nsrow_batched. d2d = (dx^2 + dy^2) is row-constant; rel = pos_z - z0 so
+/// the per-lane distance is d2d + (rel - j)^2 with vanilla tie semantics.
+struct AqCand {
+    packed: i64,
+    d2d: i64,
+    rel: i32,
+    cell: usize,
+}
+
 #[inline]
 fn pack_status(s: FluidStatus) -> u64 {
     ((s.0 as i64 as u64) << 20) | ((s.1 as u64) & 0xF_FFFF)
@@ -674,6 +684,34 @@ pub static MT_ROW4_ROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub static MT_ROW4_TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static MT_FB_ROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+// cont-177: fallback-ROW SPLIT (fbwhy) — why each material_row4 row bailed to
+// the per-block walk. leg177a (cont-176 build): fb=633472, of which ns=595610
+// (94%, base-cell summary NOT-SAME), unc=37862, mix/wol/bh=0 — the per-block
+// aquifer machinery on ns rows was the 2.0 ms/fill lever. beard/bh are
+// structurally rare (beard_chunks=0 in-window); mm0 = mixed-sign rows bailing
+// on CRUS_MIXROW=0 (the cont-155 path default-off).
+pub static MT_FB_BEARD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MT_FB_BH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MT_FB_UNC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MT_FB_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MT_FB_MIX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MT_FB_WOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MT_FB_MM0: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// cont-177 ns-row batched fast path mode (CRUS_NSROW): 0=off (legacy per-block
+/// bail), 1=batched per-lane aquifer machinery (nsrow_batched).
+pub fn nsrow_mode() -> u8 {
+    static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    // cont-177 default 1: the batched ns-row path is bit-exact (golden
+    // BIT-EXACT + 16-chunk fill A/B identical blocks+marks, 116/116 lib) and
+    // strictly faster where it matters (fb -94.3% in-window); CRUS_NSROW=0
+    // is the kill-switch back to the legacy per-block bail.
+    *V.get_or_init(|| match std::env::var("CRUS_NSROW").as_deref() {
+        Ok("0") => 0u8,
+        _ => 1u8,
+    })
+}
+
 /// cont-155 mixed-row fast path mode (CRUS_MIXROW): 0=off, 1=full, 2=neg-only.
 fn mixrow_mode() -> u8 {
     static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
@@ -723,6 +761,13 @@ pub fn reset_jni_prof() {
     MT_ROW4_ROWS.store(0, Relaxed);
     MT_ROW4_TAKEN.store(0, Relaxed);
     MT_FB_ROWS.store(0, Relaxed);
+    MT_FB_BEARD.store(0, Relaxed);
+    MT_FB_BH.store(0, Relaxed);
+    MT_FB_UNC.store(0, Relaxed);
+    MT_FB_NS.store(0, Relaxed);
+    MT_FB_MIX.store(0, Relaxed);
+    MT_FB_WOL.store(0, Relaxed);
+    MT_FB_MM0.store(0, Relaxed);
 }
 
 /// Compact one-line snapshot for the plugin stats command.
@@ -754,6 +799,15 @@ pub fn jni_prof_snapshot() -> String {
         MT_ROW4_ROWS.load(Relaxed),
         MT_FB_ROWS.load(Relaxed),
         JP_TREE_SKIPPED.load(Relaxed),
+    ) + &format!(
+        " fbwhy[beard={} bh={} unc={} ns={} mix={} wol={} mm0={}]",
+        MT_FB_BEARD.load(Relaxed),
+        MT_FB_BH.load(Relaxed),
+        MT_FB_UNC.load(Relaxed),
+        MT_FB_NS.load(Relaxed),
+        MT_FB_MIX.load(Relaxed),
+        MT_FB_WOL.load(Relaxed),
+        MT_FB_MM0.load(Relaxed),
     ) + &format!(
         " pack[{}ch wall={:.2}ms fail={}]",
         crate::pack::PACK_CHUNKS.load(Relaxed),
@@ -3979,6 +4033,15 @@ impl<'e> ChunkGen<'e> {
     /// the water-above-lava scan at y == -54). Returns false when the row
     /// needs the per-block path (any subst > 0 -> ore per block, uncached
     /// summary, mixed statuses, beard, or the y == -54 water case).
+    /// cont-177: categorize a material_row4 fallback bail (fbwhy split).
+    /// Ungated: one Relaxed atomic add per bail row (~600k/window) is noise
+    /// next to the bail's per-block cost, and the category split stays
+    /// observable outside PROF mode too.
+    #[inline]
+    fn fb_why(&self, c: &std::sync::atomic::AtomicU64) {
+        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn material_row4(
         &mut self,
         block_x: i32,
@@ -3991,19 +4054,21 @@ impl<'e> ChunkGen<'e> {
     ) -> bool {
         // cont-142 micro-profiler: wrap the fast path so its wall time and
         // taken/fallback split are visible (JP_MATERIAL_NS - MT_ROW4_NS =
-        // per-block fallback time). Zero cost when prof is off.
+        // per-block fallback time). cont-177: the row counters are ungated
+        // (one Relaxed add per row is noise) so the split is observable
+        // offline too; only the NS timer stays prof-gated.
         let prof_on = self.prof.enabled;
         let t0 = if prof_on { Some(std::time::Instant::now()) } else { None };
+        use std::sync::atomic::Ordering::Relaxed;
+        MT_ROW4_ROWS.fetch_add(1, Relaxed);
         let r = self.material_row4_inner(block_x, block_y, block_z0, iy, ix, base_out, out);
+        if r {
+            MT_ROW4_TAKEN.fetch_add(1, Relaxed);
+        } else {
+            MT_FB_ROWS.fetch_add(1, Relaxed);
+        }
         if let Some(t0) = t0 {
-            use std::sync::atomic::Ordering::Relaxed;
             MT_ROW4_NS.fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
-            MT_ROW4_ROWS.fetch_add(1, Relaxed);
-            if r {
-                MT_ROW4_TAKEN.fetch_add(1, Relaxed);
-            } else {
-                MT_FB_ROWS.fetch_add(1, Relaxed);
-            }
         }
         r
     }
@@ -4033,6 +4098,7 @@ impl<'e> ChunkGen<'e> {
         // STONE write is exactly the per-block outcome). Beard rows still
         // bail (a beard contribution can flip the sign per block).
         if !self.beard.is_empty() || self.skip_material {
+            self.fb_why(&MT_FB_BEARD);
             return false;
         }
         // substances: all four must be <= 0 (ore path is per-block);
@@ -4169,7 +4235,9 @@ impl<'e> ChunkGen<'e> {
             // Side effects: sched=false for the whole row; no marks pushed.
             // Any unresolved condition (uncached/mixed cell, water-over-lava,
             // bh mode) falls back to the exact per-block path.
+            // bh rows: vanilla per-block must own the marks-suppression path.
             if self.bh_mode {
+                self.fb_why(&MT_FB_BH);
                 return false;
             }
             let base_i = (((self.cell_height as i32 - 1 - iy) as usize) * cw
@@ -4186,11 +4254,15 @@ impl<'e> ChunkGen<'e> {
             // 3=full without the all-die pre-gate shortcut, 4=full without
             // ore_finish batching (pos lanes via the full vein path).
             match mixrow_mode() {
-                0 => return false,
+                0 => {
+                    self.fb_why(&MT_FB_MM0);
+                    return false;
+                }
                 2 => {
                     // neg lanes via the same uniform-summary verdict; pos
                     // lanes via the exact per-block material rule.
                     if self.bh_mode {
+                        self.fb_why(&MT_FB_BH);
                         return false;
                     }
                     let bi2 = (((self.cell_height as i32 - 1 - iy) as usize)
@@ -4204,6 +4276,7 @@ impl<'e> ChunkGen<'e> {
                         }
                     }
                     if nm2 == 0 || nm2 == 0xF {
+                        self.fb_why(&MT_FB_MIX);
                         return false;
                     }
                     let gx = floor_div(block_x - 5, 16);
@@ -4224,16 +4297,21 @@ impl<'e> ChunkGen<'e> {
                                 let sv =
                                     self.aquifer.summary[base].0.load(Ordering::Relaxed);
                                 if sv == 0 {
+                                    self.fb_why(&MT_FB_UNC);
                                     return false;
                                 }
                                 let (same, s) = unpack_summary(sv);
                                 if !same {
+                                    self.fb_why(&MT_FB_NS);
                                     return false;
                                 }
                                 match neg_status {
                                     None => neg_status = Some(s),
                                     Some(prev) if prev == s => {}
-                                    Some(_) => return false,
+                                    Some(_) => {
+                                        self.fb_why(&MT_FB_MIX);
+                                        return false;
+                                    }
                                 }
                             }
                         }
@@ -4243,13 +4321,17 @@ impl<'e> ChunkGen<'e> {
                     } else {
                         match neg_status {
                             Some(s) => aquifer_at(s, block_y),
-                            None => return false,
+                            None => {
+                                self.fb_why(&MT_FB_MIX);
+                                return false;
+                            }
                         }
                     };
                     if neg_block == WATER
                         && aquifer_at(self.global_fluid(block_y - 1), block_y - 1)
                             == LAVA
                     {
+                        self.fb_why(&MT_FB_WOL);
                         return false;
                     }
                     self.sched = false;
@@ -4294,28 +4376,39 @@ impl<'e> ChunkGen<'e> {
                         let base = self.aquifer.index(gx, gy, gz);
                         let sv = self.aquifer.summary[base].0.load(Ordering::Relaxed);
                         if sv == 0 {
-                            return false; // uncached — per-block path populates
+                            // uncached — per-block path populates
+                            self.fb_why(&MT_FB_UNC);
+                            return false;
                         }
                         let (same, s) = unpack_summary(sv);
                         if !same {
+                            self.fb_why(&MT_FB_NS);
                             return false;
                         }
                         match neg_status {
                             None => neg_status = Some(s),
                             Some(prev) if prev == s => {}
-                            Some(_) => return false, // mixed statuses across neg lanes
+                            Some(_) => {
+                                // mixed statuses across neg lanes
+                                self.fb_why(&MT_FB_MIX);
+                                return false;
+                            }
                         }
                     }
                 }
                 match neg_status {
                     Some(s) => aquifer_at(s, block_y),
-                    None => return false,
+                    None => {
+                        self.fb_why(&MT_FB_MIX);
+                        return false;
+                    }
                 }
             };
             if neg_block == WATER
                 && aquifer_at(self.global_fluid(block_y - 1), block_y - 1) == LAVA
             {
                 // y == -54 water-above-lava: per-block scan_two_smallest
+                self.fb_why(&MT_FB_WOL);
                 return false;
             }
             self.sched = false;
@@ -4424,9 +4517,11 @@ impl<'e> ChunkGen<'e> {
         // gx/gy are constant across the z-row — hoisted out of the loop
         let gx = floor_div(block_x - 5, 16);
         let gy = floor_div(block_y + 1, 12);
-        let mut s0: Option<FluidStatus> = None;
+        let mut sum0: Option<FluidStatus> = None;
         let mut gz_prev = i32::MIN;
-        for iz in 0..4i32 {
+        // bail: 0=uniform verdict OK, 1=unc, 2=ns (not-same), 3=mixed statuses
+        let mut bail: u8 = 0;
+        'summ: for iz in 0..4i32 {
             let z = block_z0 + iz;
             let gz = floor_div(z - 5, 16);
             if gz != gz_prev {
@@ -4434,32 +4529,396 @@ impl<'e> ChunkGen<'e> {
                 let base = self.aquifer.index(gx, gy, gz);
                 let sv = self.aquifer.summary[base].0.load(Ordering::Relaxed);
                 if sv == 0 {
-                    return false; // uncached — per-block path will populate
+                    bail = 1; // uncached — per-block path will populate
+                    break 'summ;
                 }
                 let (same, s) = unpack_summary(sv);
                 if !same {
-                    return false;
+                    bail = 2;
+                    break 'summ;
                 }
-                match s0 {
-                    None => s0 = Some(s),
+                match sum0 {
+                    None => sum0 = Some(s),
                     Some(prev) if prev == s => {}
-                    Some(_) => return false, // mixed statuses across the row
+                    Some(_) => {
+                        bail = 3; // mixed statuses across the row
+                        break 'summ;
+                    }
                 }
             }
         }
-        let s = match s0 {
-            Some(s) => s,
-            None => return false,
-        };
-        let block = aquifer_at(s, block_y);
-        if block == WATER && aquifer_at(self.global_fluid(block_y - 1), block_y - 1) == LAVA {
-            // y == -54 water-above-lava: per-block scan_two_smallest decides sched
+        if bail == 0 {
+            let s = match sum0 {
+                Some(s) => s,
+                None => {
+                    self.fb_why(&MT_FB_MIX);
+                    return false;
+                }
+            };
+            let block = aquifer_at(s, block_y);
+            if block == WATER && aquifer_at(self.global_fluid(block_y - 1), block_y - 1) == LAVA {
+                // y == -54 water-above-lava: per-block scan_two_smallest decides sched
+                if nsrow_mode() == 0 {
+                    self.fb_why(&MT_FB_WOL);
+                    return false;
+                }
+                return self.nsrow_batched(block_x, block_y, block_z0, [s0, s1, s2, s3], base_out, out);
+            }
+            self.sched = false;
+            for iz in 0..4i32 {
+                out[base_out + (iz * 16) as usize] = block;
+            }
+            return true;
+        }
+        // cont-177: unc/ns/mix rows — the dominant fallback class (leg177a:
+        // ns=94% of fb rows). CRUS_NSROW=1 runs the row-organized per-lane
+        // aquifer machinery (nsrow_batched) instead of the per-block walk.
+        if nsrow_mode() == 0 {
+            match bail {
+                1 => self.fb_why(&MT_FB_UNC),
+                2 => self.fb_why(&MT_FB_NS),
+                _ => self.fb_why(&MT_FB_MIX),
+            }
             return false;
         }
-        self.sched = false;
-        for iz in 0..4i32 {
-            out[base_out + (iz * 16) as usize] = block;
+        self.nsrow_batched(block_x, block_y, block_z0, [s0, s1, s2, s3], base_out, out)
+    }
+
+    /// cont-177 ns-row batched path: all-neg rows whose legacy uniform
+    /// fast path would bail — uncached (sv==0), not-same or mixed-status
+    /// base-cell summaries, plus the same-summary water-above-lava rows.
+    /// Replicates aquifer_compute_substance + material_from_substance PER
+    /// LANE, bit-exact, with the 12-candidate neighborhood scan amortized
+    /// per base-cell variant: the row's four z-lanes share (x, y) and at
+    /// most two base gz values (floor_div(z-5,16) is non-decreasing in z),
+    /// so each variant gathers its 12 candidates once (packed position,
+    /// d2d, z-relative offset, cell index — loc_cache populate included),
+    /// resolves statuses in vanilla scan order for uncached variants (the
+    /// all_same early-stop included), and stores the summary once (matching
+    /// the NET per-block store: uniform -> (true, first), else (false, 0));
+    /// each lane then runs the vanilla top-4 scan over the precomputed
+    /// distances (d2d + (dz - j)^2, `>=` tie semantics, candidate order
+    /// preserved) and the exact verdict/pressure/marks/ore chain.
+    fn nsrow_batched(
+        &mut self,
+        block_x: i32,
+        block_y: i32,
+        block_z0: i32,
+        subst: [f64; 4],
+        base_out: usize,
+        out: &mut [u16; OUT_LEN],
+    ) -> bool {
+        let stride_z = self.aquifer.grid_size_x as usize;
+        let stride_y = stride_z * self.aquifer.grid_size_z as usize;
+        let gx = floor_div(block_x - 5, 16);
+        let gy = floor_div(block_y + 1, 12);
+        let below_is_lava =
+            aquifer_at(self.global_fluid(block_y - 1), block_y - 1) == LAVA;
+        let prof_on = self.prof.enabled;
+        // lane -> base gz (non-decreasing: at most 2 variants, contiguous)
+        let lane_gz = [
+            floor_div(block_z0 - 5, 16),
+            floor_div(block_z0 + 1 - 5, 16),
+            floor_div(block_z0 + 2 - 5, 16),
+            floor_div(block_z0 + 3 - 5, 16),
+        ];
+        let mut var_gz = [i32::MIN; 2];
+        let mut vi = 0usize;
+        for j in 0..4usize {
+            if var_gz[..vi].contains(&lane_gz[j]) {
+                continue;
+            }
+            debug_assert!(vi < 2, "4 consecutive z lanes span at most 2 aquifer gz cells");
+            if vi >= 2 {
+                return false; // unreachable — safety net for the per-block path
+            }
+            let gz = lane_gz[j];
+            var_gz[vi] = gz;
+            vi += 1;
+            let base = self.aquifer.index(gx, gy, gz);
+            let sv = self.aquifer.summary[base].0.load(Ordering::Relaxed);
+            // variant state: 0=uncached, 1=same (uniform status sum_s),
+            // 2=not-same (known non-uniform neighborhood)
+            let (state, sum_s) = if sv == 0 {
+                (0u8, (0i32, 0u16))
+            } else {
+                let (same, s) = unpack_summary(sv);
+                if same { (1u8, s) } else { (2u8, (0i32, 0u16)) }
+            };
+            // gather the 12 candidates in the exact vanilla scan order
+            // (i10 outer 0..=1, i11 middle -1..=1, i12 inner 0..=1), with
+            // the status resolution interleaved for uncached variants.
+            let mut cands: [AqCand; 12] =
+                std::array::from_fn(|_| AqCand { packed: 0, d2d: 0, rel: 0, cell: 0 });
+            let mut n = 0usize;
+            let mut all_same = state == 0;
+            let mut first: FluidStatus = (0, 0);
+            let mut idx10 = base;
+            for i10 in 0..=1i32 {
+                let gxx = gx + i10;
+                let mut idx11 = idx10.wrapping_sub(stride_y); // i11 = -1
+                for i11 in -1..=1i32 {
+                    let gyy = gy + i11;
+                    let mut index = idx11;
+                    for i12 in 0..=1i32 {
+                        let gzz = gz + i12;
+                        let packed = {
+                            let l = self.aquifer.loc_cache[index].0.load(Ordering::Relaxed);
+                            if l != i64::MAX {
+                                l
+                            } else {
+                                let mut rng =
+                                    self.env.aquifer_random.clone().at(gxx, gyy, gzz);
+                                let p = block_pos_as_long(
+                                    gxx * 16 + rng.next_int_bound(10),
+                                    gyy * 12 + rng.next_int_bound(9),
+                                    gzz * 16 + rng.next_int_bound(10),
+                                );
+                                self.aquifer.loc_cache[index]
+                                    .0
+                                    .store(p, Ordering::Relaxed);
+                                p
+                            }
+                        };
+                        let dx = pos_x(packed) as i64 - block_x as i64;
+                        let dy = pos_y(packed) as i64 - block_y as i64;
+                        cands[n] = AqCand {
+                            packed,
+                            d2d: dx * dx + dy * dy,
+                            rel: (pos_z(packed) as i64 - block_z0 as i64) as i32,
+                            cell: index,
+                        };
+                        n += 1;
+                        if state == 0 && all_same {
+                            // vanilla: the all_same gate resolves statuses
+                            // lazily DURING the scan; early-stop when a
+                            // candidate diverges.
+                            let st = {
+                                let packed_v =
+                                    self.aquifer.cache[index].0.load(Ordering::Relaxed);
+                                if packed_v != 0 {
+                                    unpack_status(packed_v)
+                                } else {
+                                    let v2 = self.compute_aquifer_fluid(
+                                        pos_x(packed),
+                                        pos_y(packed),
+                                        pos_z(packed),
+                                    );
+                                    self.aquifer.cache[index]
+                                        .0
+                                        .store(pack_status(v2), Ordering::Relaxed);
+                                    v2
+                                }
+                            };
+                            if first.1 == 0 {
+                                first = st;
+                            } else if st != first {
+                                all_same = false;
+                            }
+                        }
+                        index += stride_z;
+                    }
+                    idx11 += stride_y;
+                }
+                idx10 += 1;
+            }
+            debug_assert!(n == 12);
+            // summary store — replicate the NET per-block state exactly:
+            // uncached variants resolve once and store (true, first) when
+            // uniform / (false, 0) when not (per-block re-stores (false, 0)
+            // on every subsequent known-not-same visit); known not-same
+            // variants re-store (false, 0); same variants never store.
+            if state == 0 {
+                let stored = if all_same {
+                    pack_summary(true, first)
+                } else {
+                    pack_summary(false, (0, 0))
+                };
+                self.aquifer.summary[base].0.store(stored, Ordering::Relaxed);
+            } else if state == 2 {
+                self.aquifer.summary[base]
+                    .0
+                    .store(pack_summary(false, (0, 0)), Ordering::Relaxed);
+            }
+            // uniform verdict for same/uniform-resolved variants (vanilla
+            // summary fast path == all_same early return, provably identical
+            // formulas); the full per-lane chain otherwise.
+            let uniform_block = if state == 1 {
+                Some(aquifer_at(sum_s, block_y))
+            } else if state == 0 && all_same {
+                Some(aquifer_at(first, block_y))
+            } else {
+                None
+            };
+            // lanes of this variant, in vanilla per-block order
+            for j in 0..4usize {
+                if lane_gz[j] != gz {
+                    continue;
+                }
+                let jj = j as i64;
+                // top-4 scan with vanilla `>=` tie semantics over the SAME
+                // candidate order; distance = d2d + (rel - j)^2 (row shares
+                // x/y, so dz = rel - j is the only per-lane term).
+                let mut i6 = i64::MAX;
+                let mut i7 = i64::MAX;
+                let mut i8 = i64::MAX;
+                let mut i9 = i64::MAX;
+                let mut l0 = 0i64;
+                let mut l1 = 0i64;
+                let mut l2 = 0i64;
+                let mut l3 = 0i64;
+                for c in &cands {
+                    let dz = c.rel as i64 - jj;
+                    let dist = c.d2d + dz * dz;
+                    if i6 >= dist {
+                        l3 = l2;
+                        l2 = l1;
+                        l1 = l0;
+                        l0 = c.packed;
+                        i9 = i8;
+                        i8 = i7;
+                        i7 = i6;
+                        i6 = dist;
+                    } else if i7 >= dist {
+                        l3 = l2;
+                        l2 = l1;
+                        l1 = c.packed;
+                        i9 = i8;
+                        i8 = i7;
+                        i7 = dist;
+                    } else if i8 >= dist {
+                        l3 = l2;
+                        l2 = c.packed;
+                        i9 = i8;
+                        i8 = dist;
+                    } else if i9 >= dist {
+                        l3 = c.packed;
+                        i9 = dist;
+                    }
+                }
+                let substance = subst[j];
+                if prof_on {
+                    self.prof.blocks_subst_neg += 1;
+                }
+                // verdict chain (aquifer_compute_substance per-lane replica)
+                let mut aq: Option<u16>;
+                let mut sched_lane = false;
+                if let Some(ub) = uniform_block {
+                    sched_lane =
+                        similarity(i6, i7) > 0.0 && ub == WATER && below_is_lava;
+                    aq = Some(ub);
+                } else {
+                    let s0st = self.aquifer_status(l0);
+                    let d = similarity(i6, i7);
+                    let blk = aquifer_at(s0st, block_y);
+                    if d <= 0.0 {
+                        // vanilla: flag = (d >= FLOWING) && nearest != 2nd status
+                        sched_lane = d >= FLOWING_UPDATE_SIMILARITY
+                            && self.aquifer_status(l1) != s0st;
+                        aq = Some(blk);
+                    } else if blk == WATER && below_is_lava {
+                        sched_lane = true;
+                        aq = Some(blk);
+                    } else {
+                        let status1 = self.aquifer_status(l1);
+                        let mut barrier_cache = f64::NAN;
+                        let pt = Pt { x: block_x, y: block_y, z: block_z0 + j as i32 };
+                        let d1 =
+                            d * self.calculate_pressure(pt, &mut barrier_cache, s0st, status1);
+                        if substance + d1 > 0.0 {
+                            aq = None;
+                        } else {
+                            let status2 = self.aquifer_status(l2);
+                            let d2 = similarity(i6, i8);
+                            let mut none = false;
+                            if d2 > 0.0 {
+                                let d3 = d * d2 * self.calculate_pressure(
+                                    pt,
+                                    &mut barrier_cache,
+                                    s0st,
+                                    status2,
+                                );
+                                if substance + d3 > 0.0 {
+                                    none = true;
+                                }
+                            }
+                            // computed unconditionally (the vanilla flags
+                            // consume it even when the d4 check is skipped)
+                            let d3b = similarity(i7, i8);
+                            if !none && d3b > 0.0 {
+                                let d4 = d * d3b * self.calculate_pressure(
+                                    pt,
+                                    &mut barrier_cache,
+                                    status1,
+                                    status2,
+                                );
+                                if substance + d4 > 0.0 {
+                                    none = true;
+                                }
+                            }
+                            if none {
+                                aq = None;
+                            } else {
+                                let flag = s0st != status1;
+                                let flag1 =
+                                    d3b >= FLOWING_UPDATE_SIMILARITY && status1 != status2;
+                                let flag2 = d2 >= FLOWING_UPDATE_SIMILARITY && s0st != status2;
+                                sched_lane = if !flag && !flag1 && !flag2 {
+                                    d2 >= FLOWING_UPDATE_SIMILARITY
+                                        && similarity(i6, i9) >= FLOWING_UPDATE_SIMILARITY
+                                        && self.aquifer_status(l3) != s0st
+                                } else {
+                                    true
+                                };
+                                aq = Some(blk);
+                            }
+                        }
+                    }
+                }
+                // material_from_substance per-lane replica: air counter,
+                // marks (aquifer result only — ore never marks), ore rule 2.
+                let block_out = match aq {
+                    Some(b) => {
+                        if prof_on && b == AIR {
+                            self.prof.blocks_aquifer_air += 1;
+                        }
+                        if sched_lane
+                            && !self.bh_mode
+                            && (b == WATER || b == LAVA)
+                            && self.marks.len() < MARK_CAP
+                        {
+                            self.marks.push(block_pos_as_long(
+                                block_x,
+                                block_y,
+                                block_z0 + j as i32,
+                            ));
+                        }
+                        b
+                    }
+                    None => {
+                        if self.ore_veins_enabled && !self.no_ore {
+                            if prof_on {
+                                self.prof.blocks_ore_reached += 1;
+                            }
+                            match self.ore_vein(Pt {
+                                x: block_x,
+                                y: block_y,
+                                z: block_z0 + j as i32,
+                            }) {
+                                Some(b) => b,
+                                None => STONE,
+                            }
+                        } else {
+                            STONE
+                        }
+                    }
+                };
+                if block_out != AIR {
+                    out[base_out + (j * 16)] = block_out;
+                }
+            }
         }
+        self.sched = false;
         true
     }
 

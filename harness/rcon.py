@@ -9,6 +9,7 @@ Exit codes: 0 = command ok, 2 = auth failure, 3 = protocol/connection error.
 """
 import socket
 import struct
+import time
 import sys
 
 SERVERDATA_AUTH = 3
@@ -92,7 +93,23 @@ def main(argv) -> int:
         sys.stderr.write(f"bad port: {port_s}\n")
         return 3
     try:
-        sock = connect(host, port, password)
+        # cont-177: connect retries — the sandbox recycle legs showed the rcon
+        # listener flapping for the first ~2.5 min after "Done" (boot races,
+        # IPv4/IPv6 bind timing); the honest-window polls must tolerate it
+        # instead of silently draining zero chunks.
+        last_err: Exception | None = None
+        for _ in range(5):
+            try:
+                sock = connect(host, port, password)
+                last_err = None
+                break
+            except PermissionError:
+                raise
+            except (OSError, ConnectionError) as e:
+                last_err = e
+                time.sleep(1.0)
+        if last_err is not None:
+            raise last_err
     except PermissionError as e:
         sys.stderr.write(f"AUTH_FAIL: {e}\n")
         return 2

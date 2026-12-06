@@ -9903,3 +9903,35 @@ VM-диспетч) + deco blend 0.24ms/fill.
 3. lanes×wall пере-оценка (compute упал вдвое — пул 2 ctx может стать
    достаточным; POOL=0 нога уже показывала: рычаг = lanes × wall).
 4. CI-вердикт cont-176.
+
+### cont-177 (2026-12-06, sandbox #10): восстановление, fbwhy, nsrow_batched, вердикты
+- Рецикл: ворктри пуст, канон переклонён с PLANETA9091/c-chunkky (токен разовым URL,
+  конфиг чист — проверено), mirror x7717 снова 403 (write-доступа нет — с cont-173).
+  Утерянный fbwhy-зонд прошлой сессии восстановлен и закоммичен; leg177a-цифры
+  (ns=595610/unc=37862) совпали bit-в-bit с новыми leg177b — зонд эквивалентен.
+- CI-вердикты: cont-176 SUCCESS (47660883744); 06ba1703 failure = curl-флейк в probe263
+  (exit 22), superset зелёный — в STATUS.
+- row4: реализован nsrow_batched — реплика per-lane aquifer-машины (12-candidate scan
+  амортизирован по 1-2 base-cell variant на строку; статусы в vanilla-порядке с
+  all_same early-stop; summary store = NET per-block значение; verdict/pressure/marks/ore
+  точны до бита). Паритет: golden BIT-EXACT ×3 сборки, 16-чанковый A/B IDENTICAL
+  (блоки+marks), 116/116 lib, SIMD gate 0/25. Дефолт CRUS_NSROW=1, kill-switch 0.
+- Замеры: 3 честных ноги (B=legacy, C=NSROW=1, D=финальный дефолт). fb 633472→36131
+  (−94.3%), taken 83.84→99.08%; C-vs-D taken бит-в-bit (детерминизм). e2e в шуме
+  (9.08/9.51/10.13 при deco_tail 3342/2819/3137 — deco-волна гуляет сильнее филлов).
+  Для e2e-вердикта нужны ABAB-пары — следующий тик.
+- Диагностика-грабли (в STATUS): SKIP_SETUP=1 + уцелевший мир = «пустое окно»
+  (waves2 508ms, inside=0, fills=0) — НЕ rcon-флейп; ретраи rcon.py добавлены
+  профилактически. nsrow_diag/nsrow_ab бины — счётчики ungated (observing без PROF).
+- canyon: grass_lower исчез из run-top, grass_upper 0.18ms/fill — срез state_full
+  закрыл каньон-стены (проверено на свежих ногах).
+- lanes×wall: deco_tail = throughput-bound 2 lanes × 11.3-11.5ms wall; рычаг теперь
+  FREEZE-kind (8-9ms/call) и acq-wait (3.9-5.5ms/fill), не lanes. В STATUS.
+- Артефакты: download/libcrussty_chunkgen_cont177.so + CrusstyGen_cont177.jar.
+### NEXT (cont-178)
+- ABAB-пары NSROW=0/1 для чистого e2e-вердикта (шум бокса ±0.5-1.0 ms/ch).
+- batched ns-остаток: fb=36131 (unc 2286 + ns 33845) — классифицировать места остаточного
+  bail (safety net vi>=2 vs unc-first-touch) и добить.
+- FREEZE-kind стены: freeze_top_layer 8-9ms/call в batch-kind; batch-лейн 41-55us/call
+  на 433/22724 вызовов — почему batch не покрывает все вызовы (22724 колонок).
+- acq-wait: 3.9-5.5ms/fill ожидания ctx-пула — pool width vsFEATURES-волна.

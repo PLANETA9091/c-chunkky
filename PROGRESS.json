@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-06T15:05+00:00",
+ "updated": "2026-12-06T21:55+00:00",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -815,5 +815,18 @@
   },
   "artifacts": "leg logs /home/z/my-project/leg175{a,b,c,d}.out (sandbox-local); probe data reproduced in STATUS.md/worklog"
  },
- "cont": 176
+ "cont": 176,
+ "cont_progress": [
+  {
+   "cont": 177,
+   "date": "2026-12-06",
+   "title": "row4 fbwhy split + nsrow_batched (unc/ns rows -> row-organized per-lane aquifer), CI verdicts, canyon/lane verdicts",
+   "parity": "golden BIT-EXACT x3 builds + 16-chunk fill A/B identical (blocks+marks) + 116/116 lib + SIMD 0/25",
+   "measure": "fb 633472->36131 (-94.3%), taken 83.84->99.08%; e2e within box noise (B 9.08 / C 9.51 / D 10.13; deco_tail 3342/2819/3137) - ABAB pair pending",
+   "artifacts": [
+    "download/libcrussty_chunkgen_cont177.so",
+    "download/CrusstyGen_cont177.jar"
+   ]
+  }
+ ]
 }
