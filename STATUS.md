@@ -1,5 +1,54 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-175 (2026-12-06): deco sessions-lock release (fill stage B-263 паттерн) — стена окна −37% (16.97s → 10.73s, 29.5 → 18.07 ms/ch), e2e 14.20 → 10.18 ms/ch на том же боксе; восстановление правды профайлера: row4 БЫЛ взведён (83.8% taken), «freeze 3.4ms/ch» был стеной вызова
+- **ДВА ПРЕМИСА ФРОНТА cont-175 ОПРОВЕРГНУТЫ (артефакты профайлера)**:
+  (1) `jni_prof` АРГУМЕНТЫ СДВИНУТЫ относительно формат-строки с cont-142 —
+  `taken={}/{}` печатал МЁРТВЫЙ JP_TREE_EVAL_NS (объявлен, никогда не
+  инкрементился) / JP_TREE_SKIPPED, а реальные MT_ROW4_TAKEN/ROWS уезжали под
+  `teval=`/`tskip=` (taken-счётчик форматировался как ms). Readout cont-174
+  «row4 taken=0/0 in-window — fast path not even attempted» цитировал ровно
+  мёртвые слоты. (2) `reset_jni_prof` НЕ обнулял MT_ROW4_*/MT_FB_ROWS —
+  `crusgenstats reset` оставлял их кумулятивными с загрузки .so (замазаны
+  warmup+margin-филлами). Оба починены: taken={taken}/{rows} + fb={fallback
+  rows} — реальный сплит material_row4, скоуп окна. Честный in-window readout
+  (400 филлов): **taken=3289120/3922592 = 83.8% строк** (fb=633472
+  смешанно-знаковых), row4 ≈ 1.12ms/fill при material 3.12-3.26ms/fill —
+  unblock cont-172 ВЗВЁЛ гейт; остаточный fallback = смешанные строки
+  (~2.0ms/fill, 16.2% строк) — кандидат cont-176, НЕ мёртвый гейт.
+- **РЫЧАГ (главное)**: decoRunBatch держал ГЛОБАЛЬНЫЙ sessions lock всю стену
+  вызова (~23ms тело). fill() работает без лока с stage B-263 («holding the
+  lock across the whole fill serialized ALL noise fills ~13ms each»), а deco
+  батч — нет. На 2-ядерном боксе holder-поток вытесняется CPU-тяжёлыми
+  fill-воркерами → ~1.5ms нативного compute растягиваются в ~23ms стены;
+  серialized-цепочка воспроизводила FEATURES-волну окна 1:1 (484 × ~32ms =
+  15.4s против измеренных 15.68s волны). Фикс: сырой указатель DecoCtx под
+  локом → guard сброшен → батч без лока — протокол fill() дословно
+  (Box<Ctx>-стабильность кучи при rehash + per-ctx эксклюзивность на
+  Java-стороне через локи deco-пула; нативный re-entry внутри батча
+  невозможен — delegate/freeze это границы). Паритет 114/114 lib.
+- **ДИАГНОСТИКА (бит-невидимая)**: DecoStats.BATCH_BY_KIND + `[batch-kind]`
+  END/DELEG/FREEZE/FULL/PANIC wall/calls/runs. Старый RUN_BY_NAME делит стену
+  батча поровну на runs (batchWall/n) → вся стена boundary-led вызова садится
+  под имя ПЕРВОЙ фичи: «freeze_top_layer=3.4ms/ch tops run-next» (cont-174)
+  была стеной freeze-led ВЫЗОВА (END-kind 8.9ms/call вместе с дорогими
+  соседними runs), НЕ ценой freeze-фичи ([freeze-t] ~56µs/run, Java-батч
+  freeze=59ms/675 = 88µs/call). После фикса END-kind: 4330.7ms/484 →
+  **110.0ms/484 (−39×)**, freeze ВЫПАЛ из top-12 run-top; FREEZE-kind тело
+  (22.7k runs) теперь перекрывается с fill-лейнами. После-нога [batch-kind]:
+  END=110.0ms/484/846 DELEG=1326.1ms/229/3219 FREEZE=9352.9ms/434/22732.
+- **Честное окно** (SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1,
+  окно 3000,3000, один .so+jar, соседние ноги, тот же 2-ядерный бокс):
+  before wall=16.974s = 29.47 ms/ch, e2e 14.20 (native noise 27.41ms/ch);
+  after wall=10.732s = 18.63 ms/ch окна, e2e 10.18 (native noise 19.58 — бокс
+  качнулся между ногами; переменная-изолированные улики: FEATURES-волна −5.4s,
+  END-kind −39×). e2e_deco 39.09 → 25.59 ms/ch. deco mean 38.5 → 23.2ms/ch.
+- **Инструменты**: e2e_honest_window.sh RP= passthrough (CRUS_RUN_PROF —
+  [run-prof]/[run-prof-top] нативные per-run стены; печатается безусловно,
+  комментарий про гейт stale). NEXT: decoRunFeature fallback-лейн всё ещё
+  держит лок (в проде неактивен: batch-лейн 1147/26797 runs); смешанно-знаковые
+  строки row4 ~2.0ms/fill = fill-фронт cont-176; mat3 turn-pipeline
+  parallelism без изменений.
+
 ## cont-174 (2026-12-05): aux band clip — рудные volume-сэмплы считаются ТОЛЬКО на полосе y∈[−60,50) — aux −52%, хвост −27% (изолир.), серверный ABAB −0.64/−0.10 ms/ch, знак − в обеих парах
 - **ФРОНТ ПО ДАННЫМ cont-173**: aux-фаза хвоста ~1.9-2.0ms/чанк (ore-vein volume-сэмплы copper/iron/richness поверх warmed toggle/mask) + deco blend 0.24ms/fill (вероятно пол).
 - **ГЕОМЕТРИЯ ФРОНТА (байтовая правда дерева)**: copper = rc(y,0,50,..), iron = rc(y,−60,−8,..) — ОБЕ out-ветки это КОНСТАНТА −1.0 (никакой зависимости от toggle/mask), а чтение richness в walk гейтится `density <= 0.0 -> advance` ДО любых RNG-драотов → volume-exact значения aux ЧИТАЮТСЯ только на полосе world y ∈ [−60,50) (110 рядов из 384 = 28.6% громкости). Всё, что считает фулл-высоту за полосой, — мёртвая работа (71%).

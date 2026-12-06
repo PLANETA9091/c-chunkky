@@ -9788,3 +9788,49 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - surface263.rs (band consts + sweep_band + scatter + band-ветки apply_surface263_mode),
   ffi.rs (band gate), bin/s263walkbench.rs (BANDAB), scripts/ab_auxband.sh,
   harness passthrough AB= → CRUS_AUX_BAND.
+
+## cont-175 (2026-12-06): deco sessions-lock release — окно −37%, e2e 14.20 → 10.18 ms/ch
+### Контекст
+- Рецикл песочницы (4-й): c-faster/ и tools/ исчезли. РЕКОВЕРИ: ре-клон по x-access-token
+  (60e32495 cont-174); тулчейн уцелел в /tmp/my-project/tools/ (cargo 1.100.1 + rustup +
+  jdk-25.0.5.1+2) — /home/z/my-project/env.sh экспортирует PATH/RUSTUP_HOME/LD_LIBRARY_PATH;
+  /tmp/my-project/server263 + /home/z/my-project/server263 уцелели (paper.jar sha f649771a ✓,
+  jar cont-174 md5 7dfdd6c5, CrusstyProbe263.jar, marker). Сырые логи cont-174 ABAB уцелели в
+  /tmp/my-project/scripts/logs/auxband_ab/*.out — они и расшифровали фронт.
+### Диагноз фронта (оба премиса cont-175 опровергнуты — артефакты профайлера)
+1. jni_prof: сдвиг аргументов vs формат с cont-142 — taken={}/{} печатал МЁРТВЫЙ
+   JP_TREE_EVAL_NS (никогда не инкрементился); реальные MT_ROW4_TAKEN/ROWS были под
+   teval=/tskip=. Плюс reset_jni_prof не обнулял MT_ROW4_*/MT_FB_ROWS (кумулятив с .so).
+   Восстановление: teval=16689637 tskip=19022816 в логах cont-174 = taken 16.7M / rows 19.0M
+   = 87.8% — row4 БЫЛ взведён ещё в cont-172-176-ногах. Фикс: правильная привязка + fb=N +
+   reset MT_ROW4_*. In-window честный readout: 3289120/3922592 = 83.8% (fb=633472
+   смешанных), row4 1.12ms/fill при material 3.12-3.26 → fallback ≈2.0ms/fill на 16.2%
+   строк (cont-176 кандидат).
+2. run-top «freeze=1649ms(484)=3.4ms/ch»: RUN_BY_NAME делит batchWall/n → вся стена
+   boundary-led вызова под именем первой фичи. FREEZE-граница изолирует freeze-led вызов
+   (END-kind) → freeze получил его стену целиком. Реальная цена freeze ~56-88µs/run
+   ([freeze-t] + Java-батч 59ms/675).
+### Рычаг: decoRunBatch держал глобальный sessions lock ВСЮ стену вызова
+- fill() без лока с stage B-263; deco — нет. 2 ядра: holder вытесняется fill-воркерами →
+  1.5ms compute → 23ms стены; серialized-цепочка 484×32ms ≈ 15.4s = FEATURES-волна (15.68s).
+- [run-prof] на окне: native compute 20-37ms/16чанков (1.25-2.3ms/ch), state_full
+  11-21ms/16ч (0.7-1.3ms/ch, 25-31k upcalls), loader — пренебрежим. Зазор 30ms/ch = лок.
+- Фикс: сырой указатель DecoCtx под локом → guard drop → батч без лока (протокол fill()
+  дословно: Box<Ctx>-стабильность + per-ctx эксклюзивность deco-пула; re-entry невозможен).
+### Замеры (соседние ноги, тот же бокс, SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1)
+- before: wall 16.974s = 29.47 ms/ch, e2e 14.20, deco mean 38.5ms/ch, [batch-kind]
+  END=4330.7ms/484/841 DELEG=1556.9/229/3219 FREEZE=9999.8/435/22737
+- after: wall 10.732s = 18.63 ms/ch, e2e 10.18, deco mean 23.2ms/ch, END=110.0ms/484/846
+  (−39×), FREEZE=9352.9/434/22732 (параллельно теперь), freeze выпал из run-top top-12.
+  FEATURES-волна 15.68s → 10.26s. Бокс качнулся (native noise 27.41→19.58) — вердикт по
+  END-kind −39× и FEATURES −5.4s (переменная-изолированные).
+### Паритет и пуш
+- 114/114 lib на фиксе лока; изменение бит-невидимо (тот же ctx, те же потоки на ctx).
+- Коммит a00676d5 пушнут в PLANETA9091/c-chunkky (60e32495..a00676d5). Mirror x7717 — 403
+  (токен без write — сохраняется с cont-173).
+### NEXT (cont-176)
+- decoRunFeature fallback-лейн держит лок (в проде неактивен: batch 1147/26797) — долочить тем же паттерном.
+- row4 fallback: смешанно-знаковые строки ~2.0ms/fill (16.2% строк) — mixed-row fast path
+  (cont-155) часто байлит (uncached summary / water-over-lava / bh) — копать сплит fb-строк.
+- mat3 turn-pipeline parallelism (56.1 ms/ch bridge deco) — прежний фронт без изменений.
+- CI-вердикт cont-175 (коммит a00676d5) — получить.
