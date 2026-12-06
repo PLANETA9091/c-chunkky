@@ -1,5 +1,62 @@
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
+## cont-176 (2026-12-06): state_full/state_name JNI-upcalls → snap-палитра (v2 payload с полными строками) — deco mean −46%, upcalls 23-32k/16ч → 0; control-эксперимент: полносерверный region-diff НЕВАЛИДЕН как parity-гейт (мир недетерминирован между бутами)
+- **ФРОНТ ПО ДАННЫМ cont-175**: state_full upcalls = 50-70% native deco compute
+  (23-32k upcalls per 16 chunks, 21-43ms из 47-59ms per tick) — per-block JNI
+  стринговый read через ChunkLevel::state_full (overlay → ВСЕГДА upcall: в
+  snap-палитре были только bare-имена, пропсы неизвестны).
+- **РЫЧАГ (v2 snap payload)**: Java `decoSnapSection0` аппендит в КОНЕЦ payload
+  per-STATE full-string палитру — `stateFullString(BlockState)`, кэш
+  per-state (ConcurrentHashMap STATE_FULL), тело БАЙТ-ИДЕНТИЧНО старому
+  stateFull() (та же итерация пропсов, тот же toString). Ванильная палитра
+  секции и так per-STATE (var16 = размер палитры, raw longs те же), поэтому
+  аппенд = [int cnt][u16 len + utf8] per palette entry, cell-unpack индексирует
+  ОБА массива. Rust parse_section читает хвост ТОЛЕРАНТНО: старый jar / битый
+  хвост / count != pal.len() → full пуст → JNI fallback (legacy-семантика,
+  старый .so толерирует trailing bytes). Роутинг ChunkLevel::state_full и
+  state_name: overlay → snap-палитра (with_snap: ensure/fresh/epoch — дисциплина
+  флаговых лейнов дословно) → JNI upcall. Бонус: state_name (bare-имя) —
+  тот же payload, тот же роут.
+- **Kill-switch CRUS_SNAP_FULL** (env, читается в ChunkLevel::new): 0 = оба
+  роута off (legacy); 1/unset = оба on; 2 = только state_full; 3 = только
+  state_name (parity-бисект). Пасsthrough в e2e_honest_window.sh: SFULL=.
+- **Честное окно** (SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1 RP=1,
+  окно 3000,3000, один .so+jar, 7 ног на дрейфующем боксе — legacy/new чередой):
+  - deco mean (native deco stage): legacy SFULL=0 (28.58/21.03/19.35 ms/ch)
+    mean 23.0 → new (SFULL=1: 14.34/10.54; SFULL=2: 11.02) mean 12.4 =
+    **−46% deco compute**; каждая новая нога НИЖЕ каждой legacy.
+  - deco_tail mean 6346 → 3786 ms = **−40%**; e2e_deco 27.72 → 24.23 = −12.6%;
+    window wall 20.50 → 18.48 ms/ch = −9.8% (частично поглощено moonrise-ритмом,
+    бокс качался 17.7-25.0 ms/ch между legacy-ногами).
+  - **state_full upcalls: 0.000ms/0 во ВСЕХ 98 [run-prof] тиках каждой новой
+    ноги** (было 21-43ms/16ч). snap-sec 32925→34918 (+6% секций загрузок —
+    state_full-роут тянет cold-секции), суммарный snap-wall 174→156ms —
+    не вырос.
+- **Материальные гейты**: features=26797 во ВСЕХ 7 ногах идентичны;
+  delegate=229 / skip=124 идентичны; ops 1016620..1024108 = ±0.38% вокруг
+  среднего — внутри cont-56 residual-бэнда (0.555%) и ран-ту-ран шума
+  (A-vs-A2: 0.25% на ИДЕНТИЧНОМ коде). 116/116 lib (+2 новых: v2-палитра
+  парс + толерантный хвост; Bare-name per-state slot).
+- **ОТКРЫТИЕ (контроль A2-vs-A)**: полносерверный region-diff A/B НЕВАЛИДЕН
+  как parity-гейт: A2 (SFULL=0, идентичный код) vs A = 64.06% region match
+  (207/576 чанков DIFF) — кросс-чанковые deco-записи зависят от порядка
+  генерации, который не стабилен между бутами. Это ДОКУМЕНТИРОВАННОЕ
+  ограничение (шапка ab263_ci.sh: «material-count gate tolerant of the
+  vanilla deco nondeterminism»); cont-175 «byte-identical» был in-process
+  pwindow — тот протокол контролирует недетерминизм, region-diff — нет.
+  Бисект SFULL=2/3 в этом протоколе дал ложные «дивергенции» (63.7%/59.0%) —
+  все внутри ран-ту-ран бэнда. Parity deco-стадий: material-count statdump
+  (features/delegate/ops) + judge ≥99% (CI) + in-process pwindow.
+- **Инструменты**: scripts/parity_blockdiff.py (block-count diff миров,
+  26.3 NBT quirks: пустые секции без block_states, Y mod-256 = отрицательные
+  секции, dict-палитры {'': name}/{id,properties} на секциях с props);
+  [run-prof] state_full= читается как честный счётчик остаточных upcalls.
+- NEXT (cont-177): (1) row4 mixed-sign fallback ~2.0ms/fill (fill-фронт,
+  сплит fb-строк); (2) стены canyon/cliff runs 21-31ms/run — инспекция
+  place-цикла stamped-фич (массовые state reads теперь дёшевы — пере-профиль);
+  (3) пере-оценка lanes×wall после среза compute (пул 2 ctx может стать
+  достаточным); (4) CI-вердикт cont-176.
+
 ## cont-175 (2026-12-06): deco sessions-lock release (fill stage B-263 паттерн) — стена окна −37% (16.97s → 10.73s, 29.5 → 18.07 ms/ch), e2e 14.20 → 10.18 ms/ch на том же боксе; восстановление правды профайлера: row4 БЫЛ взведён (83.8% taken), «freeze 3.4ms/ch» был стеной вызова
 - **ДВА ПРЕМИСА ФРОНТА cont-175 ОПРОВЕРГНУТЫ (артефакты профайлера)**:
   (1) `jni_prof` АРГУМЕНТЫ СДВИНУТЫ относительно формат-строки с cont-142 —

@@ -42,6 +42,13 @@ pub struct SnapSection {
     /// (nameIdx, flags) per palette entry
     pub pal: Vec<(u16, u16)>,
     pub raw: Vec<u64>,
+    /// cont-176: exact stateFull string per palette entry (Java appends one
+    /// per BLOCK palette entry at the payload tail). Empty = absent (old jar
+    /// / malformed tail / kill-switch) — state_full falls back to the JNI
+    /// upcall, legacy semantics. Cell unpack indexes BOTH pal and full:
+    /// the vanilla palette is per-STATE, so full[v] is the exact props of
+    /// the cell's state (bare names[] stay deduped for the name lanes).
+    pub full: Vec<Box<str>>,
     pub bio_bits: u32,
     pub bio_names: Vec<Box<str>>,
     pub bio_pal: Vec<u16>,
@@ -204,6 +211,31 @@ impl SnapRegion {
         Some(n)
     }
 
+    /// cont-176: exact FULL state string ("ns:block[k=v,...]") at pos from
+    /// the trailing per-state full palette. None = no full palette in the
+    /// section (old jar / malformed tail) or not snapshotted — the caller
+    /// falls back to the JNI stateFull upcall (legacy semantics).
+    pub fn state_full_ref(&self, x: i32, y: i32, z: i32) -> Option<&str> {
+        let sec_y = y >> 4;
+        let sec = self.fresh(x >> 4, z >> 4, sec_y)?;
+        let idx = ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
+        let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
+        sec.full.get(v).map(|s| s.as_ref())
+    }
+
+    /// cont-176: bare block NAME at pos as a BORROW via the per-state
+    /// palette (names[] is bare, pal[v].0 is the exact state's nameIdx —
+    /// same string the Java stateName upcall builds). None = not
+    /// snapshotted — caller falls back to the upcall.
+    pub fn state_name_ref(&self, x: i32, y: i32, z: i32) -> Option<&str> {
+        let sec_y = y >> 4;
+        let sec = self.fresh(x >> 4, z >> 4, sec_y)?;
+        let idx = ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
+        let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
+        let (ni, _) = *sec.pal.get(v)?;
+        sec.names.get(ni as usize).map(|s| s.as_ref())
+    }
+
     /// the block NAME at pos (owned copy — no borrow lifetime leakage)
     pub fn name_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
         let (n, _) = self.block(x, y, z)?;
@@ -323,6 +355,43 @@ pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
         bio_names.push(std::str::from_utf8(&data[p..p + l]).ok()?.into());
         p += l;
     }
+    // cont-176: optional trailing per-STATE full-string palette —
+    // [i32 cnt][per entry: u16 len + utf8]. Strictly tolerant: absent (old
+    // jar) or malformed → full stays empty and the section parses fine
+    // (state_full falls back to the JNI upcall). The count must match the
+    // block palette size — the cell unpack indexes both arrays.
+    let mut full: Vec<Box<str>> = Vec::new();
+    if p + 4 <= data.len() {
+        let fc = i32::from_le_bytes(data[p..p + 4].try_into().unwrap()) as usize;
+        p += 4;
+        if fc > 0 && fc == pal.len() {
+            let mut v: Vec<Box<str>> = Vec::with_capacity(fc);
+            let mut ok = true;
+            for _ in 0..fc {
+                if p + 2 > data.len() {
+                    ok = false;
+                    break;
+                }
+                let l = u16::from_le_bytes(data[p..p + 2].try_into().unwrap()) as usize;
+                p += 2;
+                if p + l > data.len() {
+                    ok = false;
+                    break;
+                }
+                match std::str::from_utf8(&data[p..p + l]) {
+                    Ok(s) => v.push(s.into()),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+                p += l;
+            }
+            if ok {
+                full = v;
+            }
+        }
+    }
     Some(SnapSection {
         sec_y,
         epoch: 0, // stamped by ChunkLevel::ensure at load
@@ -330,6 +399,7 @@ pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
         names,
         pal,
         raw,
+        full,
         bio_bits: bio_bits as u32,
         bio_names,
         bio_pal,
@@ -400,6 +470,14 @@ pub struct ChunkLevel<'a> {
     /// frozen maps diverge once an earlier feature writes into the column,
     /// e.g. tree trunks raising OCEAN_FLOOR_WG under later disks).
     no_hm: bool,
+    /// cont-176: CRUS_SNAP_FULL kill-switch — serve state_full/state_name
+    /// world reads from the snap palette (the exact Java strings ride the
+    /// snap payload tail). "0" = both routes off (legacy upcall, A/B bisect
+    /// lane); "1"/unset = both on; "2" = only the state_full route;
+    /// "3" = only the state_name route (parity bisect split).
+    snap_full: bool,
+    /// state_name snap-route gate (CRUS_SNAP_FULL=0/3 disables; see above)
+    snap_full_name: bool,
     /// written-state flags lookup: name -> bit0=isAir, bit1=blocksMotion.
     /// Fed by the decoStates/decoSetFlags handshake (one JNI at boot, zero
     /// runtime cost). None = unknown state (skip the WG-map update).
@@ -446,7 +524,10 @@ impl<'a> ChunkLevel<'a> {
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, st_flags, tag_memo: std::cell::RefCell::new(Vec::new()) }
+        let sf = std::env::var("CRUS_SNAP_FULL").ok();
+        let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
+        let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, snap_full, snap_full_name, st_flags, tag_memo: std::cell::RefCell::new(Vec::new()) }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -1170,6 +1251,19 @@ impl DecoLevelExt for ChunkLevel<'_> {
         if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
             return st.clone();
         }
+        // cont-176: the snap palette carries the exact Java stateFull string
+        // per palette entry (per-STATE — the vanilla palette has one entry
+        // per distinct state) — a local unpack + palette read replaces the
+        // per-block JNI upcall. Not snapshotted / no full palette / old jar
+        // -> the legacy upcall. Stale sections reload in with_snap (same
+        // freshness discipline as every other snap lane).
+        if self.snap_full {
+            if let Some(s) = self.with_snap(pos.x, pos.y, pos.z, |sec, v| {
+                sec.full.get(v).map(|s| s.to_string())
+            }) {
+                return s;
+            }
+        }
         self.inner.state_full(pos)
     }
     fn tag_is(&self, pos: BlockPos, tag: &str) -> bool {
@@ -1230,6 +1324,17 @@ impl DecoLevelExt for ChunkLevel<'_> {
     fn state_name(&self, pos: BlockPos) -> String {
         if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
             return st.clone();
+        }
+        // cont-176: the snap names[] entry of the cell's own palette slot is
+        // the exact bare key the stateName upcall builds (same staleness
+        // discipline as the flag/name lanes).
+        if self.snap_full_name {
+            if let Some(s) = self.with_snap(pos.x, pos.y, pos.z, |sec, v| {
+                let (ni, _) = *sec.pal.get(v)?;
+                sec.names.get(ni as usize).map(|s| s.to_string())
+            }) {
+                return s;
+            }
         }
         self.inner.state_name(pos)
     }
@@ -1879,6 +1984,77 @@ mod tests {
         assert_eq!(reg.biome(3, 90, 4), Some("minecraft:plains"));
         // out of region
         assert!(reg.block(16, 80, 0).is_none());
+    }
+
+    /// cont-176: the trailing per-state full palette parses, indexes by the
+    /// same cell unpack the flags/name lanes use, and a v1 payload (no tail)
+    /// degrades to None (the JNI upcall fallback — legacy semantics).
+    #[test]
+    fn parse_section_full_palette() {
+        // v1 payload: full empty
+        let sec = parse_section(&build_payload()).expect("parse v1");
+        assert!(sec.full.is_empty());
+        let mut reg = SnapRegion::new(0, 0, 0, 24);
+        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(sec);
+        assert!(reg.state_full_ref(0, 5 * 16, 0).is_none());
+
+        // v2 payload = v1 + [i32 cnt][u16 len + utf8] per palette entry
+        let mut p2 = build_payload();
+        let fulls = [
+            "minecraft:stone",
+            "minecraft:oak_leaves[distance=7,persistent=true]",
+        ];
+        p2.extend_from_slice(&(fulls.len() as i32).to_le_bytes());
+        for s in fulls {
+            p2.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            p2.extend_from_slice(s.as_bytes());
+        }
+        let sec = parse_section(&p2).expect("parse v2");
+        assert_eq!(sec.full.len(), 2);
+        assert_eq!(sec.full[0].as_ref(), "minecraft:stone");
+        let mut reg = SnapRegion::new(0, 0, 0, 24);
+        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(sec);
+        // cell v=1 iff idx%7==0: (0,80,0)→idx 0→v=1→air-full; (1,80,0)→idx 1→v=0→stone
+        assert_eq!(reg.state_full_ref(0, 5 * 16, 0).unwrap(), "minecraft:oak_leaves[distance=7,persistent=true]");
+        assert_eq!(reg.state_full_ref(1, 5 * 16, 0).unwrap(), "minecraft:stone");
+        // idx = y<<8|z<<4|x; v=1 iff idx%7==0 → (x=4,y_local=1,z=3): 308%7==0
+        assert_eq!(reg.state_full_ref(4, 5 * 16 + 1, 3).unwrap(), "minecraft:oak_leaves[distance=7,persistent=true]");
+        // bare name lanes via the per-state palette slot
+        assert_eq!(reg.state_name_ref(0, 5 * 16, 0).unwrap(), "minecraft:air");
+        assert_eq!(reg.state_name_ref(1, 5 * 16, 0).unwrap(), "minecraft:stone");
+        // out of region
+        assert!(reg.state_full_ref(16, 80, 0).is_none());
+        assert!(reg.state_name_ref(16, 80, 0).is_none());
+    }
+
+    /// malformed / mismatched tail degrades to the legacy lane (full empty,
+    /// parse still Ok) — a poisoned tail never breaks the section.
+    #[test]
+    fn parse_section_full_tail_tolerant() {
+        // count mismatch (pal.len() == 2)
+        let mut p = build_payload();
+        p.extend_from_slice(&3i32.to_le_bytes());
+        let sec = parse_section(&p).expect("parse");
+        assert!(sec.full.is_empty());
+
+        // entry length beyond the data
+        let mut p = build_payload();
+        p.extend_from_slice(&2i32.to_le_bytes());
+        p.extend_from_slice(&400u16.to_le_bytes());
+        let sec = parse_section(&p).expect("parse");
+        assert!(sec.full.is_empty());
+
+        // truncated count header
+        let mut p = build_payload();
+        p.extend_from_slice(&[0x02, 0x00]);
+        let sec = parse_section(&p).expect("parse");
+        assert!(sec.full.is_empty());
+
+        // zero count (explicit absent marker)
+        let mut p = build_payload();
+        p.extend_from_slice(&0i32.to_le_bytes());
+        let sec = parse_section(&p).expect("parse");
+        assert!(sec.full.is_empty());
     }
 
     /// tag_registry_is: fetch-once (the bridge is hit exactly once per tag),

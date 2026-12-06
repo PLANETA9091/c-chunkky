@@ -4849,6 +4849,7 @@ mod tests {
             names,
             pal,
             raw,
+            full: Vec::new(),
             bio_bits: 0,
             bio_names: vec!["minecraft:plains".into()],
             bio_pal: vec![0],

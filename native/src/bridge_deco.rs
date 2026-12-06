@@ -1728,6 +1728,7 @@ pub fn build_snap_section(
         names,
         pal,
         raw,
+        full: Vec::new(),
         bio_bits,
         bio_names: biome_names.iter().map(|s| s.as_str().into()).collect(),
         bio_pal,

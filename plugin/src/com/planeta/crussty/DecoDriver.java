@@ -129,6 +129,7 @@ public final class DecoDriver extends BlockPopulator {
    private static final Field F_PALETTE;
    private static final Field F_BIOMES;
    private static final ConcurrentHashMap<BlockState, DecoDriver.StateMeta> STATE_META;
+   private static final ConcurrentHashMap<BlockState, String> STATE_FULL;
    private static final ThreadLocal<ByteBuffer> RANGE_BUF;
    private static final Unsafe U;
    private static final long L_BASE;
@@ -1412,26 +1413,40 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    public String stateFull(int var1, int var2, int var3) {
-      BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
-      StringBuilder var5 = new StringBuilder(BuiltInRegistries.BLOCK.getKey(var4.getBlock()).toString());
-      Collection<Property<?>> var6 = var4.getProperties();
-      if (!var6.isEmpty()) {
-         var5.append('[');
-         boolean var7 = true;
+      return stateFullString(this.reg().getBlockState(new BlockPos(var1, var2, var3)));
+   }
 
-         for (Property<?> var9 : var6) {
-            if (!var7) {
-               var5.append(',');
+   // cont-176: the exact stateFull string for a BlockState, cached per state.
+   // The snap palette appends one string per palette entry per section build
+   // (bulk), so the native lane's per-block stateFull upcalls become local
+   // palette reads. Byte-identical to the old stateFull() body by
+   // construction: same iteration order, same toString() calls.
+   static String stateFullString(BlockState var0) {
+      String var1 = STATE_FULL.get(var0);
+      if (var1 == null) {
+         StringBuilder var2 = new StringBuilder(BuiltInRegistries.BLOCK.getKey(var0.getBlock()).toString());
+         Collection<Property<?>> var3 = var0.getProperties();
+         if (!var3.isEmpty()) {
+            var2.append('[');
+            boolean var4 = true;
+
+            for (Property<?> var6 : var3) {
+               if (!var4) {
+                  var2.append(',');
+               }
+
+               var4 = false;
+               var2.append(var6.getName()).append('=').append(var0.getValue(var6).toString());
             }
 
-            var7 = false;
-            var5.append(var9.getName()).append('=').append(var4.getValue(var9).toString());
+            var2.append(']');
          }
 
-         var5.append(']');
+         var1 = var2.toString();
+         STATE_FULL.putIfAbsent(var0, var1);
       }
 
-      return var5.toString();
+      return var1;
    }
 
    public boolean isSolidRender(int var1, int var2, int var3) {
@@ -1671,6 +1686,7 @@ public final class DecoDriver extends BlockPopulator {
       if (var5 >= 0 && var5 < var4.getSectionsCount()) {
          LevelChunkSection var7 = var4.getSection(var5);
          ArrayList<String> var8 = new ArrayList<>();
+         ArrayList<String> var8b = new ArrayList<>();
          HashMap var9 = new HashMap();
          PalettedContainer var10 = var7.getStates();
 
@@ -1686,6 +1702,7 @@ public final class DecoDriver extends BlockPopulator {
                var6.putShort((short)1);
                var6.putInt(0);
                var8.add("minecraft:air");
+               var8b.add("minecraft:air");
             } else {
                long[] var15 = var12.getRaw();
                int var16 = var13.getSize();
@@ -1705,6 +1722,7 @@ public final class DecoDriver extends BlockPopulator {
 
                   var6.putShort((short)var21.intValue());
                   var6.putShort((short)var19.flags());
+                  var8b.add(stateFullString(var18));
                }
 
                var6.putInt(var15.length);
@@ -1762,6 +1780,20 @@ public final class DecoDriver extends BlockPopulator {
                var6.put(var42);
             }
 
+            // cont-176: trailing per-STATE full-string palette — one exact
+            // stateFull string per BLOCK palette entry (same count/order as
+            // the (nameIdx, flags) entries above; the cell unpack indexes
+            // both). Strictly appended: v1 parsers tolerate the trailing
+            // bytes, a missing block (old jar) degrades the native lane to
+            // the stateFull upcall (legacy semantics).
+            var6.putInt(var8b.size());
+
+            for (String var47 : var8b) {
+               byte[] var48 = var47.getBytes(StandardCharsets.UTF_8);
+               var6.putShort((short)var48.length);
+               var6.put(var48);
+            }
+
             return var6;
          } catch (Throwable var29) {
             LOG.warning("deco snap: section " + var1 + "," + var2 + "," + var3 + " failed: " + var29);
@@ -1809,6 +1841,7 @@ public final class DecoDriver extends BlockPopulator {
       }
 
       STATE_META = new ConcurrentHashMap<>();
+      STATE_FULL = new ConcurrentHashMap<>();
       RANGE_BUF = ThreadLocal.withInitial(() -> ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN));
       Unsafe var8 = null;
       long var1 = 0L;

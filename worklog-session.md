@@ -9859,3 +9859,47 @@ VM-диспетч) + deco blend 0.24ms/fill.
 2. Стены canyon cliff runs (21-31ms/run) — инспекция place-цикла (массовые
    state_full/block reads в stamped-фичах).
 3. После среза compute — пере-оценка lanes×wall (пул 2 ctx может стать достаточным).
+
+## cont-176 (2026-12-06): state_full/state_name → snap-палитра (v2 payload); region-diff control
+### Рычаг
+- state_full upcalls (per-block JNI, полный state-стринг) = 50-70% deco compute.
+  Ванильная палитра snap-секции уже per-STATE → Java decoSnapSection0 аппендит
+  в конец payload полные строки (stateFullString, кэш STATE_FULL, байт-идентично
+  stateFull телу); Rust parse_section — толерантный хвост (fc>0 && fc==pal.len(),
+  иначе full пуст → JNI fallback). ChunkLevel::state_full/state_name: overlay →
+  with_snap(full/names по pal[v]) → upcall. Kill-switch CRUS_SNAP_FULL=0/1/2/3
+  (0=off, 1=оба, 2=только state_full, 3=только state_name).
+### Замеры (SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1 RP=1, 7 ног)
+- deco mean µs/ch: legacy SFULL=0: 28581.8 / 21026.5 / 19345.6 (mean 22984);
+  new SFULL=1: 14338.4 / 10540.1 (mean 12439, −45.9%); SFULL=2: 11023.1 (−52.0%);
+  SFULL=3 (только state_name): 19783.4 (−13.9%). Каждая new-нога ниже каждой legacy.
+- deco_tail ms: legacy 8107/5617/5316 (mean 6346) → new 4386/3186/3123 (mean 3565, −43.8%).
+- e2e_deco: 34.69/25.02/23.46 (mean 27.72) → 28.45/20.02/18.32 (mean 22.26, −19.7%).
+- window wall ms/ch: legacy 25.03/18.79/17.69 (mean 20.50) → new 21.67/15.28/14.05
+  (SFULL=1 + C) mean 17.0 (−17%); в парах 10.19→8.80 (A3→B2, −13.7%).
+- state_full upcalls: 0.000ms/0 во всех 98 [run-prof] тиках (legs B/C/B2);
+  snap-sec 32925→34918 (+6% загрузок), snap-wall 174→156ms.
+- Материальные гейты: features=26797 идентичны ×7; delegate=229/skip=124
+  идентичны ×7; ops ±0.38% (внутри cont-56 0.555% + A-vs-A2 шум 0.25%).
+### Бисект и ОТКРЫТИЕ о недетерминизме
+- Region-diff паритет (parity_replay_pair.py, 576 чанков): B-vs-A 62.15%,
+  C-vs-A 63.72%, D-vs-A 59.03% — все «дивергенции». КОНТРОЛЬ A2(SFULL=0)-
+  vs-A: 64.06% — ран-ту-ран недетерминизм идентичного кода ШИРЕ любых
+  межфлаговых дельт. Причина (документирована в шапке ab263_ci.sh):
+  кросс-чанковые deco-записи зависят от порядка генерации, нестабильного
+  между бутами; штатные parity-гейты deco = material-count statdump + judge
+  (CI) + in-process pwindow. Region-diff A/B — невалидный инструмент для
+  deco-стадий (бисект SFULL=2/3 в нём дал ложные сигналы).
+- parity_blockdiff.py: подземные дельты (lush clay/moss, ore, disks) в
+  ран-ту-ран шуме; NBT quirks 26.3 зафиксированы (Y mod-256, dict-палитры).
+### Паритет
+- Строки байт-идентичны по построению (stateFullString = тело stateFull);
+  дисциплина overlay-first + epoch дословно флаговых лейнов; 116/116 lib
+  (+2 теста: parse_section_full_palette, parse_section_full_tail_tolerant);
+  материальные гейты ×7 ног; judge ≥99% — CI-вердикт после пуша.
+### ФРОНТ cont-177
+1. row4 mixed-sign fallback ~2.0ms/fill (fb=633472 строк; сплит mixed-row).
+2. canyon/cliff walls 21-31ms/run — пере-профиль после среза state reads.
+3. lanes×wall пере-оценка (compute упал вдвое — пул 2 ctx может стать
+   достаточным; POOL=0 нога уже показывала: рычаг = lanes × wall).
+4. CI-вердикт cont-176.
