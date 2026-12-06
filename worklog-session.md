@@ -9935,3 +9935,6 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - FREEZE-kind стены: freeze_top_layer 8-9ms/call в batch-kind; batch-лейн 41-55us/call
   на 433/22724 вызовов — почему batch не покрывает все вызовы (22724 колонок).
 - acq-wait: 3.9-5.5ms/fill ожидания ctx-пула — pool width vsFEATURES-волна.
+### cont-177 CI-вердикт
+- Ран 47706874601 (973e9788): native SUCCESS, plugin SUCCESS, integration SUCCESS — полный
+  зелёный, nsrow_batched + fbwhy прошли все CI-гейты (включая fill263golden static oracle).
