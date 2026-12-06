@@ -52,6 +52,12 @@ public final class DecoStats {
    static final AtomicLong UP_FREEZE = new AtomicLong();
    static final AtomicLong FREEZE_TOTAL = new AtomicLong();
    static final AtomicLong FREEZE_CALLS = new AtomicLong();
+   // cont-175: wall spent BLOCKED in decoAcquire (ctx pool wait, runs before
+   // the JNI call — outside recordChunk/run walls). If this is large while
+   // [batch-t] native runs= is small, the deco pipeline is ctx-starved; if
+   // small, the wave wall is scheduling/delivery rhythm.
+   static final AtomicLong ACQ_TOTAL = new AtomicLong();
+   static final AtomicLong ACQ_CALLS = new AtomicLong();
    static final AtomicLong UP_CAN_SURVIVE = new AtomicLong();
    static final AtomicLong UP_OTHER = new AtomicLong();
    static final AtomicLong BIOMECHK_LOG = new AtomicLong();
@@ -99,6 +105,13 @@ public final class DecoStats {
       RUN_BY_NAME.clear();
       PLAN_BIOMES.set(0L);
       UP_HEIGHT.set(0L);
+      // cont-175: FREEZE_*/UP_FREEZE were never zeroed here (cumulative
+      // across resets — same class of window-scope bug as the native
+      // MT_ROW4 counters); ACQ_* added with the decoAcquire timer.
+      FREEZE_TOTAL.set(0L);
+      FREEZE_CALLS.set(0L);
+      ACQ_TOTAL.set(0L);
+      ACQ_CALLS.set(0L);
 
       for (AtomicLong var3 : UP_H_TY) {
          var3.set(0L);
@@ -174,10 +187,12 @@ public final class DecoStats {
             )
             .concat(
                String.format(
-                  " freeze=%.2fms/%d batch=%.0fus snap-sec=%d/%.2fms blocks=%d snap-hm=%d planbio=%.2fms",
+                  " freeze=%.2fms/%d batch=%.0fus acq=%.2fms/%d snap-sec=%d/%.2fms blocks=%d snap-hm=%d planbio=%.2fms",
                   FREEZE_TOTAL.get() / 1000000.0,
                   FREEZE_CALLS.get(),
                   FREEZE_CALLS.get() > 0L ? (double)FREEZE_TOTAL.get() / FREEZE_CALLS.get() / 1000.0 : 0.0,
+                  ACQ_TOTAL.get() / 1000000.0,
+                  ACQ_CALLS.get(),
                   SNAP_SECTIONS.get(),
                   SNAP_SECTION_NS.get() / 1000000.0,
                   SNAP_SECTION_BLOCKS.get(),

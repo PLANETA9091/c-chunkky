@@ -51,6 +51,39 @@ static PROF_SOLIDR_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 static PROF_CHUNKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const PROF_EVERY: u64 = 16;
 
+// cont-175 batch-call economics (native side): where does decoRunBatch's wall
+// go INSIDE the call — lock wait, pre-run setup (run_pairs read + JniLevel::new
+// + ChunkLevel::new + array pins), the run_batch_core compute, and the total
+// wall. Printed every 200 calls; complements the Java-side [batch-kind] probe.
+static B_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_LOCK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_SETUP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_RUN_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_WALL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+#[inline]
+fn b_now() -> u64 {
+    B_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+fn b_tick(lock: u64, setup: u64, run: u64, wall: u64) {
+    B_LOCK_NS.fetch_add(lock, std::sync::atomic::Ordering::Relaxed);
+    B_SETUP_NS.fetch_add(setup, std::sync::atomic::Ordering::Relaxed);
+    B_RUN_NS.fetch_add(run, std::sync::atomic::Ordering::Relaxed);
+    B_WALL_NS.fetch_add(wall, std::sync::atomic::Ordering::Relaxed);
+    let n = B_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n % 200 == 0 {
+        let g = |c: &std::sync::atomic::AtomicU64| {
+            c.load(std::sync::atomic::Ordering::Relaxed) as f64
+        };
+        let w = g(&B_WALL_NS);
+        eprintln!(
+            "[crussty] [batch-t] n={} wall={:.1}ms (per call: wall={:.2}ms lock={:.3} setup={:.3} runs={:.2})",
+            n, w / 1e6, w / 1e6 / n as f64, g(&B_LOCK_NS) / 1e6 / n as f64,
+            g(&B_SETUP_NS) / 1e6 / n as f64, g(&B_RUN_NS) / 1e6 / n as f64,
+        );
+    }
+}
+
 static PROF_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 #[inline]
@@ -1553,6 +1586,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         return -1;
     }
     let tbl = *env;
+    let b_t0 = b_now();
     // cont-175: the sessions lock is held ONLY to resolve the ctx pointer —
     // the batch runs WITHOUT it (fill()'s stage B-263 pattern). Holding it
     // across the whole batch serialized every deco call against every other
@@ -1574,6 +1608,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         };
         std::ptr::from_ref(d)
     };
+    let b_t1 = b_now();
     let d: &crate::features_master::DecoCtx = unsafe { &*d_ptr };
     // ---- read the requested (step, gid) run pairs -------------------------
     let run_pairs: Vec<(usize, usize)> = unsafe {
@@ -1677,6 +1712,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         zoom_seed,
         &st_flags,
     );
+    let b_t2 = b_now();
     // ---- pin ops + per_run for the whole batch ---------------------------
     let ptr = ((*tbl).v1_2.GetPrimitiveArrayCritical)(env, out as jni_sys::jarray, std::ptr::null_mut());
     if ptr.is_null() {
@@ -1731,6 +1767,8 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
                 "deco: run_batch PANIC after {completed} runs / {written} ops (prefix valid, run skipped): {}",
                 panic_msg(&p)
             ));
+            let b_tp = b_now();
+            b_tick(b_t1 - b_t0, b_t2 - b_t1, b_tp - b_t2, b_tp - b_t0);
             return -2;
         }
     };
@@ -1765,6 +1803,8 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
             }
         }
     }
+    let b_t3 = b_now();
+    b_tick(b_t1 - b_t0, b_t2 - b_t1, b_t3 - b_t2, b_t3 - b_t0);
     res.ops_written as jint
 }
 

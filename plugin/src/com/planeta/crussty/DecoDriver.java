@@ -421,7 +421,12 @@ public final class DecoDriver extends BlockPopulator {
 
             this.REG.set(var6);
             ReentrantLock[] var29 = new ReentrantLock[1];
+            // cont-175: ctx-pool wait timer (outside recordChunk — the run
+            // walls never saw this; the wave-vs-calls-sum arithmetic needs it)
+            long varACQ0 = System.nanoTime();
             long var8 = CrusstyChunkGenerator.decoAcquire(var29);
+            DecoStats.ACQ_TOTAL.addAndGet(System.nanoTime() - varACQ0);
+            DecoStats.ACQ_CALLS.incrementAndGet();
             if (var8 != 0L) {
                try {
                   long var10 = System.nanoTime();
