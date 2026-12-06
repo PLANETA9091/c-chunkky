@@ -340,6 +340,56 @@ pub fn build_v263_stack(
     .ok()
 }
 
+/// A standalone Gen263State with the BRIDGE surface treatment (cont-175):
+/// the exact post-processing bridge_arm_material applies to the ctx's own
+/// state — the surface ids mapped over the bridge registry prefix (base 22 +
+/// surface states, first-appearance), the bandlands regenerated from
+/// root_factory(seed), the program compiled, the biome temps embedded. The
+/// deco window pool's states MUST carry this treatment: the terrain views
+/// they produce encode REGISTRY IDS, and a raw build_v263_stack state
+/// disagrees with the ctx on the surface mapping (measured: different view
+/// checksums -> 2x the deco op stream -> the material truth diverges).
+pub fn build_bridge_state(
+    seed: i64,
+    min_y: i32,
+    height: i32,
+    sea_level: i32,
+) -> Option<Gen263State> {
+    let (g, biomes, mut surface) = build_v263_stack(seed, min_y, height, sea_level)?;
+    if let Some(s) = surface.as_mut() {
+        let mut reg: Vec<String> = BASE_REGISTRY.iter().map(|x| x.to_string()).collect();
+        let mut ids = Vec::with_capacity(s.cfg.states.len());
+        for st_str in &s.cfg.states {
+            let base = st_str.split('[').next().unwrap_or(st_str);
+            let pos = reg
+                .iter()
+                .position(|n| n == base)
+                .unwrap_or_else(|| {
+                    reg.push(base.to_string());
+                    reg.len() - 1
+                });
+            ids.push(pos as u16);
+        }
+        s.cfg.ids = ids;
+        let factory = crate::surface::root_factory(seed);
+        s.cfg.bandlands = crate::surface::generate_bands(&s.cfg, &factory);
+        s.cfg.prog = crate::surface::compile_program(&s.cfg);
+        if let Some(b) = biomes.as_ref() {
+            let (temps, frozen) = embedded_biome_temps(&b.src.biome_names);
+            s.temps = temps;
+            s.frozen = frozen;
+        }
+    }
+    Some(Gen263State {
+        g,
+        marks: Vec::new(),
+        beard: Vec::new(),
+        ops: Vec::new(),
+        biomes,
+        surface,
+    })
+}
+
 /// Create a generator context for (seed, minY, height, seaLevel). Returns the
 /// ctx id (non-zero) or 0 on failure.
 pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
@@ -1244,7 +1294,7 @@ pub const BASE_REGISTRY: [&str; 22] = [
 /// the FROZEN temperature-modifier flag. A biome without an embedded json
 /// or without a "temperature" field gets the vanilla default 0.5 / not
 /// frozen, logged once (never silent).
-fn embedded_biome_temps(names: &[String]) -> (Vec<f32>, Vec<bool>) {
+pub(crate) fn embedded_biome_temps(names: &[String]) -> (Vec<f32>, Vec<bool>) {
     use crate::features_vanilla_data263::VANILLA_BIOMES_263;
     let mut temps = Vec::with_capacity(names.len());
     let mut frozen = Vec::with_capacity(names.len());
@@ -1372,6 +1422,9 @@ fn bridge_arm_material(id: i64) {
     if !deco_id_of.is_empty() {
         c.bridge_deco = Some(crate::bridge_deco::BridgeDeco::new(
             seed,
+            c.v263.as_ref().map(|v| v.g.min_y).unwrap_or(-64),
+            c.v263.as_ref().map(|v| v.g.height).unwrap_or(384),
+            c.v263.as_ref().map(|v| v.g.sea_level).unwrap_or(63),
             terrain_len,
             deco_id_of,
             id_map,

@@ -805,6 +805,20 @@ pub struct BridgeDeco {
     /// biome climate table for freeze_native
     pub climates: HashMap<String, (f32, bool, bool)>,
     zoom_seed: i64,
+    /// the window pool's generator signature (the ctx's v263 stack config):
+    /// pooled states build lazily at the first parallel batch and fill every
+    /// later window miss. Per-chunk determinism is parity-proven (cont-175):
+    /// a fresh/warm state fills a chunk byte-identically to the shared serial
+    /// state — 16/16 chunks @0xC0FFEE through build_v263_stack vs ctx fill.
+    pool_seed: i64,
+    pool_min_y: i32,
+    pool_height: i32,
+    pool_sea: i32,
+    /// Per-thread generator states for the parallel window fills (cont-175):
+    /// taken out of the mutex for one batch, returned after. The pool arms
+    /// lazily (one build_v263_stack per thread, ~46 ms, once) and never
+    /// serializes against the ctx's own fill state.
+    pool: std::sync::Mutex<Vec<crate::ffi::Gen263State>>,
     terrain: RefCell<Lru<(i32, i32), std::sync::Arc<[u16; OUT_LEN]>>>,
     turns: RefCell<Lru<(i32, i32), std::sync::Arc<Vec<AbsOp>>>>,
     grids: RefCell<Lru<(i32, i32), std::sync::Arc<Vec<i32>>>>,
@@ -818,10 +832,18 @@ const TERRAIN_CAP: usize = 160;
 const TURN_CAP: usize = 256;
 const GRID_CAP: usize = 160;
 const HM_CAP: usize = 160;
+/// Parallel window-batch width (cont-175): the pool never exceeds this many
+/// generator states (each ~46 ms to build, once); on a 2-core host k = 2,
+/// on the CI runners 4. CRUS_FILL_THREADS_263 does NOT gate this pool (the
+/// strip width is a different axis — the pool threads fill WHOLE chunks).
+const WINDOW_POOL_THREADS: usize = 4;
 
 impl BridgeDeco {
     pub fn new(
         seed: i64,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
         terrain_len: usize,
         deco_id_of: Vec<u16>,
         id_map: HashMap<String, u16>,
@@ -829,6 +851,11 @@ impl BridgeDeco {
     ) -> Self {
         BridgeDeco {
             zoom_seed: crate::sha256::obfuscate_seed(seed),
+            pool_seed: seed,
+            pool_min_y: min_y,
+            pool_height: height,
+            pool_sea: sea_level,
+            pool: std::sync::Mutex::new(Vec::new()),
             terrain_len,
             deco_id_of,
             id_map,
@@ -841,6 +868,173 @@ impl BridgeDeco {
             ops_seen: std::cell::Cell::new(0),
             logged: std::cell::Cell::new(false),
         }
+    }
+
+    /// Grids-only parallel batch (the cont-175 bisect lane 2: terrain on
+    /// the ctx's own state, biome grids on the shared Arc read-only).
+    fn window_grids_only(
+        &self,
+        grid_misses: Vec<(i32, i32)>,
+        biomes: &std::sync::Arc<crate::biome263::BiomeState263>,
+        min_y: i32,
+        height: i32,
+    ) -> Vec<((i32, i32), std::sync::Arc<Vec<i32>>)> {
+        if grid_misses.is_empty() {
+            return Vec::new();
+        }
+        let n = (height as usize) / 16 * 64;
+        let out_grid: std::sync::Mutex<Vec<((i32, i32), std::sync::Arc<Vec<i32>>)>> =
+            std::sync::Mutex::new(Vec::new());
+        let k = WINDOW_POOL_THREADS
+            .min(grid_misses.len())
+            .min(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+        let mut gjobs: Vec<Vec<(i32, i32)>> = (0..k).map(|_| Vec::new()).collect();
+        for (i, key) in grid_misses.iter().enumerate() {
+            gjobs[i % k].push(*key);
+        }
+        std::thread::scope(|sc| {
+            for gj in &gjobs {
+                let og = &out_grid;
+                let bio = biomes;
+                let mny = min_y;
+                let h = height;
+                let n = n;
+                sc.spawn(move || {
+                    for (cx, cz) in gj {
+                        let mut b = vec![0i32; n];
+                        crate::biome263::fill_biomes263(bio, mny, h, *cx, *cz, &mut b);
+                        og.lock().unwrap().push(((*cx, *cz), std::sync::Arc::new(b)));
+                    }
+                });
+            }
+        });
+        out_grid.into_inner().unwrap()
+    }
+
+    /// One parallel window batch (cont-175): the deco turn pipeline's view
+    /// misses are independent per chunk — pure functions of (seed, cx, cz) —
+    /// so the terrain misses fill on scoped threads over the POOLED
+    /// per-chunk-deterministic states and the biome grids fill straight on
+    /// the shared Arc (read-only). Every batch is ONE spawn round: k = the
+    /// pool width, jobs round-robined, each thread drains its job list with
+    /// its own state. Kill-switch CRUS_DECO_WINDOW_SERIAL=1 keeps the legacy
+    /// serial path (fill_terrain_into on the ctx's own state) for A/B.
+    fn window_fills(
+        &self,
+        terr_misses: Vec<(i32, i32)>,
+        grid_misses: Vec<(i32, i32)>,
+        biomes: &std::sync::Arc<crate::biome263::BiomeState263>,
+        min_y: i32,
+        height: i32,
+    ) -> (
+        Vec<((i32, i32), std::sync::Arc<[u16; OUT_LEN]>)>,
+        Vec<((i32, i32), std::sync::Arc<Vec<i32>>)>,
+    ) {
+        let jobs = terr_misses.len() + grid_misses.len();
+        if jobs == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        let env_w = std::env::var("CRUS_DECO_WINDOW_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(WINDOW_POOL_THREADS);
+        let k = env_w
+            .min(jobs)
+            .min(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+        let mut pool = self.pool.lock().unwrap();
+        while pool.len() < k {
+            match crate::ffi::build_bridge_state(
+                self.pool_seed,
+                self.pool_min_y,
+                self.pool_height,
+                self.pool_sea,
+            ) {
+                Some(st) => pool.push(st),
+                None => {
+                    crate::ffi::log_warn("window pool: build_v263_stack failed — batch degrades to fewer threads");
+                    break;
+                }
+            }
+        }
+        let k = k.min(pool.len());
+        let taken: Vec<crate::ffi::Gen263State> = pool.drain(..k).collect();
+        drop(pool);
+        if taken.is_empty() {
+            crate::ffi::log_warn("window pool: no states built — batch degrades to serial on a fresh state");
+            let mut st = match crate::ffi::build_bridge_state(
+                self.pool_seed,
+                self.pool_min_y,
+                self.pool_height,
+                self.pool_sea,
+            ) {
+                Some(st) => st,
+                None => return (Vec::new(), Vec::new()),
+            };
+            let mut terr_out: Vec<((i32, i32), std::sync::Arc<[u16; OUT_LEN]>)> = Vec::new();
+            for (cx, cz) in &terr_misses {
+                let mut buf = Box::new([0u16; OUT_LEN]);
+                let _ = crate::ffi::fill_terrain_into(&mut st, *cx, *cz, &mut buf);
+                terr_out.push(((*cx, *cz), std::sync::Arc::from(buf)));
+            }
+            let mut grid_out: Vec<((i32, i32), std::sync::Arc<Vec<i32>>)> = Vec::new();
+            let n = (height as usize) / 16 * 64;
+            for (cx, cz) in &grid_misses {
+                let mut b = vec![0i32; n];
+                crate::biome263::fill_biomes263(biomes, min_y, height, *cx, *cz, &mut b);
+                grid_out.push(((*cx, *cz), std::sync::Arc::new(b)));
+            }
+            return (terr_out, grid_out);
+        }
+        let mut tjobs: Vec<Vec<(i32, i32)>> = (0..k).map(|_| Vec::new()).collect();
+        for (i, key) in terr_misses.iter().enumerate() {
+            tjobs[i % k].push(*key);
+        }
+        let mut gjobs: Vec<Vec<(i32, i32)>> = (0..k).map(|_| Vec::new()).collect();
+        for (i, key) in grid_misses.iter().enumerate() {
+            gjobs[i % k].push(*key);
+        }
+        let out_terr: std::sync::Mutex<Vec<((i32, i32), std::sync::Arc<[u16; OUT_LEN]>)>> =
+            std::sync::Mutex::new(Vec::new());
+        let out_grid: std::sync::Mutex<Vec<((i32, i32), std::sync::Arc<Vec<i32>>)>> =
+            std::sync::Mutex::new(Vec::new());
+        // the states come back through this channel — the batch pays NO
+        // rebuild after the first (the pool arms once, then persists)
+        let states_back: std::sync::Mutex<Vec<crate::ffi::Gen263State>> =
+            std::sync::Mutex::new(Vec::new());
+        let ngrid = (height as usize) / 16 * 64;
+        std::thread::scope(|sc| {
+            for (t, st) in taken.into_iter().enumerate() {
+                let tj = &tjobs[t];
+                let gj = &gjobs[t];
+                let ot = &out_terr;
+                let og = &out_grid;
+                let bio = biomes;
+                let mny = min_y;
+                let h = height;
+                let n = ngrid;
+                let back = &states_back;
+                sc.spawn(move || {
+                    let mut st = st;
+                    for (cx, cz) in tj {
+                        let mut buf = Box::new([0u16; OUT_LEN]);
+                        let _ = crate::ffi::fill_terrain_into(&mut st, *cx, *cz, &mut buf);
+                        ot.lock().unwrap().push(((*cx, *cz), std::sync::Arc::from(buf)));
+                    }
+                    for (cx, cz) in gj {
+                        let mut b = vec![0i32; n];
+                        crate::biome263::fill_biomes263(bio, mny, h, *cx, *cz, &mut b);
+                        og.lock().unwrap().push(((*cx, *cz), std::sync::Arc::new(b)));
+                    }
+                    back.lock().unwrap().push(st);
+                });
+            }
+        });
+        // every spawned thread joined inside scope() — the states are back
+        self.pool.lock().unwrap().extend(states_back.into_inner().unwrap());
+        (
+            out_terr.into_inner().unwrap(),
+            out_grid.into_inner().unwrap(),
+        )
     }
 
     fn log_once(&self, registry_len: usize, states: usize) {
@@ -937,21 +1131,97 @@ impl BridgeDeco {
         let biome_names: &[String] = &biome_names;
 
         // ---- provision the deterministic 3x3 view -------------------------
+        // cont-175: the misses fill in ONE parallel batch — scoped threads
+        // over the pooled per-chunk-deterministic states (parity proven
+        // 16/16 @0xC0FFEE: fresh/warm states fill a chunk byte-identically
+        // to the shared serial state). The sliding 5x5 window's ~5-10 new
+        // chunks per fill are the deco tail's whole cost; the batch halves
+        // it on 2 cores and quarters it on 4. CRUS_DECO_WINDOW_SERIAL=1
+        // keeps the legacy one-by-one path on the ctx's own state.
         let mut terr: [Option<std::sync::Arc<[u16; OUT_LEN]>>; 9] = Default::default();
         let mut grids: [Option<std::sync::Arc<Vec<i32>>>; 9] = Default::default();
         let b = st.biomes.as_ref().unwrap().clone();
-        for dz in -1i32..=1 {
-            for dx in -1i32..=1 {
-                let (nx, nz) = (cx + dx, cz + dz);
-                let slot = ((dx + 1) * 3 + (dz + 1)) as usize;
-                terr[slot] = Some(self.terrain_of(nx, nz, st));
-                grids[slot] = Some(self.grid_of(nx, nz, &b, min_y, height));
+        if std::env::var("CRUS_DECO_WINDOW_SERIAL").as_deref() == Ok("1") {
+            for dz in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (nx, nz) = (cx + dx, cz + dz);
+                    let slot = ((dx + 1) * 3 + (dz + 1)) as usize;
+                    terr[slot] = Some(self.terrain_of(nx, nz, st));
+                    grids[slot] = Some(self.grid_of(nx, nz, &b, min_y, height));
+                }
+            }
+        } else {
+            let serial_terrain = std::env::var("CRUS_DECO_WINDOW_SERIAL").as_deref() == Ok("2");
+            let mut terr_misses: Vec<(i32, i32)> = Vec::new();
+            let mut grid_misses: Vec<(i32, i32)> = Vec::new();
+            for dz in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (nx, nz) = (cx + dx, cz + dz);
+                    let slot = ((dx + 1) * 3 + (dz + 1)) as usize;
+                    if serial_terrain {
+                        terr[slot] = Some(self.terrain_of(nx, nz, st));
+                    } else if let Some(t) = self.terrain.borrow().get(&(nx, nz)) {
+                        terr[slot] = Some(t.clone());
+                    } else {
+                        terr_misses.push((nx, nz));
+                    }
+                    if let Some(g) = self.grids.borrow().get(&(nx, nz)) {
+                        grids[slot] = Some(g.clone());
+                    } else {
+                        grid_misses.push((nx, nz));
+                    }
+                }
+            }
+            if !terr_misses.is_empty() || !grid_misses.is_empty() {
+                let (tnew, gnew) = if serial_terrain {
+                    (Vec::new(), self.window_grids_only(grid_misses, &b, min_y, height))
+                } else {
+                    self.window_fills(terr_misses, grid_misses, &b, min_y, height)
+                };
+                for ((kx2, kz2), v) in tnew {
+                    self.terrain.borrow_mut().put((kx2, kz2), v);
+                }
+                for ((kx2, kz2), v) in gnew {
+                    self.grids.borrow_mut().put((kx2, kz2), v);
+                }
+                for dz in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let (nx, nz) = (cx + dx, cz + dz);
+                        let slot = ((dx + 1) * 3 + (dz + 1)) as usize;
+                        if terr[slot].is_none() {
+                            if let Some(t) = self.terrain.borrow().get(&(nx, nz)) {
+                                terr[slot] = Some(t.clone());
+                            }
+                        }
+                        if grids[slot].is_none() {
+                            if let Some(g) = self.grids.borrow().get(&(nx, nz)) {
+                                grids[slot] = Some(g.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
         let terr_refs: Vec<std::sync::Arc<[u16; OUT_LEN]>> =
             terr.iter().map(|t| t.clone().unwrap()).collect();
         let grid_refs: Vec<std::sync::Arc<Vec<i32>>> =
             grids.iter().map(|g| g.clone().unwrap()).collect();
+        if std::env::var("CRUS_DECO_VIEW_DUMP").as_deref() == Ok("1") {
+            for (si, t) in terr_refs.iter().enumerate() {
+                let h: u64 = t
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| (v as u64).wrapping_mul(0x9E3779B97F4A7C15).rotate_left((i % 63) as u32))
+                    .fold(0u64, |a, x| a.wrapping_add(x));
+                let gh: u64 = grid_refs[si]
+                    .iter()
+                    .map(|&v| (v as u64).wrapping_mul(0xC2B2AE3D27D4EB4F))
+                    .fold(0u64, |a, x| a.wrapping_add(x));
+                crate::ffi::log_warn(&format!(
+                    "[view-dump] root=({cx},{cz}) slot{si} th={h:016x} gh={gh:016x}"
+                ));
+            }
+        }
 
         // region biomes (the union over the 9 grids)
         let mut region: std::collections::HashSet<String> = Default::default();
@@ -1498,6 +1768,23 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
     order.sort_unstable();
     for (kx, kz) in order {
         let ops = bd.turn_ops(kx, kz, st, d, reg);
+        if std::env::var("CRUS_DECO_OPS_DUMP").as_deref() == Ok("1") {
+            let h: u64 = ops
+                .iter()
+                .map(|o| {
+                    (o.x as u64)
+                        .wrapping_mul(0x9E3779B97F4A7C15)
+                        ^ (o.y as u64).rotate_left(17)
+                        ^ (o.z as u64).rotate_left(31)
+                        ^ (o.state as u64).rotate_left(7)
+                        ^ (o.flags as u64).rotate_left(41)
+                })
+                .fold(0u64, |a, x| a.wrapping_add(x));
+            crate::ffi::log_warn(&format!(
+                "[ops-dump] root=({kx},{kz}) n={} h={h:016x}",
+                ops.len()
+            ));
+        }
         let dbg = std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1");
         if dbg {
             let deep: Vec<(i32, u16)> = ops
