@@ -658,7 +658,10 @@ pub static JP_MATERIAL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 pub static JP_SELECT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_PAR_PLANES_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_PAR_STRIPS_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static JP_TREE_EVAL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// cont-175: JP_TREE_EVAL_NS removed (declared cont-142, never incremented —
+// its load sat in the snapshot's `taken` numerator slot and printed 0.00 for
+// every readout, which fed the "row4 never arms in-window" misattribution).
+// JP_TREE_SKIPPED is live (slice y-const group skips in slice_eval batch loop).
 pub static JP_TREE_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_COL_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static JP_COL_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -708,11 +711,18 @@ pub fn reset_jni_prof() {
     JP_MATERIAL_NS.store(0, Relaxed);
     JP_SELECT_NS.store(0, Relaxed);
     JP_PAR_PLANES_NS.store(0, Relaxed);
-    JP_TREE_EVAL_NS.store(0, Relaxed);
     JP_TREE_SKIPPED.store(0, Relaxed);
     JP_PAR_STRIPS_NS.store(0, Relaxed);
     JP_COL_HITS.store(0, Relaxed);
     JP_COL_MISSES.store(0, Relaxed);
+    // cont-175: the row4 split counters MUST reset with the window (they were
+    // cumulative-since-load: `crusgenstats reset` zeroed JP_* but left MT_ROW4_*/
+    // MT_FB_ROWS polluted by warmup+margin fills — the second half of the
+    // "row4 taken=0/0" misattribution).
+    MT_ROW4_NS.store(0, Relaxed);
+    MT_ROW4_ROWS.store(0, Relaxed);
+    MT_ROW4_TAKEN.store(0, Relaxed);
+    MT_FB_ROWS.store(0, Relaxed);
 }
 
 /// Compact one-line snapshot for the plugin stats command.
@@ -720,8 +730,14 @@ pub fn jni_prof_snapshot() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let n = JP_FILLS.load(Relaxed).max(1) as f64;
     let f = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed) as f64 / n / 1e6;
+    // cont-175: arg order was SHIFTED vs the format string since cont-142 —
+    // `taken={}/{}` printed the dead JP_TREE_EVAL_NS / JP_TREE_SKIPPED while the
+    // real MT_ROW4_TAKEN/MT_ROW4_ROWS landed under `teval=`/`tskip=` (and the
+    // taken-count was formatted as ms). Readouts quoting `taken=0/0` were
+    // misattributed; now taken={taken}/{rows} + fb={fallback rows} carry the
+    // actual material_row4 split.
     format!(
-        "jni_prof[fills={} wall={:.2}ms slice={:.2} cellfill={:.2} material={:.2} select={:.2} par_planes={:.2} par_strips={:.2} colh={} colm={} lanes={} row4={:.2}ms taken={}/{} teval={:.2} tskip={}]",
+        "jni_prof[fills={} wall={:.2}ms slice={:.2} cellfill={:.2} material={:.2} select={:.2} par_planes={:.2} par_strips={:.2} colh={} colm={} lanes={} row4={:.2}ms taken={}/{} fb={} tskip={}]",
         JP_FILLS.load(Relaxed),
         f(&JP_WALL_NS),
         f(&JP_SLICE_NS),
@@ -734,10 +750,10 @@ pub fn jni_prof_snapshot() -> String {
         JP_COL_MISSES.load(Relaxed),
         SLICE_LANES.load(Relaxed),
         MT_ROW4_NS.load(Relaxed) as f64 / 1e6,
-        JP_TREE_EVAL_NS.load(Relaxed) as f64 / 1e6,
-        JP_TREE_SKIPPED.load(Relaxed),
         MT_ROW4_TAKEN.load(Relaxed),
         MT_ROW4_ROWS.load(Relaxed),
+        MT_FB_ROWS.load(Relaxed),
+        JP_TREE_SKIPPED.load(Relaxed),
     ) + &format!(
         " pack[{}ch wall={:.2}ms fail={}]",
         crate::pack::PACK_CHUNKS.load(Relaxed),

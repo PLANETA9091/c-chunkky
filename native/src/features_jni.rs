@@ -1553,11 +1553,28 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         return -1;
     }
     let tbl = *env;
-    let guard = sessions_lock();
-    let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
-        .and_then(|c| c.deco.as_ref()) else {
-        return -1;
+    // cont-175: the sessions lock is held ONLY to resolve the ctx pointer —
+    // the batch runs WITHOUT it (fill()'s stage B-263 pattern). Holding it
+    // across the whole batch serialized every deco call against every other
+    // ctx's JNI work: on the 2-core box the lock holder gets preempted by
+    // the CPU-heavy fill workers, stretching ~1.5ms of native compute into
+    // ~23ms of wall per body call, and the serialized chain reproduced the
+    // window's FEATURES wave wall 1:1 (484 x ~32ms = 15.4s vs the measured
+    // 15.68s wave — the [batch-kind] probe + [run-prof] native= split pinned
+    // it). Safety: the fill() protocol verbatim — Box<Ctx> heap stability
+    // (map rehash cannot dangle the pointer) + Java-side per-ctx exclusivity
+    // (the deco pool locks serialize calls per ctx). No native re-entry can
+    // happen inside a batch (delegates/freezes are boundaries; the level
+    // upcalls resolve to pure Java).
+    let d_ptr: *const crate::features_master::DecoCtx = {
+        let guard = sessions_lock();
+        let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
+            .and_then(|c| c.deco.as_ref()) else {
+            return -1;
+        };
+        std::ptr::from_ref(d)
     };
+    let d: &crate::features_master::DecoCtx = unsafe { &*d_ptr };
     // ---- read the requested (step, gid) run pairs -------------------------
     let run_pairs: Vec<(usize, usize)> = unsafe {
         let rlen = ((*tbl).v1_1.GetArrayLength)(env, runs as jni_sys::jarray) as usize;

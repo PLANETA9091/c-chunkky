@@ -701,6 +701,12 @@ public final class DecoDriver extends BlockPopulator {
             var16 += var26;
             DecoStats.S1_BATCHES.incrementAndGet();
             DecoStats.S1_BATCH_RUNS.addAndGet(var28);
+            // cont-175: per-kind batch wall (the honest per-call economics —
+            // batchWall/n dilution in RUN_BY_NAME hides boundary-led calls)
+            long[] var45k = DecoStats.BATCH_BY_KIND.computeIfAbsent(var29, k0 -> new long[3]);
+            var45k[0] += var26;
+            var45k[1] += 1;
+            var45k[2] += var28;
             long var31 = System.nanoTime();
             int var33 = 0;
             boolean var34 = var28 == 0 && var30 > 0;

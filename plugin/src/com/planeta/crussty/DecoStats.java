@@ -57,6 +57,15 @@ public final class DecoStats {
    static final AtomicLong BIOMECHK_LOG = new AtomicLong();
    static final AtomicLong S1_BATCHES = new AtomicLong();
    static final AtomicLong S1_BATCH_RUNS = new AtomicLong();
+   // cont-175: per-boundary-kind batch wall (RUN_TOTAL split by the batch's
+   // stop reason: 0=END, 1=DELEGATE, 2=FREEZE, 3=FULL, 4=panic). The old
+   // RUN_BY_NAME attribution divides each batch wall evenly over its runs
+   // (batchWall/n), so the boundary-led call's whole wall lands under its
+   // FIRST feature's name — cont-174's "freeze_top_layer=3.4ms/ch" readout
+   // carried the freeze-led CALL wall (incl. the expensive runs after it),
+   // not the freeze feature cost. KIND wall/calls/runs give the honest
+   // per-call economics: wall(kind)/calls(kind) vs wall(END)/calls(END).
+   static final java.util.concurrent.ConcurrentHashMap<Integer, long[]> BATCH_BY_KIND = new java.util.concurrent.ConcurrentHashMap<>();
 
    static void surviveSample(String var0, boolean var1, String var2) {
       SURVIVE_HIST.computeIfAbsent(var0, var0x -> new long[2])[0]++;
@@ -115,6 +124,7 @@ public final class DecoStats {
       STRUCT_START_CALLS.set(0L);
       S1_BATCHES.set(0L);
       S1_BATCH_RUNS.set(0L);
+      BATCH_BY_KIND.clear();
       Arrays.fill(NANOS, 0L);
    }
 
@@ -206,8 +216,29 @@ public final class DecoStats {
             var1.append(String.format(" %s=%.2fms(%d)", var3.getKey(), var3.getValue()[0] / 1000000.0, var3.getValue()[1]));
          }
 
+         var1.append(batchKinds());
          return var1.toString();
       }
+   }
+
+   // cont-175: per-kind batch call economics (wall in ms / calls / runs).
+   // kind 0 END = full-plan calls; kind 2 FREEZE = the calls that START at a
+   // freeze_top_layer boundary (the "freeze-led" calls whose wall the old
+   // run-top averaged under the freeze feature's name).
+   static String batchKinds() {
+      if (BATCH_BY_KIND.isEmpty()) {
+         return "";
+      }
+      String[] names = {"END", "DELEG", "FREEZE", "FULL", "PANIC"};
+      StringBuilder s = new StringBuilder(" | [batch-kind]");
+      for (int k = 0; k <= 4; k++) {
+         long[] v = BATCH_BY_KIND.get(k);
+         if (v == null) {
+            continue;
+         }
+         s.append(String.format(" %s=%.1fms/%d/%d", names[k], v[0] / 1000000.0, v[1], v[2]));
+      }
+      return s.toString();
    }
 
    static String delegateNames() {
