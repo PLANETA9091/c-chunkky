@@ -51,7 +51,9 @@
 - **Артефакты**: download/ прежние (cont-177); instrumentation в jar
   (68dcd39e) — DecoStats struct-split расширён pre=N/catch; legs:
   /home/z/my-project/leg179_{base,wt2,wt2b,wt2c,wt8b}.out.
-- **CI-вердикт cont-179**: pending (см. worklog/commit).
+- **CI-вердикт cont-179**: ран 47912027210 (ee9d9bfa) — native/plugin/integration
+  все SUCCESS — полный зелёный. Дополнительно закрыт давний хвост: ae99885f
+  (cont-178 verdict) — ран 47871008353 SUCCESS.
 - NEXT (cont-180): run-фаза — ore-семья (batched ore lanes уже есть, смотреть
   [ore-prof]) и nsrow-остаток (unc 2286 + ns 33845 bail-классификация);
   abort-филлы: перепроверить FINDING #7 на Paper 26.3 (возможно, дешёвый

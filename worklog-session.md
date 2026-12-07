@@ -10021,6 +10021,9 @@ VM-диспетч) + deco blend 0.24ms/fill.
   плагина — «пустая deco-строка» = format-exception в dump; искать сначала
   там. RCON-ответы >4KB режутся сервером — гнать stats через head -4 логов
   НЕЛЬЗЯ (rcon только), но дрейн-таймаут должен > времени сборки строки.
+### cont-179 CI-вердикт
+- Ран 47912027210 (ee9d9bfa): native/plugin/integration — все SUCCESS (полный
+  зелёный). ae99885f (cont-178) — ран 47871008353 тоже SUCCESS.
 ### NEXT (cont-180)
 - run-фаза: [ore-prof] split, ore-семья ~13/fill × 175us; nsrow-остаток
   (unc 2286 + ns 33845) bail-классификация.
