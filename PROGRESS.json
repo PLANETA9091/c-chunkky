@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-06T21:55+00:00",
+ "updated": "2026-12-07T16:05+00:00",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -794,28 +794,20 @@
   }
  ],
  "latest": {
-  "cont": "cont-175",
-  "commits": [
-   "a00676d5",
-   "10f2eeca",
-   "3e2a9e56",
-   "f38d3d93"
+  "cont": 178,
+  "verdict": "nsrow_batched e2e WALL-NEUTRAL (2 ABAB pairs, both JVMs, d ~ +0.5 ms/ch in noise); default CRUS_NSROW=1 kept",
+  "harness_fixes": [
+   "stale run.out race (': > run.out' before boot loop)",
+   "level-name=world pin (ab263_ci vanilla lane dirt)"
   ],
-  "ci": "a00676d5 SUCCESS (native/plugin/integration); diagnostics commits in flight",
-  "lever": "decoRunBatch released the global sessions lock (fill stage B-263 pattern): window wall 16.97s -> 10.73s (-37%), e2e 14.20 -> 10.18 ms/ch same-box adjacent legs; FEATURES wave -5.4s; [batch-kind] END-kind calls -39x (4330ms/484 -> 110ms/484)",
-  "truth_recovery": [
-   "jni_prof arg-shift since cont-142: taken= printed dead JP_TREE_EVAL_NS; real MT_ROW4 counters were under teval=/tskip= — row4 WAS armed (83.8% taken in-window, fb=633k mixed-sign rows)",
-   "reset_jni_prof now zeroes MT_ROW4_*/MT_FB_ROWS (window-scoped)",
-   "freeze_top_layer 3.4ms/ch was the freeze-led CALL wall (batchWall/n dilution), not the feature cost (~56-88us/run); [batch-kind] probe added",
-   "DecoStats.reset never zeroed FREEZE_*/UP_FREEZE — closed"
-  ],
-  "next_front": {
-   "cont-176": "native state mirror for the JNI deco lane (state_full upcalls = 50-70% of native deco compute, ~1.9-2k calls/chunk; mat3 bridge tables exist, ChunkLevel must serve them to the JNI lane)",
-   "also": "canyon cliff runs 21-31ms each (biome-limited); decoAcquire wait 19ms/ch (lanes x wall bound); decoRunFeature fallback lane still holds the lock (inactive in prod)"
-  },
-  "artifacts": "leg logs /home/z/my-project/leg175{a,b,c,d}.out (sandbox-local); probe data reproduced in STATUS.md/worklog"
+  "box": "absolute level 19-21 ms/ch this session vs 9-10 at cont-177 = box property after resync (not JVM)",
+  "next": [
+   "batched ns residual fb=36131 (unc 2286 + ns 33845) bail classification",
+   "FREEZE-kind walls 8-9ms/call (batch covers 433/22724)",
+   "acq-wait 3.9-5.5ms/fill vs pool width"
+  ]
  },
- "cont": 176,
+ "cont": 178,
  "cont_progress": [
   {
    "cont": 177,
@@ -823,6 +815,17 @@
    "title": "row4 fbwhy split + nsrow_batched (unc/ns rows -> row-organized per-lane aquifer), CI verdicts, canyon/lane verdicts",
    "parity": "golden BIT-EXACT x3 builds + 16-chunk fill A/B identical (blocks+marks) + 116/116 lib + SIMD 0/25",
    "measure": "fb 633472->36131 (-94.3%), taken 83.84->99.08%; e2e within box noise (B 9.08 / C 9.51 / D 10.13; deco_tail 3342/2819/3137) - ABAB pair pending",
+   "artifacts": [
+    "download/libcrussty_chunkgen_cont177.so",
+    "download/CrusstyGen_cont177.jar"
+   ]
+  },
+  {
+   "cont": 178,
+   "date": "2026-12-07",
+   "title": "ABAB verdict nsrow_batched (wall-neutral, 2 JVM-matched pairs), sandbox resync #11, harness fixes (stale run.out race, level-name pin), Debian JVM canonical restore",
+   "parity": "no native changes; nsrow BIT-EXACT from cont-177 re-confirmed by df263golden OK (432 points / 7882 samples) on the rebuilt .so",
+   "measure": "pair1 Temurin: legacy 20.12 vs nsrow 20.72 ms/ch (d +0.60); pair2 Debian-canonical: legacy 20.82 vs nsrow 21.33 (d +0.51) - both inside +/-0.5-1.0 box noise; CRUS_NSROW=1 default kept",
    "artifacts": [
     "download/libcrussty_chunkgen_cont177.so",
     "download/CrusstyGen_cont177.jar"

@@ -1,3 +1,51 @@
+## cont-178 (2026-12-07): ABAB-вердикт nsrow_batched — WALL-NEUTRAL в шуме бокса; полный ресинк песочницы (#11) + два harness-фикса
+- **ВЕРДИКТ (закрывает pending cont-177 «ABAB pair pending»)**: nsrow_batched
+  (CRUS_NSROW=1, дефолт) — e2e WALL-NEUTRAL в шуме бокса на ДВУХ ABAB-парах
+  (576-чанковое окно SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 CI=1 SETTLE=3 PROF=1 RP=1,
+  один .so+jar, свежий мир на ногу):
+  - пара 1 (Temurin 25.0.5+8): legacy 20.12 ms/ch (A1 12.096s, A2 11.079s) vs
+    nsrow 20.72 (B1 12.334s, B2 11.533s) → Δ +0.60 ms/ch (+3.0%);
+  - пара 2 (каноничная Debian JVM 25.0.5.1+2-deb13u1): legacy 20.82 (A1d 11.679s,
+    A2d 12.301s) vs nsrow 21.33 (B1d 12.757s, B2d 11.812s) → Δ +0.51 (+2.5%);
+  - обе дельты внутри задокументированного шума бокса ±0.5-1.0 ms/ch; знак
+    совпадает (+0.5 намёк на микродорогу nsrow-реплики на этом профиле окна),
+    паритет nsrow — BIT-EXACT (cont-177: golden ×3 сборки, 16-чанк A/B
+    identical, 116/116 lib), CI зелёный (47706874601). Дефолт CRUS_NSROW=1
+    ОСТАВЛЕН: −94.3% fb-строк (633472→36131) + точный verdict/pressure/marks/ore
+    chain без per-block bail; e2e-цена = ноль в шуме.
+- **РЕСИНК #11 (полный wipe $HOME-слоя)**: tools/ + server263/ + артефакты
+  download/ исчезли, канон переклонён. Восстановлено: rustup 1.100.1 в
+  /home/z/my-project/tools (RUSTUP_HOME/CARGO_HOME по env.sh), paper.jar build
+  222 (sha256 OK), patchonly-экстракт, plugin jar (md5 ae8753c4, из HEAD),
+  probe263 (66dd1af3), .so (fat LTO, 8.78MB, df263golden OK 432/7882).
+  Registry-кверк Recovery #10 воспроизвёлся (jni-sys "path source" при битом
+  extracted-dir) — лечится wipe registry/src, задокументировано.
+- **Debian JVM как каноничная**: старый канон `jdk-25.0.5.1+2` — это Debian
+  сборка `25.0.5.1+2-1-deb13u1-Debian` (не Temurin). Без root восстановлена из
+  security-пула deb-пакетов (dpkg -x) в tools/jdk-25.0.5.1+2; Debian шипит
+  conf/* симлинками в /etc/java-25-openjdk (в sandbox нет) — новые скрипты
+  scripts/fix_jdk_deb_conf.sh + /home/z/my-project/scripts/fix_jdk_deb_conf.sh
+  материализуют 94 симлинка из /etc-экстрактов deb. JVM-сравнение: legacy-ноги
+  Temurin 20.12 vs Debian 20.82 ms/ch — эквивалентны (в шуме), пары считаются
+  раздельно.
+- **HARNESS FIX 1 — stale run.out race**: e2e_honest_window.sh объявляла
+  "boot Done=1 after 1s" — Done-grep попадал в СТАРЫЙ run.out до трекации
+  новым JVM-процессом; окно мерилось на недобутившемся сервере (legs A1/B1
+  первого прогона: 124s wall, inside=0, packs=none). Фикс: `: > run.out` до
+  бут-цикла.
+- **HARNESS FIX 2 — level-name pin**: ab263_ci vanilla-нога оставляет
+  level-name=vanilla в server.properties; honest window тогда меряет
+  pack-less vanilla-мир (ctx pool packs=none, waves2 «vanilla rect»). Фикс:
+  sed-пин level-name=world рядом с пином rcon.port (защита от грязного
+  трекед-конфига). packs=1835/assets hash 1545981665 подтверждён на всех
+  чистых ногах.
+- **Абсолютный уровень бокса**: 19-21 ms/ch против 9-10 у cont-177 — свойство
+  бокса (ресинк, не JVM — Debian-пара показала то же). Вердикты — только
+  in-box дельты (семантика Recovery #5).
+- NEXT (cont-179): batched ns-остаток fb=36131 (unc 2286 + ns 33845) —
+  классификация bail-мест; FREEZE-kind стены (8-9ms/call, batch покрывает
+  433/22724); acq-wait 3.9-5.5ms/fill vs pool width.
+
 # STATUS — 1ms e2e chunk-gen campaign (Paper 26.3, native Rust takeover)
 
 ## cont-176 (2026-12-06): state_full/state_name JNI-upcalls → snap-палитра (v2 payload с полными строками) — deco mean −46%, upcalls 23-32k/16ч → 0; control-эксперимент: полносерверный region-diff НЕВАЛИДЕН как parity-гейт (мир недетерминирован между бутами)

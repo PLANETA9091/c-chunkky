@@ -20,6 +20,10 @@ pkill -9 -f "paper.jar nogui" 2>/dev/null; sleep 2
 # seed) — the honest-window cycle pins ITS port so the rcon lane always
 # answers 25576 regardless of what ran before.
 sed -i 's/^rcon\.port=.*/rcon.port=25576/' server.properties
+# cont-178: pin the level name too — an ab263_ci vanilla lane leaves
+# level-name=vanilla behind and the honest window then measures the wrong
+# (pack-less) world: ctx pool boots packs=none, waves2 logs "vanilla rect".
+sed -i 's/^level-name=.*/level-name=world/' server.properties
 # cont-167 cold-regime measurement config (disclosed): watchdog off (26.3
 # WatchdogThread burns 35-46% of wall sampling stalled main on 2 cores;
 # kill-switch = -Ddisable.watchdog + spigot timeout-time 0).
@@ -40,6 +44,12 @@ PGEN_YML=config/paper-global.yml
 rm -f run.in; mkfifo run.in
 ( sleep 28800 > run.in ) >/dev/null 2>&1 &
 echo $! > fifo.pid
+# cont-178: truncate run.out BEFORE the boot loop — the setsid java truncates
+# run.out only when the JVM actually opens the stream (ms later); without this
+# the Done-grep races the stale log of the previous leg/boot and declares
+# "boot Done=1 after 1s" while the server is still booting (measured A1 leg:
+# window raced an unbolted server, inside=0, packs=none).
+: > run.out
 
 # NOTE: env vars must stay on the SAME continuation block as setsid (a blank
 # line after a backslash ends the command and the vars never reach java).

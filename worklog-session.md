@@ -9938,3 +9938,55 @@ VM-диспетч) + deco blend 0.24ms/fill.
 ### cont-177 CI-вердикт
 - Ран 47706874601 (973e9788): native SUCCESS, plugin SUCCESS, integration SUCCESS — полный
   зелёный, nsrow_batched + fbwhy прошли все CI-гейты (включая fill263golden static oracle).
+
+### cont-178 (2026-12-07, sandbox #11): ABAB-вердикт nsrow, полный ресинк, два harness-фикса
+- Ресинк #11: wipe всего $HOME-слоя (tools/, server263/, download/, c-faster/).
+  Канон переклонён; восстановлены rustup (tools/, env.sh-лейаут), paper.jar 222
+  (sha256 f649771a OK), patchonly, plugin (ae8753c4), probe (66dd1af3), .so
+  (fat LTO 8.78MB; df263golden OK 432 точек / 7882 сэмплов — как cont-174).
+  Registry-кверк Recovery #10 (jni-sys "path source") повторился — wipe
+  registry/src вылечил.
+- JVM-детектив: каноничный `jdk-25.0.5.1+2` — Debian сборка, не Temurin.
+  Восстановлена без root: deb из security-пула, dpkg -x в tools/, 97 симлинков
+  conf/* → /etc/java-25-openjdk материализованы из /etc-экстрактов (скрипт
+  scripts/fix_jdk_deb_conf.sh; в sandbox симлинки запрещены + /etc-целей нет —
+  JVM падала "Error loading java.security" при существующем по ls файле).
+  Кросс-JVM: legacy-ноги Temurin 20.12 vs Debian 20.82 ms/ch — эквивалент.
+- HARNESS FIX 1 (stale run.out race): "boot Done=1 after 1s" — Done-grep читал
+  СТАРЫЙ run.out до трекации новым java-процессом (setsid редирект открывается
+  позже). Отравленные ноги первого прогона: 124s wall / inside=0 / packs=none
+  на недобутившемся сервере. Фикс: `: > run.out` до бут-цикла.
+- HARNESS FIX 2 (level-name pin): трекед server.properties остался с
+  level-name=vanilla от ab263_ci vanilla-ноги — honest window мерила pack-less
+  vanilla-мир (ctx packs=none, waves2 «vanilla rect», 369 states vs 666
+  pack-мира). Фикс: sed-пин level-name=world в e2e_honest_window.sh (рядом с
+  пином rcon.port). Чистые ноги: packs=1835, assets hash 1545981665.
+- ВЕРДИКТ nsrow (закрывает «ABAB pair pending» из cont-177): две ABAB-пары ×
+  576-чанковое окно, по паре на JVM:
+  - Temurin: A1 12.096s / B1 12.334s / B2 11.533s / A2 11.079s → legacy 20.12
+    vs nsrow 20.72 ms/ch, Δ +0.60 (+3.0%);
+  - Debian (канон): A1d 11.679s / B1d 12.757s / B2d 11.812s / A2d 12.301s →
+    legacy 20.82 vs nsrow 21.33, Δ +0.51 (+2.5%);
+  - обе дельты в шуме ±0.5-1.0; nsrow WALL-NEUTRAL, дефолт CRUS_NSROW=1 оставлен
+    (−94.3% fb-строк, точная aquifer-реплика, паритет BIT-EXACT ×3, CI зелёный).
+  - waves2 per-chunk: A1 20.50 / B1 21.03 / B2 19.52 / A2 19.02 / A1d 19.64 /
+    B1d 21.77 / B2d 20.35 / A2d 20.72 ms/ch.
+- Наблюдения: (а) absolute уровень бокса 19-21 vs 9-10 у cont-177 — свойство
+  бокса после ресинка (JVM не влияет — Debian-пара та же); (б) [batch-t]
+  n=3800 wall=4.02-4.09ms/call (lock 0.35 setup 0.009 runs 3.66-3.74) — в
+  исторической рамке cont-175 (boot-wide avg 11.58), не регрессия; (в) «deco
+  structures failed» 80-132/session — FINDING #7 (PARITY-MANDATED, транзиент
+  соседа, ваниль платит идентичную цену) — НЕ фронт; (г) счётчики jni_prof/
+  fbwhy на batch-лейне в серверном логе не печатаются (decoChunkBegin не
+  тикает на batch-пути) — fb-цифры верифицируются nsrow_diag-бином оффлайн
+  (cont-177: 633472→36131); (д) window_inside=0 при burst-арме — wincount-
+  счётчик не бьётся с волной, метрики вердикта — wall-линии.
+- Артефакты: download/libcrussty_chunkgen_cont177.so (ea7ccafa) +
+  CrusstyGen_cont177.jar (ae8753c4); логи ног /home/z/my-project/scripts/logs/
+  nsrow_ab/{A1,B1,B2,A2,A1d,B1d,B2d,A2d}.out.
+### NEXT (cont-179)
+- batched ns-остаток: fb=36131 (unc 2286 + ns 33845) — классифицировать bail
+  (safety net vi>=2 vs unc-first-touch) и добить.
+- FREEZE-kind стены: 8-9ms/call, batch-лейн покрывает 433/22724 вызовов —
+  почему остальные идут per-call.
+- acq-wait: 3.9-5.5ms/fill ожидания ctx-пула — pool width vs FEATURES-волна.
