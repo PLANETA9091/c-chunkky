@@ -42,6 +42,11 @@
 - **Абсолютный уровень бокса**: 19-21 ms/ch против 9-10 у cont-177 — свойство
   бокса (ресинк, не JVM — Debian-пара показала то же). Вердикты — только
   in-box дельты (семантика Recovery #5).
+- **CI-вердикт cont-178**: ран 47861444459 (293ecc84) — native SUCCESS,
+  plugin SUCCESS, integration SUCCESS — полный зелёный (25.5 мин native fat-LTO
+  + integration A/B гейты). Дополнительно: ран 47711028990 (a11bf78, вердикт-
+  коммит cont-177) — тоже SUCCESS. Mirror x7717 — 403 (write-доступа нет, с
+  cont-173), канон актуален.
 - NEXT (cont-179): batched ns-остаток fb=36131 (unc 2286 + ns 33845) —
   классификация bail-мест; FREEZE-kind стены (8-9ms/call, batch покрывает
   433/22724); acq-wait 3.9-5.5ms/fill vs pool width.

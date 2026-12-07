@@ -9984,6 +9984,8 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - Артефакты: download/libcrussty_chunkgen_cont177.so (ea7ccafa) +
   CrusstyGen_cont177.jar (ae8753c4); логи ног /home/z/my-project/scripts/logs/
   nsrow_ab/{A1,B1,B2,A2,A1d,B1d,B2d,A2d}.out.
+- CI-вердикт cont-178: ран 47861444459 (293ecc84) — native/plugin/integration
+  все SUCCESS (полный зелёный); ран 47711028990 (a11bf78) тоже SUCCESS.
 ### NEXT (cont-179)
 - batched ns-остаток: fb=36131 (unc 2286 + ns 33845) — классифицировать bail
   (safety net vi>=2 vs unc-first-touch) и добить.
