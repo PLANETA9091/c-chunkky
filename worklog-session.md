@@ -9992,3 +9992,38 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - FREEZE-kind стены: 8-9ms/call, batch-лейн покрывает 433/22724 вызовов —
   почему остальные идут per-call.
 - acq-wait: 3.9-5.5ms/fill ожидания ctx-пула — pool width vs FEATURES-волна.
+
+### cont-179 (2026-12-07, sandbox #12): «сделай скорость» — диагностика замкнула FREEZE/acq/lanes; struct-призрак = 50 aborted-филлов; WT-свип — рычага нет
+- Recovery #12: рецикл снёс ворктри + gutted JDK25 (bin/). Восстановление:
+  deb-экстракт (jdk+jre ОБА нужны: bin/java в jre-deb; extract-скрипт копирует
+  только jdk-дерево — merge xjre поверх вручную), fix_jdk_deb_conf (94
+  симлинка), системный /etc/ssl/certs/java/cacerts в lib/security (stub рвал
+  TLS paperclip — SunJSSE). Registry Recovery #10 повторился — wipe src.
+- База WT8 jar b600ed22: e2e 21.58 ms/ch, TERRAIN 3813 FEATURES 11691
+  LIGHT 11823 FULL 11969; acq=6085ms/484 (12.57/fill); deco mean 25.6ms;
+  [batch-kind] END=214ms/484/892 DELEG=862/229/3219 FREEZE=4531/431/22686;
+  [freeze-t] 48-62us/run; snap-sec 34902/155ms.
+- FREEZE-kind закрыт: стена вызова ≠ цена фриза (0.2ms/ран интинзивная,
+  та же в END). Mid-batch-выигрыш ~0.06s — отвергнуто.
+- jstack-проба: 2 deco runtime + 2 park на t=11s; 8 воркеров; ring-депсы
+  vanilla-путём. Пул — кап, но лейны CPU-starved.
+- struct PRE/CATCH таймеры (DecoStats/DecoDriver): pre=0.68-0.77ms/298,
+  catch=17-28ms — НЕ призрак. Призрак 2.5-3.0s = 50 aborted-филлов (placeInChunk
+  бросает → LOOP read пропущен, FUNC записан; startCalls−iters=50 — тот же
+  маркер). ~60ms/aborted vs 4.7ms/нормальный. FINDING #7 parity-priced.
+- WT-свип: WT2 FEATURES −12% (9618-10366), deco mean −26% (18.8-19.0ms),
+  acq→0; НО LIGHT/FULL хвост длиннее; headline: WT8 mean 20.95 (2 ноги)
+  vs WT2 22.02 (3 ноги, одна с битым jar — таймеры формат-баг, починен).
+  VERDICT: дефолт 8, WT — кноб. H2 опровергнута.
+- Инфра: rcon.py RCON_DRAIN; probe179_jstack.sh; ab_wt.sh; legs в
+  /home/z/my-project/leg179_*.out.
+- Урок: String.format arg-count баг в stats-формате глотался пустым catch
+  плагина — «пустая deco-строка» = format-exception в dump; искать сначала
+  там. RCON-ответы >4KB режутся сервером — гнать stats через head -4 логов
+  НЕЛЬЗЯ (rcon только), но дрейн-таймаут должен > времени сборки строки.
+### NEXT (cont-180)
+- run-фаза: [ore-prof] split, ore-семья ~13/fill × 175us; nsrow-остаток
+  (unc 2286 + ns 33845) bail-классификация.
+- abort-филлы: FINDING #7 перепроверка на Paper 26.3 — pre-check
+  writable-area перед placeInChunk (паритет-безопасность доказать A/B).
+- LIGHT-хвост при WT=2: light-divert очередь при 2 воркерах.

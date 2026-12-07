@@ -37,6 +37,11 @@ mkdir -p world/datapacks
 cp -f "$REPO/server_datapacks/01_tectonic.zip" world/datapacks/01_tectonic.dpz
 cp -f "$REPO/server_datapacks/02_terralith.zip" world/datapacks/02_terralith.dpz
 
+# cont-179 verdict: WT sweep 8/4/2 (ABAB pairs, scripts/ab_wt.sh) — NO robust
+# e2e win on the 2-core box: WT=2 cuts FEATURES -12% and deco mean -26% (acq
+# 12.6->0.03 ms/fill) but lengthens the LIGHT/FULL tail; the headline window
+# wall favors WT=8 (mean 20.95 vs WT2 22.02 ms/ch, box noise +/-1.3). Default
+# stays 8; WT is a documented tradeoff knob, not a lever.
 WT="${CRUS_WORKER_THREADS:-8}"
 PGEN_YML=config/paper-global.yml
 [ -f "$PGEN_YML" ] && sed -i -E "s/^([[:space:]]*)worker-threads:.*$/\1worker-threads: ${WT}/" "$PGEN_YML"

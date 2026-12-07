@@ -1,3 +1,63 @@
+## cont-179 (2026-12-07): «сделай скорость» — фронт диагностики: FREEZE/acq/lanes закрыты вердиктами, struct-призрак атрибутирован (50 aborted-филлов = FINDING #7 экономика 3.0s/окно), WT-свип 8/4/2 — устойчивого e2e-рычага нет; recovery #12 (JDK25 bin/ потерян)
+- **RECOVERY #12**: рецикл снёс `c-faster/` (переклонён канон, HEAD ae99885f) и
+  gutted JDK25 (bin/ исчез, dl/x-экстракт был стейл). Восстановление:
+  harness/jdk25_deb_extract.sh (свежие deb 25.0.5.1+2-1~deb13u1) + merge
+  xjre-дерева (bin/java живёт в jre-deb — extract-скрипт копирует только
+  jdk-дерево!) + scripts/fix_jdk_deb_conf.sh (94 симлинка) + СИСТЕМНЫЙ cacerts
+  в lib/security/cacerts (stub-файл рвал TLS paperclip'а — «Error constructing
+  SunJSSE»). paper-api 26.3.build.222 переэкстрагирован patchonly. Новый rcon.py:
+  RCON_DRAIN env (дрейн-таймаут multi-packet ответов; гигантская crusgenstats-
+  строка собирается >0.3s post-wave).
+- **FREEZE-kind — НЕ рычаг (закрыт)**: [freeze-t] на каноничной Debian JVM —
+  48-62us за freeze RUN (весь native pass с freeze_heights crossing 88-127us
+  batch). [batch-kind] FREEZE=3552-4531ms/431-433 вызовов — это стена ВСЕГО
+  вызова: freeze-led вызов несёт ~52.6 ранов по интинзивной цене 0.2ms/ран
+  (та же, что в END) — 22686/26797 ранов (85%) живут в freeze-led вызовах
+  просто потому, что freeze в плане у каждого филла. Конт-177-е «8-9ms/call»
+  было атрибуцией стены вызова, не ценой фриза. FREEZE mid-batch (убрать
+  границу) сэкономил бы ~0.06s — НЕ делать.
+- **acq-wait — убит WT=2, но не на критическом пути (закрыт)**: WT=8
+  acq=12.6-14.6ms/fill (6.1-7.1s на окно); WT=2 acq→0.001-0.03ms/fill. При
+  этом e2e-стена НЕ улучшается (см. WT-свип) — acq-wait перекрывается работой
+  другого лейна (2 лейна × ctx-pool); очередь пула не является стеной волны.
+- **struct-призрак атрибутирован (инструментация PRE/CATCH в DecoStats)**:
+  func(5.2s WT8 / 3.67s WT2) − loop − gate − setup − pre(0.68-0.77ms!) −
+  catch(17-28ms) = 2.5-3.0s НЕзакрытого времени. Корень: 50 aborted-филлов —
+  placeInChunk бросает (FINDING #7 transient neighbor) → LOOP_NS read
+  ПРОПУСКАЕТСЯ (в try после лупа), FUNC_NS пишется → время aborted-лупа
+  оседает в «призраке». Это РЕАЛЬНАЯ работа aborted-филлов (~60ms каждый
+  против ~4.7ms нормального = 10×). FINDING #7: parity-mandated (ванилла
+  платит идентично), 3.0s/окно ≈ 5.3ms/ch — крупнейшая единица deco-пути,
+  срез = паритет-риск, НЕ фронт этого контура. Побочно: startCalls(12996) >
+  iters(12946) ровно на 50 — те же aborted (START_CALLS++ до броска).
+- **WT-свип 8/4/2 (AB/ABAB, scripts/ab_wt.sh, legs в scripts/logs/wt_ab)**:
+  | WT | e2e ms/ch | FEATURES | deco mean | acq/fill | struct func |
+  | 8 (A1/A2) | 21.58/20.31 | 11691/11358 | 25.6/25.4 | 12.6/14.6ms | 5.18/5.22s |
+  | 4 | 20.89 | 11430 | 24.5 | 9.25ms | — |
+  | 2 (B1/B2) | 20.27/22.52 | 9618/10366 | 19.0/18.8 | ~0 | 3.67s |
+  WT=2: FEATURES −12%, deco mean −26%, acq→0 — НО LIGHT/FULL-хвост длиннее
+  (LIGHT 10983-13054 vs 11451-11823), headline window wall ЛУЧШЕ у WT=8
+  (mean 20.95 vs 22.02, шум ±1.3). ВЕРДИКТ: дефолт WT=8 остаётся; WT —
+  документированный tradeoff-кноб, не рычаг. Гипотеза H2 (worker-threads=1)
+  — опровергнута для headline; «2 лейна не насыщаются» = CPU-starvation
+  (fill-поток + light + main делят 2 ядра), не pool-starvation.
+- **jstack-проба FEATURES-волны** (scripts/probe179_jstack.sh): 8 Paper Common
+  Workers; в deco одновременно 2 рантайм + 2 park в decoAcquire (t=11s);
+  2-lane pool — кап, лейны перекрываются; ring-депсы генерятся vanilla-путём.
+- **Deбо-экономика после конт-176/177 (WT2, канон JVM)**: deco mean 18.8ms
+  [plan 0.21 | struct 7.59 (aborted внутри) | run 9.71 | apply 0.77 | deleg
+  0.06]; run=9.71ms/fill = 175us/фича × 55.4 — следующий РЕАЛЬНЫЙ фронт =
+  нативные раны (ore-семья ~13/fill, nsrow-остаток 0.9%), НЕ планировка/локи.
+- **Артефакты**: download/ прежние (cont-177); instrumentation в jar
+  (68dcd39e) — DecoStats struct-split расширён pre=N/catch; legs:
+  /home/z/my-project/leg179_{base,wt2,wt2b,wt2c,wt8b}.out.
+- **CI-вердикт cont-179**: pending (см. worklog/commit).
+- NEXT (cont-180): run-фаза — ore-семья (batched ore lanes уже есть, смотреть
+  [ore-prof]) и nsrow-остаток (unc 2286 + ns 33845 bail-классификация);
+  abort-филлы: перепроверить FINDING #7 на Paper 26.3 (возможно, дешёвый
+  pre-check writable-area у placeInChunk без смены вывода); LIGHT-хвост при
+  WT=2 — понять, почему при 2 воркерах хвост длиннее (light-divert очередь?).
+
 ## cont-178 (2026-12-07): ABAB-вердикт nsrow_batched — WALL-NEUTRAL в шуме бокса; полный ресинк песочницы (#11) + два harness-фикса
 - **ВЕРДИКТ (закрывает pending cont-177 «ABAB pair pending»)**: nsrow_batched
   (CRUS_NSROW=1, дефолт) — e2e WALL-NEUTRAL в шуме бокса на ДВУХ ABAB-парах

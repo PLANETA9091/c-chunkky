@@ -842,6 +842,7 @@ public final class DecoDriver extends BlockPopulator {
 
          DecoStats.STRUCT_GATE_NS.addAndGet(System.nanoTime() - var8);
          if (var7) {
+            long varPre0 = System.nanoTime();
             try {
                Map<Integer, List<Structure>> var33 = STRUCT_BY_STEP;
                if (var33 == null) {
@@ -859,6 +860,8 @@ public final class DecoDriver extends BlockPopulator {
 
                WorldgenRandom var35 = new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
                SectionPos var36 = SectionPos.of(new ChunkPos(var3, var4), this.reg().getMinSectionY());
+               DecoStats.STRUCT_PRE_NS.addAndGet(System.nanoTime() - varPre0);
+               DecoStats.STRUCT_PRE_N.incrementAndGet();
                long var37 = System.nanoTime();
                StructureManager var15 = this.reg().getLevel().structureManager().forWorldGenRegion(this.reg());
                if (!var15.shouldGenerateStructures()) {
@@ -899,7 +902,9 @@ public final class DecoDriver extends BlockPopulator {
 
                DecoStats.STRUCT_LOOP_NS.addAndGet(System.nanoTime() - var18);
             } catch (Throwable var32) {
+               long varC0 = System.nanoTime();
                LOG.log(Level.WARNING, "deco structures failed (chunk " + var3 + "," + var4 + ")", var32);
+               DecoStats.STRUCT_CATCH_NS.addAndGet(System.nanoTime() - varC0);
             }
 
             DecoStats.STRUCT_FUNC_NS.addAndGet(System.nanoTime() - var5);

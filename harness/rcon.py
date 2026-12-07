@@ -64,7 +64,7 @@ def command(sock: socket.socket, cmd: str, req_id: int = 2) -> str:
     # Paper may split multi-line command output (e.g. crusgenstats' three
     # sendMessage lines) across several RESPONSE_VALUE packets — drain them
     # with a short idle timeout instead of dropping everything after packet 1.
-    sock.settimeout(0.3)
+    sock.settimeout(float(__import__("os").environ.get("RCON_DRAIN", "0.3")))
     while True:
         try:
             rid, rtype, more = read_packet(sock)

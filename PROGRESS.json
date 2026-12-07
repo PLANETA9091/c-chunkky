@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-07T16:50+00:00",
+ "updated": "2026-12-07",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -39,13 +39,13 @@
    "id": "H1",
    "text": "Config-only: CRUS_FILL_THREADS=1 (serial fill) reduces loaded fill wall by removing thread thrash; serial idle ~11ms may still beat 34ms loaded",
    "test": "A/B e2e windows, 3 runs each, same box noise",
-   "status": "pending"
+   "status": "deferred (cont-179): TERRAIN wave not the critical path (FEATURES dominates); FT=2 would add CPU pressure"
   },
   {
    "id": "H2",
    "text": "Config-only: chunk-system worker-threads=1 leaves a core for fill threads",
    "test": "A/B e2e windows",
-   "status": "pending"
+   "status": "refuted (cont-179): WT sweep 8/4/2 — WT2 wins FEATURES -12% but loses LIGHT/FULL tail; headline wall favors WT8"
   },
   {
    "id": "H3",
@@ -808,7 +808,7 @@
   ],
   "ci": "47861444459 (293ecc84) SUCCESS native/plugin/integration; 47711028990 (a11bf78) SUCCESS"
  },
- "cont": 178,
+ "cont": 179,
  "cont_progress": [
   {
    "cont": 177,
@@ -832,5 +832,39 @@
     "download/CrusstyGen_cont177.jar"
    ]
   }
- ]
+ ],
+ "cont179": {
+  "goal": "speed: close FREEZE/acq/lanes fronts with data; attribute struct ghost; WT sweep",
+  "verdicts": {
+   "freeze_kind": "NOT a lever: [freeze-t] 48-62us/run native; [batch-kind] FREEZE wall = whole-call wall (52.6 runs at intrinsic 0.2ms/run), cont-177 misread closed",
+   "acq_wait": "killed at WT=2 (12.6->0.03 ms/fill) but NOT the critical path: e2e wall unchanged; ctx-pool queueing overlaps the other lane",
+   "lanes_x_wall": "2 lanes CPU-starved (fill+light+main share 2 cores), not pool-starved; jstack probe: 2 runtime + 2 park at t=11s",
+   "struct_ghost": "50 aborted fills (placeInChunk throws, FINDING #7 transient neighbor, parity-mandated): LOOP_NS read skipped, FUNC_NS recorded -> 2.5-3.0s/window (~60ms per aborted fill vs 4.7ms normal); startCalls-iters=50 confirms",
+   "wt_sweep": "NO robust e2e win: WT8 mean 20.95 (A1 21.58/A2 20.31), WT4 20.89, WT2 mean 22.02 (B1 20.27/B2 22.52); WT2 wins FEATURES -12% and deco mean -26% but loses the LIGHT/FULL tail; default stays 8; H2 refuted for the headline"
+  },
+  "deco_economics_wt2": {
+   "mean_ms": 18.8,
+   "plan": 0.21,
+   "struct": 7.59,
+   "run": 9.71,
+   "apply": 0.77,
+   "deleg": 0.06,
+   "per_feature_us": 175,
+   "features_per_fill": 55.4
+  },
+  "next_front": [
+   "run phase: ore family ~13/fill + [ore-prof] split; nsrow residual bail classification (unc 2286 + ns 33845)",
+   "abort fills: FINDING #7 re-check on Paper 26.3 (writable-area pre-check, A/B parity proof)",
+   "LIGHT tail at WT=2 (light-divert queue at 2 workers)"
+  ],
+  "recovery": "#12: repo re-clone + JDK25 bin/ restore (jdk+jre deb merge + conf symlinks + system cacerts for paperclip TLS) + RCON_DRAIN env in rcon.py",
+  "legs": {
+   "A1": "leg179_base.out WT8 jar b600ed22 21.58",
+   "B1": "leg179_wt2.out WT2 same jar 20.27",
+   "B2": "leg179_wt2c.out WT2 jar 68dcd39e 22.52",
+   "A2": "leg179_wt8b.out WT8 same jar 20.31",
+   "wt2b": "leg179_wt2b.out WT2 broken-format jar 44fa69a8 23.26 (invalid jar, valid waves)",
+   "wt4": "leg179_wt4.out WT4 jar b600ed22 20.89"
+  }
+ }
 }

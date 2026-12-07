@@ -36,6 +36,12 @@ public final class DecoStats {
    static final AtomicLong STRUCT_SETUP_NS = new AtomicLong();
    static final AtomicLong STRUCT_LOOP_NS = new AtomicLong();
    static final AtomicLong STRUCT_FUNC_NS = new AtomicLong();
+   // cont-179: the un-attributed func tail (func - gate - setup - loop) was 3.2s/484
+   // on the cont-178 base leg; PRE covers init+random+sectionpos (between the gate
+   // and the setup timer), CATCH covers the failure-log path.
+   static final AtomicLong STRUCT_PRE_NS = new AtomicLong();
+   static final AtomicLong STRUCT_CATCH_NS = new AtomicLong();
+   static final AtomicLong STRUCT_PRE_N = new AtomicLong();
    static final AtomicLong STRUCT_ITER = new AtomicLong();
    static final AtomicLong STRUCT_START_CALLS = new AtomicLong();
    static final AtomicLong UP_HEIGHT = new AtomicLong();
@@ -131,6 +137,9 @@ public final class DecoStats {
       STRUCT_PLACE_NS.set(0L);
       STRUCT_GATE_NS.set(0L);
       STRUCT_SETUP_NS.set(0L);
+      STRUCT_PRE_NS.set(0L);
+      STRUCT_CATCH_NS.set(0L);
+      STRUCT_PRE_N.set(0L);
       STRUCT_LOOP_NS.set(0L);
       STRUCT_FUNC_NS.set(0L);
       STRUCT_ITER.set(0L);
@@ -203,11 +212,14 @@ public final class DecoStats {
             .concat(String.format(" batch=%d/%d", S1_BATCHES.get(), S1_BATCH_RUNS.get()))
             .concat(
                String.format(
-                  " | [struct-split] starts=%.2fms place=%.2fms [gate=%.2fms setup=%.2fms loop=%.2fms func=%.2fms iters=%d startCalls=%d]",
+                  " | [struct-split] starts=%.2fms place=%.2fms [gate=%.2fms setup=%.2fms pre=%.2fms/%d catch=%.2fms loop=%.2fms func=%.2fms iters=%d startCalls=%d]",
                   STRUCT_STARTS_NS.get() / 1000000.0,
                   STRUCT_PLACE_NS.get() / 1000000.0,
                   STRUCT_GATE_NS.get() / 1000000.0,
                   STRUCT_SETUP_NS.get() / 1000000.0,
+                  STRUCT_PRE_NS.get() / 1000000.0,
+                  STRUCT_PRE_N.get(),
+                  STRUCT_CATCH_NS.get() / 1000000.0,
                   STRUCT_LOOP_NS.get() / 1000000.0,
                   STRUCT_FUNC_NS.get() / 1000000.0,
                   STRUCT_ITER.get(),
