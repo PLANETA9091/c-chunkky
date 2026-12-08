@@ -62,6 +62,23 @@ jobs:
           for i in 1 2 3; do
             CRUS_PROBE_PRINT=1 CRUS_FILL_THREADS=2 CRUS_BENCH_SEED=3257840388504953787 cargo run --release --bin bench -- perf 64
           done
+      - name: Deco tail decomposition + parity + prefetch A/B (cont-180/181)
+        working-directory: native
+        run: |
+          # HARD GATE: the bridge deco tail's fill bytes are the deterministic
+          # contract — the 12x12 window hash must be BIT-IDENTICAL on every
+          # runner (the cont-180 pre/post parity hash; a diff = worldgen drift).
+          H=$(CRUS_DECO_PREFETCH=0 cargo run --release --bin decoab -- 40 40 12 2>/dev/null | grep -m1 "fill-bytes hash" | awk '{print $3}')
+          echo "fill-bytes hash: $H"
+          test "$H" = "a335ee8e7d625638" || { echo "FILL-BYTES PARITY GATE FAILED"; exit 1; }
+          # Pricing lanes (non-fatal): the phase split + the opt-in prefetch
+          # lane's verdict on THIS runner class (measured 2-core sandbox:
+          # prefetch REGRESSES the cold heal wall — CPU saturated; the CI
+          # verdict decides whether the lane ever flips default-on).
+          echo "=== decoab PREFETCH=0 (default-off sync path) ==="
+          CRUS_DECO_PREFETCH=0 CRUS_DECO_TAIL_DIAG=1 cargo run --release --bin decoab -- 40 40 12 2>&1 | grep -E "A cold|B hot|C terrain|tail-diag" || true
+          echo "=== decoab PREFETCH=1 (opt-in lane verdict) ==="
+          CRUS_DECO_PREFETCH=1 CRUS_DECO_TAIL_DIAG=1 cargo run --release --bin decoab -- 40 40 12 2>&1 | grep -E "A cold|B hot|C terrain|tail-diag" || true
       - name: Clippy (non-blocking)
         working-directory: native
         run: cargo clippy --release 2>&1 | tail -20

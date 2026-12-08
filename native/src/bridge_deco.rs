@@ -850,6 +850,11 @@ pub struct BridgeDeco {
     diag_win_fill_us: std::sync::atomic::AtomicU64,
     diag_win_grid_us: std::sync::atomic::AtomicU64,
     diag_prefetch_done: std::sync::atomic::AtomicU64,
+    diag_plan_us: std::sync::atomic::AtomicU64,
+    diag_staged_us: std::sync::atomic::AtomicU64,
+    /// per-placed-feature expansion micros (CRUS_DECO_TAIL_DIAG=1 prints the
+    /// top-8) — the pricing instrument for the expand-core front.
+    diag_feature_us: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 /// The read-only turn tables (cont-180): the bridge lane's copy of the
@@ -917,6 +922,9 @@ impl BridgeDeco {
             diag_win_fill_us: std::sync::atomic::AtomicU64::new(0),
             diag_win_grid_us: std::sync::atomic::AtomicU64::new(0),
             diag_prefetch_done: std::sync::atomic::AtomicU64::new(0),
+            diag_plan_us: std::sync::atomic::AtomicU64::new(0),
+            diag_staged_us: std::sync::atomic::AtomicU64::new(0),
+            diag_feature_us: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -1430,7 +1438,12 @@ impl BridgeDeco {
         );
 
         // ---- expand every run of the chunk plan ---------------------------
+        let t_plan = std::time::Instant::now();
         let runs = chunk_plan(&self.shared.plan, &self.shared.biome_features, &region_vec);
+        self.diag_plan_us.fetch_add(
+            t_plan.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let deco_seed = decoration_seed(seed, cx << 4, cz << 4);
         let origin = BlockPos::new(cx << 4, min_y, cz << 4);
         let mut ops: Vec<AbsOp> = Vec::new();
@@ -1438,6 +1451,7 @@ impl BridgeDeco {
             let Some(name) = self.shared.plan.steps.get(*step).and_then(|v| v.get(*idx)) else {
                 continue;
             };
+            let t_run = std::time::Instant::now();
             let staged = run_feature_staged(
                 &self.shared.state,
                 &chunk_level,
@@ -1448,6 +1462,17 @@ impl BridgeDeco {
                 *step,
                 *idx,
             );
+            let run_us = t_run.elapsed().as_micros() as u64;
+            if run_us > 0 {
+                *self
+                    .diag_feature_us
+                    .lock()
+                    .unwrap()
+                    .entry(name.to_string())
+                    .or_default() += run_us;
+            }
+            self.diag_staged_us
+                .fetch_add(run_us, std::sync::atomic::Ordering::Relaxed);
             for op in staged {
                 ops.push(AbsOp {
                     x: origin.x + op.x as i32,
@@ -1493,8 +1518,21 @@ impl BridgeDeco {
             return;
         }
         let a = |x: &std::sync::atomic::AtomicU64| x.load(std::sync::atomic::Ordering::Relaxed);
+        let mut feats: Vec<(String, u64)> = self
+            .diag_feature_us
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        feats.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        let top: Vec<String> = feats
+            .iter()
+            .take(8)
+            .map(|(k, v)| format!("{}={:.1}ms", k.rsplit('/').next().unwrap_or(k), *v as f64 / 1000.0))
+            .collect();
         crate::ffi::log_warn(&format!(
-            "[tail-diag] fills={} turns={} terr-fills={} prefetch={} loader={}/{}u ({:.1} ms/ch) ops={} window={:.1} ms/ch (fill {:.1} grid {:.1}) region={:.1} ms/ch expand={:.1} ms/ch apply={:.1} ms/ch",
+            "[tail-diag] fills={} turns={} terr-fills={} prefetch={} loader={}/{}u ({:.1} ms/ch) ops={} window={:.1} ms/ch (fill {:.1} grid {:.1}) region={:.1} ms/ch expand={:.1} ms/ch (plan {:.1} staged {:.1}) apply={:.1} ms/ch top: {}",
             n,
             a(&self.turns_computed),
             a(&self.diag_terr_fills),
@@ -1508,7 +1546,10 @@ impl BridgeDeco {
             a(&self.diag_win_grid_us) as f64 / n as f64 / 1000.0,
             a(&self.diag_region_us) as f64 / n as f64 / 1000.0,
             a(&self.diag_expand_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_plan_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_staged_us) as f64 / n as f64 / 1000.0,
             a(&self.diag_apply_us) as f64 / n as f64 / 1000.0,
+            top.join(" "),
         ));
     }
 }

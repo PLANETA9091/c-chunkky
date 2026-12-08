@@ -10030,3 +10030,50 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - abort-филлы: FINDING #7 перепроверка на Paper 26.3 — pre-check
   writable-area перед placeInChunk (паритет-безопасность доказать A/B).
 - LIGHT-хвост при WT=2: light-divert очередь при 2 воркерах.
+### cont-180 (2026-12-08, sandbox #13/#14): мост c-saves — разложение deco-хвоста, чистота turn'а, prefetch-полоса (DEFAULT OFF, отрицательный вердикт на 2 ядрах)
+- Recovery #13/#14: двойной рецикл сессии; c-chunkky клонирован заново
+  (анонимно), ВЕСЬ рефакторинг потерян и применён повторно по истории правок;
+  УРОК: коммитить сразу после чётности. Remote-гигиена: clone origin —
+  fetch-URL, токен из c-saves — ТОЛЬКО pushurl (set-url на fetch-URL давал
+  ложную панику «origin = c-saves»; force-push был отклонён сервером —
+  ничего не задето).
+- Декомпозиция deco-хвоста (новый bin decoab: A холод / B горячий LRU /
+  C deco-off; fill-bytes hash-гейт):
+  хвост = 39.6 из 60.7 ms/ch (65%); внутри: window 21.2 (терра 19.0 wall —
+  батчи ~1.2 job'ы, параллельность не материализуется), expand 18.1
+  (loader 4.5 — 94% unique, НЕ рычаг), region 0.3, apply 0.1 (free);
+  терра-флор 10.1. Капы НЕ трешат в холодном проходе (400 вью на 256
+  филлов = точная union, 160 скользит) — капы не рычаг.
+- Рефакторинг (чётность доказана, sync-путь нейтрален 58.9 vs 59.1):
+  turn = ЧИСТАЯ функция (seed, корень, вью): chunk-scoped scratch →
+  локальные (OvMap/SnapRegion::new n_sec=26 контекст рождения), read-only
+  таблицы → BridgeDeco.shared (DecoShared, Send+Sync, MOVE из ctx при
+  arm — bridge ctx остаётся deco=None); BridgeDeco → Arc в Ctx, LRU под
+  Mutex (короткие секции), счётчики атомики; region HashSet<String> →
+  HashSet<&str> (0.3 ms/ch).
+- prefetch_next: detached-воркер считает недостающие корни следующего
+  филла (cx+2, cz-1..=cz+1) со своим pool-состоянием (serial views);
+  неготовый turn падает в sync-путь — корректность НЕ зависит от полосы.
+  DEFAULT OFF (CRUS_DECO_PREFETCH=1 opt-in): на 2-ядерной песочнице полоса
+  РЕГРЕССИРУЕТ холодную стену (12x12: 58.9 → 87.6; 16x16: 53.3 → 72.8) —
+  CPU насыщен fill-потоком + window-батчами, перенос работы между
+  потоками циклов не создаёт. Полоса остаётся: шов для turn-параллелизма
+  и хосты с ядрами в запасе (вердикт 4-ядерного CI — pending).
+- Приборы expand-ядра (cont-181, в дереве): plan 0.0, staged 11.1 ms/ch,
+  per-feature top: ore_dirt 4.3, ore_gravel 2.7, freeze_top_layer 2.2,
+  ore_iron_upper 1.2, sulfur_spike 1.2 ms/ch — ORE-СЕМЬЯ ~8+ из 11.1
+  expand = следующий фронт (совпадает с NEXT cont-179 [ore-prof]).
+- Гейты: fill-bytes hash идентичен пре/пост (a335ee8e7d625638, 12x12@40,40
+  seed 3257840388504953787; горячий проход тот же; deco-off другой);
+  116/116 lib (relfast); c-saves chunkgen_regen PASS против
+  рефакторенного .so (64/64 + live 64/64, payload class PASS, реестр
+  396/56, конвергенция 2340 B/chunk = 15%); ABI v3 не тронут, JNI-лейн не
+  тронут. Ложный FAIL probe'а = несуществующий каталог из-за прерванной
+  цепочки сборки (не код).
+### NEXT (cont-181+)
+- cont-181 в дереве: ci.yml decoab-полоса (HARD гейт хэша + A/B prefetch
+  на раннере) + per-feature метры. Push после вердикта rerun.
+- ore-expansion фронт: split внутри OreFeature (RNG-walk vs level-reads
+  vs target-match) — приборы на per-feature базу.
+- integration-флейк: CLAY band (on=41176 off=35476, boot-order) — rerun
+  решает; при повторе — перекалибровка band (harness).
