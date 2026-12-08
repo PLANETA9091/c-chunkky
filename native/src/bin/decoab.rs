@@ -34,6 +34,11 @@ fn fill_window(id: i64, bx: i32, bz: i32, n: i32) -> f64 {
         }
     }
     println!("fill-bytes hash: {h:016x}");
+    let oc = crussty_chunkgen::features_place::ore_prof::drain();
+    println!(
+        "ore_prof calls (cumulative): tag={} nodes={} hm={} air={}",
+        oc[0], oc[1], oc[2], oc[3]
+    );
     t.elapsed().as_secs_f64() * 1e3
 }
 
