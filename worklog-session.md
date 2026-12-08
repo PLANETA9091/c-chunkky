@@ -10077,3 +10077,75 @@ VM-диспетч) + deco blend 0.24ms/fill.
   vs target-match) — приборы на per-feature базу.
 - integration-флейк: CLAY band (on=41176 off=35476, boot-order) — rerun
   решает; при повторе — перекалибровка band (harness).
+
+### cont-182 (2026-12-08, sandbox #13): «добейся 1мс на колд чанках» — AOT-кэш (JDK 25 Leyden) LAND: −1.3-1.9 ms/ch честного окна (−7-9%); abort-форензика FINDING #7 вскрыта (ring-cap + −2 shift), fast-fail паркуется (0/4 in-window)
+- **RECOVERY #13**: рецикл снёс `c-faster/` и JDK25 (bin/). Восстановление по
+  штатной цепочке: канон переклонён (HEAD cont-180 87665367), deb-экстракт
+  jdk+jre (bin/java в jre-deb!) + fix_jdk_deb_conf (94 симлинка) + СИСТЕМНЫЙ
+  cacerts; артефакты download/ (cont-177 .so + cont-179 jar) — поведение = HEAD
+  (cont-180 = default-OFF инфраструктура). База честного окна на том же боксе:
+  **19.10 ms/ch** (cold180_base2, WARM_ARM=1 SG=4 CS=6, SAME-SESSION пара).
+- **AOT-КЭШ (JDK 25, Project Leyden JEP 483/514) — ПОЛНЫЙ LAND**:
+  - рекорд-нога (SFF-инфраstructure, замеры невалидны) → create (186MB,
+    1215 профилированных методов + resolved-heap, ~30s) → use-ноги.
+  - **use1 18.15 / use2 17.55 (mean 17.85) vs база+PC+cp 19.71** → **Δ −1.86
+    ms/ch (−9.4%)**, вне боксового шума ±0.5-1.0. Без-PC база 19.10 (−1.25).
+  - boot 22s → 19s; deco mean −20% (24.6 → 19.7ms/fill); C2-шторм воли
+    (1.6-2.0 CPU-s, cont-169 A7) съеден — компиляция офлайн в кэше.
+  - Материальный паритет в-ране: features=26797, delegate=229, skip=124 —
+    все ноги идентичны; ops ±0.4% (известный residual).
+  - Кэш привязан к paper-26.3.jar (versions/26.3/) + JDK build; регенерация:
+    `scripts/aot263.sh train` (~1 рекорд-нога + create), use-флаг:
+    `-XX:AOTCache=tools/paper263.aot -cp <versions/26.3/paper-26.3.jar>`.
+    Плагин-jar НЕ инвалидирует кэш (не на -cp; классы плагина не AOT-ятся).
+- **HARNESS FIX (boot-grep)**: с -XX:+PrintCompilation луз-греп «Done (»
+  матчил компиляторный шум на 3s → CONN_FAIL. Фикс: строгий
+  `Done \([0-9]+\.[0-9]+s\)` (MC-строка бут-комплита). +CRUS_STRUCT_FF
+  passthrough (SFF=).
+- **ABORT-ФОРЕНЗИКА (FINDING #7 вскрыта до механизма)**:
+  - проба [struct-abort] n=50 wall=3214-3574ms/window = 64-71ms/call — весь
+    «призрак» cont-179 сидит в aborted placeInChunk (функция-таймеры
+    замкнулись: func − loop − starts − place_ok − gate/setup/pre/catch ≈
+    abort − place_ok — счётное тождество сходится).
+  - стек: ВСЕ aborts = MineshaftPieces$* → isInInvalidLocation →
+    BiomeManager.getBiome → WorldGenRegion.getChunk → ReportedException.
+  - семантика доказана байткодом: все 4 шахтных piece-класса открывают
+    postProcess с isInInvalidLocation на offset 0 (ни одного setBlock до
+    броска); BiomeManager.getBiome(III) сдвигает позицию на −2 блока ДО
+    кварт-конверсии; WorldGenRegion.getChunk(4-arg) = dist ≥ deps.size() ||
+    required==null || chunk==null || !requested.isOrBefore(required);
+    CrashReport («Requested chunk», «Maximum allowed status») строится
+    внутри броска. Репорт-данные: запрос на dist 2 при ring-cap =
+    structure_starts (BIOMES > structure_starts → throw), чанк ПРИСУТСТВУЕТ
+    (initialize_light) — бросок по CAP, не по отсутствию.
+  - **abort = наш scheduling-артефакт**: deco-in-fill (pool lanes) рано
+    стартует structures при недобитых ring-депсах; ванилла на FEATURES-степе
+    платила бы идентично (тот же region-cap). Срез броска = паритет-эффект
+    ZERO (блоков не положено), НО:
+  - **fast-fail (SFF=1/2) паркуется**: позиционный предикат (clip-center −
+    −2-shift → chessboard-dist → deps-cap) в verify-ноге измеренного окна:
+    ff=4 mism=4 (0/4), в warmup-прямоугольнике 28 ok / 19 mism. Геометрия
+    расходится с реальными запросами (вероятно, биом-семплер-query path на
+    TransformerLevelAccessor/CraftStructureTransformer или кусочная
+    не-детерминированность p0). Рычаг 3.2-3.6s/window (~5.6-6.3 ms/ch) —
+    крупнейший Java-deco резерв, ТРЕБУЕТ следующего контура форензики
+    (диаг-гейт глобальный n≤3 показал только warmup-аборты — пофиксить на
+    per-area, логировать реальные запрошенные координаты из CrashReport).
+- **Вердикт по «1мс на колд чанках» (честно)**: холодное честное окно
+  19.10 → 17.55-18.15 (AOT). CPU-пол окна: workers ~20 CPU-s / 576 ч. =
+  ~35 CPU-ms/ч; на 2 ядрах при 100% утилизации floor ≈ 17.4 ms/ch,
+  измеренная утилизация 82% → 1 ms/ch = 576 чанков за 0.58s = ~35x
+  компактнее физического пола — недостижимо на 2 ядрах БЕЗ смены класса
+  алгоритмов (полный отказ от vanilla-exact noise/deco). Достижимый фронт:
+  abort-fast-fail (−5.6), ore/nsrow (−0.5-1), утилизация 82→95% (−1.5-2) —
+  суммарный потолок ~10-12 ms/ch на этом боксе.
+- Артефакты: download/ прежние; новый jar d98554bf+diag (в репо,
+  plugin/CrusstyGen.jar); scripts/aot263.sh (вне репо, /home/z/my-project/
+  scripts/); логи: cold180_base2/3, aot180_use1/2, probe181_abort,
+  ff181_verify{3..6}.
+### NEXT (cont-183)
+- abort-форензика: diag per-area + извлечение реальных запрошенных координат
+  из CrashReport («Requested chunk») на ВХОДЕ предиката; целевой предикат —
+  по позиции, которую ванилла действительно запросит (не по clip-center).
+- ore-семья native-ранны (cont-180 NEXT), nsrow-остаток bail-классификация.
+- AOT-регенерация в CI (артефакт кэша + use-флаг в интеграционных ногах).

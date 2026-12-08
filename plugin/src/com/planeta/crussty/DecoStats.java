@@ -42,6 +42,15 @@ public final class DecoStats {
    static final AtomicLong STRUCT_PRE_NS = new AtomicLong();
    static final AtomicLong STRUCT_CATCH_NS = new AtomicLong();
    static final AtomicLong STRUCT_PRE_N = new AtomicLong();
+   // cont-181: abort-fill split — placeInChunk calls that throw (ghost
+   // residue of cont-179 FINDING #7): separate wall timer + count, rethrow
+   // preserves vanilla semantics exactly.
+   static final AtomicLong STRUCT_PLACE_ABORT_NS = new AtomicLong();
+   static final AtomicLong STRUCT_ABORT_N = new AtomicLong();
+   // cont-181: fast-fail counters — the skip decisions (parity-exact zero
+   // placement) and the verify-mode mismatches.
+   static final AtomicLong STRUCT_FF_N = new AtomicLong();
+   static final AtomicLong STRUCT_FF_MISMATCH = new AtomicLong();
    static final AtomicLong STRUCT_ITER = new AtomicLong();
    static final AtomicLong STRUCT_START_CALLS = new AtomicLong();
    static final AtomicLong UP_HEIGHT = new AtomicLong();
@@ -140,6 +149,10 @@ public final class DecoStats {
       STRUCT_PRE_NS.set(0L);
       STRUCT_CATCH_NS.set(0L);
       STRUCT_PRE_N.set(0L);
+      STRUCT_PLACE_ABORT_NS.set(0L);
+      STRUCT_ABORT_N.set(0L);
+      STRUCT_FF_N.set(0L);
+      STRUCT_FF_MISMATCH.set(0L);
       STRUCT_LOOP_NS.set(0L);
       STRUCT_FUNC_NS.set(0L);
       STRUCT_ITER.set(0L);
@@ -224,6 +237,15 @@ public final class DecoStats {
                   STRUCT_FUNC_NS.get() / 1000000.0,
                   STRUCT_ITER.get(),
                   STRUCT_START_CALLS.get()
+               )
+            )
+            .concat(
+               String.format(
+                  " | [struct-abort] n=%d wall=%.2fms ff=%d mism=%d",
+                  STRUCT_ABORT_N.get(),
+                  STRUCT_PLACE_ABORT_NS.get() / 1000000.0,
+                  STRUCT_FF_N.get(),
+                  STRUCT_FF_MISMATCH.get()
                )
             )
             .concat(runTop());

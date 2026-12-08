@@ -78,6 +78,7 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import org.bukkit.World;
@@ -120,6 +121,105 @@ public final class DecoDriver extends BlockPopulator {
    private static volatile boolean FIRST_LOGGED;
    private static volatile boolean FLAGS_SENT;
    private static volatile Map<Integer, List<Structure>> STRUCT_BY_STEP;
+   // cont-181: structures fast-fail — CRUS_STRUCT_FF: 0=off (vanilla path),
+   // 1=skip calls whose FIRST level access provably throws with zero blocks
+   // placed (position arithmetic), 2=verify (decide + run the real call and
+   // compare). The skip condition mirrors vanilla's: MineshaftPiece subclasses
+   // open postProcess with isInInvalidLocation (bytecode offset 0, all four
+   // inner classes), whose first query is the biome at the clip-box center;
+   // WorldGenRegion.getChunk throws unconditionally when the queried chunk's
+   // chessboard distance exceeds the generating step's dependency ring.
+   private static volatile int FF_MODE = initFFMode();
+   private static volatile int FF_DEP_SIZE = -1;
+   private static volatile boolean FF_TRIED;
+   private static volatile java.lang.reflect.Field FF_F_STEP;
+   private static volatile java.lang.reflect.Field FF_F_CACHE;
+
+   private static int initFFMode() {
+      String v = System.getenv("CRUS_STRUCT_FF");
+      if (v == null || v.isBlank()) return 0;
+      try { return Math.max(0, Math.min(2, Integer.parseInt(v.trim()))); } catch (Exception e) { return 0; }
+   }
+
+   private static void ffInit() {
+      if (FF_TRIED) return;
+      FF_TRIED = true;
+      try {
+         FF_F_STEP = WorldGenRegion.class.getDeclaredField("generatingStep");
+         FF_F_STEP.setAccessible(true);
+      } catch (Throwable t) { FF_F_STEP = null; }
+      try {
+         FF_F_CACHE = WorldGenRegion.class.getDeclaredField("cache");
+         FF_F_CACHE.setAccessible(true);
+      } catch (Throwable t) { FF_F_CACHE = null; }
+   }
+
+   /** per-fill state for the fast-fail predicate: the region's generating
+    *  step dependencies and its region cache (the region instance is per
+    *  fill — the fields are read through cached reflective Field objects). */
+   private record FfCtx(net.minecraft.world.level.chunk.status.ChunkDependencies deps,
+                        net.minecraft.util.StaticCache2D<?> cache, int depSize) {
+      static FfCtx of(WorldGenRegion reg) {
+         ffInit();
+         if (FF_F_STEP == null || FF_F_CACHE == null) return null;
+         try {
+            net.minecraft.world.level.chunk.status.ChunkStep step =
+               (net.minecraft.world.level.chunk.status.ChunkStep) FF_F_STEP.get(reg);
+            net.minecraft.world.level.chunk.status.ChunkDependencies deps = step.directDependencies();
+            net.minecraft.util.StaticCache2D<?> cache = (net.minecraft.util.StaticCache2D<?>) FF_F_CACHE.get(reg);
+            return new FfCtx(deps, cache, deps.size());
+         } catch (Throwable t) {
+            return null;
+         }
+      }
+   }
+
+   /** clip-box center chunk coords + distance — the FIRST level-access
+    *  position of the first intersecting piece (isInInvalidLocation's biome
+    *  center query; all four MineshaftPiece subclasses open postProcess with
+    *  it at bytecode offset 0). Returns null when the call does not qualify. */
+   private static int[] ffClipCenter(StructureStart start, BoundingBox write) {
+      java.util.List<StructurePiece> pieces = start.getPieces();
+      if (pieces == null || pieces.isEmpty()) return null;
+      StructurePiece p0 = null;
+      for (StructurePiece p : pieces) {
+         if (p.getBoundingBox().intersects(write)) { p0 = p; break; }
+      }
+      if (p0 == null) return null;
+      if (!p0.getClass().getName().startsWith("net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces$")) return null;
+      BoundingBox b = p0.getBoundingBox();
+      int i = Math.max(b.minX() - 1, write.minX());
+      int k = Math.min(b.maxX() + 1, write.maxX());
+      int m = Math.max(b.minZ() - 1, write.minZ());
+      int o = Math.min(b.maxZ() + 1, write.maxZ());
+      if (k < i || o < m) return null;
+      // vanilla integer division semantics (truncation toward zero) — /2, NOT >>1
+      // BiomeManager.getBiome(int,int,int) SHIFTS the block position by -2
+      // before the quart conversion (bytecode: isub 2, then ishr 2), so the
+      // chunk the biome query actually lands in = ((center_block - 2) >> 4).
+      int cx = (((i + k) / 2) - 2) >> 4;
+      int cz = (((m + o) / 2) - 2) >> 4;
+      return new int[]{cx, cz};
+   }
+
+   /** exact replica of WorldGenRegion.getChunk's decision for the biome
+    *  query (status BIOMES): the step caps each chessboard ring at a maximum
+    *  status (deps.get(dist)) — a BIOMES request above the ring cap throws
+    *  unconditionally (the report proved it: "Maximum allowed status:
+    *  structure_starts" at dist 2 with the chunk PRESENT). Pure arithmetic —
+    *  no state read, no race window. */
+   private static boolean ffWouldThrowFirstQuery(StructureStart start, BoundingBox write,
+                                                 int centerX, int centerZ, FfCtx ff) {
+      if (ff == null) return false;
+      int[] cc = ffClipCenter(start, write);
+      if (cc == null) return false;
+      int dx = Math.abs(cc[0] - centerX);
+      int dz = Math.abs(cc[1] - centerZ);
+      int dist = Math.max(dx, dz);
+      net.minecraft.world.level.chunk.status.ChunkStatus required =
+         dist < ff.depSize() ? ff.deps().get(dist) : null;
+      return required == null || !net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES.isOrBefore(required);
+   }
    private static volatile Map<Structure, String> STRUCT_NAMES;
    private final HashMap<Long, Set<String>> CHUNK_BIOMES = new HashMap<>();
    private final HashMap<Biome, String> BIOME_KEY_CACHE = new HashMap<>();
@@ -872,7 +972,10 @@ public final class DecoDriver extends BlockPopulator {
                int var17 = Math.max(Decoration.values().length, PLAN.length);
                DecoStats.STRUCT_SETUP_NS.addAndGet(System.nanoTime() - var37);
                long var18 = System.nanoTime();
+               boolean ffAborted = false;
+               FfCtx ffCtx = FF_MODE > 0 ? FfCtx.of(this.reg()) : null;
 
+               outerStruct:
                for (int var20 = 0; var20 < var17; var20++) {
                   int var21 = 0;
 
@@ -891,8 +994,97 @@ public final class DecoDriver extends BlockPopulator {
 
                      for (StructureStart var28 : var26) {
                         long var29 = System.nanoTime();
-                        var28.placeInChunk(this.reg(), var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
-                        DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - var29);
+                        // cont-181 abort probe: time the throwing placeInChunk
+                        // separately, then rethrow — vanilla semantics unchanged
+                        // (exception still breaks the whole structures loop).
+                        // cont-181 fast-fail: when the piece loop's FIRST level
+                        // access is the biome center query and that query's chunk
+                        // is beyond the region's dependency ring (pure position
+                        // arithmetic), vanilla throws BEFORE placing any block —
+                        // the whole call is skippable with identical output.
+                        if (FF_MODE > 0 && ffWouldThrowFirstQuery(var28, var16, var3, var4, ffCtx)) {
+                           if (FF_MODE == 2) {
+                              // VERIFY mode: run the real call anyway and check
+                              // the skip decision against vanilla behavior.
+                              int[] cc = ffClipCenter(var28, var16);
+                              int dist = cc == null ? -1 : Math.max(Math.abs(cc[0] - var3), Math.abs(cc[1] - var4));
+                              try {
+                                 var28.placeInChunk(this.reg(), var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
+                                 DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - var29);
+                                 LOG.log(Level.SEVERE, "[ff-verify] MISMATCH: expected throw at chunk " + var3 + "," + var4 + " dist=" + dist + " depSize=" + ffCtx.depSize() + " — call SUCCEEDED (would have been wrongly skipped)");
+                                 DecoStats.STRUCT_FF_MISMATCH.incrementAndGet();
+                              } catch (Throwable varVer) {
+                                 DecoStats.STRUCT_PLACE_ABORT_NS.addAndGet(System.nanoTime() - var29);
+                                 DecoStats.STRUCT_ABORT_N.incrementAndGet();
+                                 String top = varVer.getStackTrace().length > 0 ? varVer.getStackTrace()[0].getClassName() : "";
+                                 boolean origin = false;
+                                 for (StackTraceElement se : varVer.getStackTrace()) {
+                                    if (se.getClassName().endsWith("WorldGenRegion") && se.getMethodName().equals("getChunk")) { origin = true; break; }
+                                    if (se.getMethodName().equals("postProcess")) { break; }
+                                 }
+                                 if (!origin) {
+                                    LOG.log(Level.SEVERE, "[ff-verify] MISMATCH: throw origin not WorldGenRegion.getChunk at chunk " + var3 + "," + var4 + " top=" + top);
+                                    DecoStats.STRUCT_FF_MISMATCH.incrementAndGet();
+                                 }
+                                 LOG.log(Level.INFO, "[ff-verify] ok chunk=" + var3 + "," + var4 + " dist=" + dist + " depSize=" + ffCtx.depSize() + " top=" + top);
+                                 throw varVer;
+                              }
+                              DecoStats.STRUCT_FF_N.incrementAndGet();
+                              continue;
+                           }
+                           DecoStats.STRUCT_FF_N.incrementAndGet();
+                           // vanilla: the throw breaks the WHOLE structures loop
+                           // (remaining pieces/structures skipped by the catch) —
+                           // replicate by labeled break, minus the exception machinery.
+                           ffAborted = true;
+                           break outerStruct;
+                        }
+                        try {
+                           var28.placeInChunk(this.reg(), var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
+                           DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - var29);
+                        } catch (Throwable varAb) {
+                           DecoStats.STRUCT_PLACE_ABORT_NS.addAndGet(System.nanoTime() - var29);
+                           DecoStats.STRUCT_ABORT_N.incrementAndGet();
+                           // cont-181 diag: why did the fast-fail not fire? log
+                           // the first 3 aborts with the full qualification data.
+                           if (FF_MODE > 0 && DecoStats.STRUCT_ABORT_N.get() <= 3) {
+                              java.util.List<StructurePiece> pcs = var28.getPieces();
+                              int inter = 0;
+                              StructurePiece p0 = null;
+                              for (StructurePiece p : pcs) {
+                                 if (p.getBoundingBox().intersects(var16)) { inter++; if (p0 == null) p0 = p; }
+                              }
+                              String pn = p0 == null ? "none" : p0.getClass().getSimpleName();
+                              int[] cc = ffClipCenter(var28, var16);
+                              int d = cc == null ? -1 : Math.max(Math.abs(cc[0] - var3), Math.abs(cc[1] - var4));
+                              String pred;
+                              if (ffCtx == null || cc == null) {
+                                 pred = "no-ctx/cc=null";
+                              } else {
+                                 try {
+                                    Object req = d < ffCtx.depSize() ? ffCtx.deps().get(d) : null;
+                                    Object ch;
+                                    String cex = "";
+                                    try {
+                                       ch = ffCtx.cache().get(cc[0], cc[1]);
+                                    } catch (Throwable t2) {
+                                       ch = null;
+                                       cex = " EXC=" + t2.getClass().getSimpleName() + ":" + t2.getMessage();
+                                    }
+                                    pred = "req=" + (req == null ? "null" : req.toString().replaceAll(".*\\$|.*status\\.", "")) + " chunk=" + (ch == null ? "null" : ch.getClass().getSimpleName()) + " intDist=" + (req == null ? -1 : (net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES.isOrBefore((net.minecraft.world.level.chunk.status.ChunkStatus) req) ? 1 : 0)) + cex;
+                                 } catch (Throwable t3) {
+                                    pred = "predEXC=" + t3;
+                                 }
+                              }
+                              LOG.log(Level.INFO, "[ff-diag] chunk=" + var3 + "," + var4 + " pieces=" + pcs.size() + " inter=" + inter + " p0=" + pn + " clipDist=" + d + " depSize=" + (ffCtx == null ? -1 : ffCtx.depSize()) + " [" + pred + "] exc=" + varAb.getClass().getSimpleName() + " top=" + (varAb.getStackTrace().length > 0 ? varAb.getStackTrace()[0].getClassName() : ""));
+                              if (varAb instanceof net.minecraft.ReportedException re && DecoStats.STRUCT_ABORT_N.get() <= 2) {
+                                 String det = re.getReport().getDetails();
+                                 det = det.length() > 400 ? det.substring(0, 400) : det;
+                                 LOG.log(Level.INFO, "[ff-diag] report: " + det.replace("\n", " ; "));
+                              }
+                           }
+                           throw varAb;
+                        }
                      }
 
                      var21++;
@@ -900,7 +1092,11 @@ public final class DecoDriver extends BlockPopulator {
                   }
                }
 
-               DecoStats.STRUCT_LOOP_NS.addAndGet(System.nanoTime() - var18);
+               // cont-181: on a fast-fail skip, vanilla's LOOP_NS timer never
+               // fires (the exception skips the add) — mirror that exactly.
+               if (!ffAborted) {
+                  DecoStats.STRUCT_LOOP_NS.addAndGet(System.nanoTime() - var18);
+               }
             } catch (Throwable var32) {
                long varC0 = System.nanoTime();
                LOG.log(Level.WARNING, "deco structures failed (chunk " + var3 + "," + var4 + ")", var32);

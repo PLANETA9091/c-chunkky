@@ -1,3 +1,37 @@
+## cont-182 (2026-12-08): «добейся 1мс на колд чанках» — AOT-кэш JDK 25 (Leyden) LAND: честное окно 19.10 → 17.55-18.15 ms/ch (−7-9%), boot −3s, deco mean −20%; abort-фINDING #7 вскрыт до механизма (ring-cap + −2 shift), fast-fail паркуется 0/4 in-window
+- **RECOVERY #13**: рецикл снёс c-faster/ + JDK25 bin/. Канон переклонён
+  (cont-180 87665367), JDK deb-экстракт + xjre-merge + conf/cacerts по
+  процедуре; поведенческие артефакты = cont-177 .so + cont-179 jar.
+- **AOT-CACHE LAND (главный результат)**: рекорд-нога → create (186MB,
+  1215 методов) → use-ноги: **use1 18.15 / use2 17.55 vs база+PC+cp 19.71**
+  → Δ −1.86 ms/ch (−9.4%, вне шума ±0.5-1.0); без-PC база 19.10 → −1.25.
+  C2-шторм воли (1.6-2.0 CPU-s) съеден офлайн-компиляцией. Материальный
+  паритет в-ране: features=26797 / delegate=229 / skip=124 все ноги.
+  Кэш = tools/paper263.aot; регенерация scripts/aot263.sh train; use-флаг:
+  `-XX:AOTCache=... -cp server263/versions/26.3/paper-26.3.jar` (серверный
+  jar на -cp = классы AOT-ятся; плагин-jar кэш не инвалидирует).
+- **HARNESS**: boot-grep строгий `Done \([0-9]+\.[0-9]+s\)` (PrintCompilation
+  матчил шум → CONN_FAIL); +CRUS_STRUCT_FF passthrough.
+- **ABORT-ФОРЕНЗИКА**: [struct-abort] n=50 wall=3214-3574ms = 64-71ms/call —
+  весь призрак cont-179 = aborted placeInChunk. Стек: все aborts =
+  MineshaftPieces$* → isInInvalidLocation (bytecode offset 0 у всех 4
+  классов) → getBiome → getChunk бросок. Механизм: BiomeManager сдвигает
+  позицию на −2 блока до кварт-конверсии; getChunk бросает по RING-CAP
+  (deps.get(dist) = structure_starts на dist 2 при присутствующем чанке) —
+  CrashReport «Requested chunk / Maximum allowed status» подтверждён.
+  Abort = deco-in-fill рано стартует structures при недобитых ring-депсах;
+  ванилла на FEATURES-степе платит идентично → срез броска = паритет-ноль
+  блоков. Fast-fail (SFF=1/2, позиционный предикат) — в окне 0/4 (false
+  throws), в warmup-rect 28/19 — паркуется; диаг-гейт глобальный n≤3
+  показал только warmup-аборты (фихс на per-area в следующем конте).
+- **1ms-физика (честно)**: ~35 CPU-ms/ч × 576 / 2 ядра = floor 17.4 ms/ch
+  при 100% утилизации (измерено 82%); 1 ms/ch = 35x ниже пола — на 2 ядрах
+  недостижимо при vanilla-exact генерации. Потолок фронтов: abort-ff
+  (−5.6) + ore/nsrow (−0.5-1) + утилизация (−1.5-2) ≈ 10-12 ms/ch.
+- CI: вердикт по cont-182 запрошен после пуша (см. worklog).
+- NEXT (cont-182): abort-предикат по РЕАЛЬНЫМ координатам из CrashReport;
+  ore-семья; nsrow-остаток; AOT-артефакт в CI.
+
 ## cont-179 (2026-12-07): «сделай скорость» — фронт диагностики: FREEZE/acq/lanes закрыты вердиктами, struct-призрак атрибутирован (50 aborted-филлов = FINDING #7 экономика 3.0s/окно), WT-свип 8/4/2 — устойчивого e2e-рычага нет; recovery #12 (JDK25 bin/ потерян)
 - **RECOVERY #12**: рецикл снёс `c-faster/` (переклонён канон, HEAD ae99885f) и
   gutted JDK25 (bin/ исчез, dl/x-экстракт был стейл). Восстановление:

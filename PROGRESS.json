@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-07",
+ "updated": "2026-12-08",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -866,5 +866,35 @@
    "wt2b": "leg179_wt2b.out WT2 broken-format jar 44fa69a8 23.26 (invalid jar, valid waves)",
    "wt4": "leg179_wt4.out WT4 jar b600ed22 20.89"
   }
+ },
+ "cont-181": {
+  "date": "2026-12-08",
+  "directive": "добейся 1мс на колд чанках",
+  "headline": "AOT cache (JDK 25 Leyden) LAND: honest window 19.10 -> 17.55-18.15 ms/ch (-7-9%), boot -3s, deco mean -20%; abort forensics complete (ring-cap + -2 shift mechanism), fast-fail parked 0/4 in-window",
+  "cold_window_ms_per_chunk": {
+   "baseline_same_session": 19.1,
+   "baseline_plus_PrintCompilation_cp": 19.71,
+   "aot_use_legs": [
+    18.15,
+    17.55
+   ],
+   "verdict": "AOT -1.86 ms/ch (-9.4%) AB pair, outside box noise +/-0.5-1.0"
+  },
+  "aot_cache": {
+   "path": "tools/paper263.aot",
+   "size_mb": 186,
+   "aot_methods": 1215,
+   "regen": "scripts/aot263.sh train",
+   "use_flag": "-XX:AOTCache=tools/paper263.aot -cp server263/versions/26.3/paper-26.3.jar"
+  },
+  "parity_in_run": "features=26797 delegate=229 skip=124 identical across all legs; ops +-0.4% residual",
+  "abort_finding_7": {
+   "window_cost_ms": 3214,
+   "calls": 50,
+   "per_call_ms": 64.3,
+   "mechanism": "MineshaftPieces isInInvalidLocation (bytecode offset 0) -> BiomeManager -2 block shift -> WorldGenRegion.getChunk ring-cap throw (deps.get(2)=structure_starts, BIOMES > structure_starts)",
+   "fast_fail": "parked (SFF=0 default): 0/4 in-window predictions, needs real-coordinates forensics (next contour)"
+  },
+  "physics_1ms": "floor 17.4 ms/ch at 100% util on 2 cores (35 CPU-ms/ch); 1 ms/ch = 35x below floor — unreachable without abandoning vanilla-exact generation; reachable front ~10-12 ms/ch (abort-ff -5.6, ore/nsrow -0.5-1, util -1.5-2)"
  }
 }

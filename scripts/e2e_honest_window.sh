@@ -77,13 +77,17 @@ CRUS_RUN_PROF="${RP:-}" \
 CRUS_SNAP_FULL="${SFULL:-}" \
 CRUS_NSROW="${NSROW:-}" \
 CRUS_MIXROW="${MIXROW:-}" \
+CRUS_STRUCT_FF="${SFF:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
 
 DONE=0
 for i in $(seq 1 240); do
-  grep -q "Done (" run.out 2>/dev/null && { DONE=1; break; }
+  # cont-181: strict boot-complete grep — with -XX:+PrintCompilation the loose
+  # "Done (" matched compiler noise within seconds and the leg rcon'd a
+  # not-yet-listening server (CONN_FAIL). MC prints "Done (12.345s)!".
+  grep -qE "Done \([0-9]+\.[0-9]+s\)" run.out 2>/dev/null && { DONE=1; break; }
   kill -0 "$(cat server.pid)" 2>/dev/null || { echo "SERVER DIED"; tail -20 run.out; exit 1; }
   sleep 1
 done
