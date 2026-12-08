@@ -10165,3 +10165,12 @@ VM-диспетч) + deco blend 0.24ms/fill.
   стадий (старый 1/8-сэмплер искажал x6 — счётчики честны, время добавить
   только под CRUS_DECO_TAIL_DIAG).
 
+
+
+### cont-182 CI-вердикт
+- Ран 48103647521 (e61164da): native SUCCESS, plugin SUCCESS, integration
+  FAILURE → rerun → **полный SUCCESS**. Первый запуск упал на integration
+  boot-order недетерминизме (A/B carvers 13 материалов + CLAY band — класс
+  cont-176 control-finding, .so/carver-код не менялся), rerun зелёный.
+  Дополнительно: cont-180 (87665367) — ран 48086798768 SUCCESS; параллельный
+  cont-181 (c27d9b74, deco CI lane) — ран 48100765436 SUCCESS.
