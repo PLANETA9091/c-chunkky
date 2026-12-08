@@ -804,6 +804,11 @@ pub struct BridgeDeco {
     pub id_map: HashMap<String, u16>,
     /// biome climate table for freeze_native
     pub climates: HashMap<String, (f32, bool, bool)>,
+    /// the read-only deco tables a turn computation needs (cont-180): plain
+    /// Send+Sync data moved once from the DecoCtx at arm time, so a turn is
+    /// a PURE function of (seed, root chunk, views) and background prefetch
+    /// workers never borrow the ctx.
+    shared: std::sync::Arc<DecoShared>,
     zoom_seed: i64,
     /// the window pool's generator signature (the ctx's v263 stack config):
     /// pooled states build lazily at the first parallel batch and fill every
@@ -814,18 +819,48 @@ pub struct BridgeDeco {
     pool_min_y: i32,
     pool_height: i32,
     pool_sea: i32,
-    /// Per-thread generator states for the parallel window fills (cont-175):
-    /// taken out of the mutex for one batch, returned after. The pool arms
-    /// lazily (one build_v263_stack per thread, ~46 ms, once) and never
-    /// serializes against the ctx's own fill state.
+    /// Generator states for the parallel window fills AND the background
+    /// prefetch workers (cont-180): taken out of the mutex for one batch,
+    /// returned after. The pool arms lazily (one build_v263_stack per
+    /// thread, ~46 ms, once) and never serializes against the ctx's own
+    /// fill state.
     pool: std::sync::Mutex<Vec<crate::ffi::Gen263State>>,
-    terrain: RefCell<Lru<(i32, i32), std::sync::Arc<[u16; OUT_LEN]>>>,
-    turns: RefCell<Lru<(i32, i32), std::sync::Arc<Vec<AbsOp>>>>,
-    grids: RefCell<Lru<(i32, i32), std::sync::Arc<Vec<i32>>>>,
-    hms: RefCell<Lru<(i32, i32), std::sync::Arc<Vec<i32>>>>,
-    pub turns_computed: std::cell::Cell<u64>,
-    pub ops_seen: std::cell::Cell<u64>,
-    logged: std::cell::Cell<bool>,
+    // The LRU caches are Mutex'd (was RefCell) — the fill thread and the
+    // background prefetch workers share them; contention is one short lock
+    // per access, no computation runs under any lock.
+    terrain: std::sync::Mutex<Lru<(i32, i32), std::sync::Arc<[u16; OUT_LEN]>>>,
+    turns: std::sync::Mutex<Lru<(i32, i32), std::sync::Arc<Vec<AbsOp>>>>,
+    grids: std::sync::Mutex<Lru<(i32, i32), std::sync::Arc<Vec<i32>>>>,
+    hms: std::sync::Mutex<Lru<(i32, i32), std::sync::Arc<Vec<i32>>>>,
+    pub turns_computed: std::sync::atomic::AtomicU64,
+    pub ops_seen: std::sync::atomic::AtomicU64,
+    logged: std::sync::atomic::AtomicBool,
+    // CRUS_DECO_TAIL_DIAG=1: rolling phase-cost meters (micros + counts).
+    // Pure observation — no RNG input, no ordering, no cache behavior
+    // change: the fill bytes are bit-identical with and without the meters.
+    diag_window_us: std::sync::atomic::AtomicU64,
+    diag_region_us: std::sync::atomic::AtomicU64,
+    diag_expand_us: std::sync::atomic::AtomicU64,
+    diag_apply_us: std::sync::atomic::AtomicU64,
+    diag_fills: std::sync::atomic::AtomicU64,
+    diag_terr_fills: std::sync::atomic::AtomicU64,
+    diag_loader_calls: std::sync::atomic::AtomicU64,
+    diag_loader_unique: std::sync::atomic::AtomicU64,
+    diag_loader_us: std::sync::atomic::AtomicU64,
+    diag_win_fill_us: std::sync::atomic::AtomicU64,
+    diag_win_grid_us: std::sync::atomic::AtomicU64,
+    diag_prefetch_done: std::sync::atomic::AtomicU64,
+}
+
+/// The read-only turn tables (cont-180): the bridge lane's copy of the
+/// DecoCtx parts a turn computation reads. All plain data — Send+Sync.
+pub struct DecoShared {
+    /// the FULL registry (base + surface + deco states + axis variants)
+    pub registry: std::sync::Arc<Vec<String>>,
+    pub plan: crate::features_master::DecoPlan,
+    pub biome_features: HashMap<String, Vec<Vec<String>>>,
+    pub uid_names: Vec<String>,
+    pub state: crate::features_place_ffi::DecoState,
 }
 
 const TERRAIN_CAP: usize = 160;
@@ -839,6 +874,7 @@ const HM_CAP: usize = 160;
 const WINDOW_POOL_THREADS: usize = 4;
 
 impl BridgeDeco {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         seed: i64,
         min_y: i32,
@@ -848,6 +884,7 @@ impl BridgeDeco {
         deco_id_of: Vec<u16>,
         id_map: HashMap<String, u16>,
         climates: HashMap<String, (f32, bool, bool)>,
+        shared: DecoShared,
     ) -> Self {
         BridgeDeco {
             zoom_seed: crate::sha256::obfuscate_seed(seed),
@@ -856,17 +893,30 @@ impl BridgeDeco {
             pool_height: height,
             pool_sea: sea_level,
             pool: std::sync::Mutex::new(Vec::new()),
+            shared: std::sync::Arc::new(shared),
             terrain_len,
             deco_id_of,
             id_map,
             climates,
-            terrain: RefCell::new(Lru::new(TERRAIN_CAP)),
-            turns: RefCell::new(Lru::new(TURN_CAP)),
-            grids: RefCell::new(Lru::new(GRID_CAP)),
-            hms: RefCell::new(Lru::new(HM_CAP)),
-            turns_computed: std::cell::Cell::new(0),
-            ops_seen: std::cell::Cell::new(0),
-            logged: std::cell::Cell::new(false),
+            terrain: std::sync::Mutex::new(Lru::new(TERRAIN_CAP)),
+            turns: std::sync::Mutex::new(Lru::new(TURN_CAP)),
+            grids: std::sync::Mutex::new(Lru::new(GRID_CAP)),
+            hms: std::sync::Mutex::new(Lru::new(HM_CAP)),
+            turns_computed: std::sync::atomic::AtomicU64::new(0),
+            ops_seen: std::sync::atomic::AtomicU64::new(0),
+            logged: std::sync::atomic::AtomicBool::new(false),
+            diag_window_us: std::sync::atomic::AtomicU64::new(0),
+            diag_region_us: std::sync::atomic::AtomicU64::new(0),
+            diag_expand_us: std::sync::atomic::AtomicU64::new(0),
+            diag_apply_us: std::sync::atomic::AtomicU64::new(0),
+            diag_fills: std::sync::atomic::AtomicU64::new(0),
+            diag_terr_fills: std::sync::atomic::AtomicU64::new(0),
+            diag_loader_calls: std::sync::atomic::AtomicU64::new(0),
+            diag_loader_unique: std::sync::atomic::AtomicU64::new(0),
+            diag_loader_us: std::sync::atomic::AtomicU64::new(0),
+            diag_win_fill_us: std::sync::atomic::AtomicU64::new(0),
+            diag_win_grid_us: std::sync::atomic::AtomicU64::new(0),
+            diag_prefetch_done: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -974,6 +1024,7 @@ impl BridgeDeco {
             for (cx, cz) in &terr_misses {
                 let mut buf = Box::new([0u16; OUT_LEN]);
                 let _ = crate::ffi::fill_terrain_into(&mut st, *cx, *cz, &mut buf);
+                self.diag_terr_fills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 terr_out.push(((*cx, *cz), std::sync::Arc::from(buf)));
             }
             let mut grid_out: Vec<((i32, i32), std::sync::Arc<Vec<i32>>)> = Vec::new();
@@ -1002,6 +1053,8 @@ impl BridgeDeco {
         let states_back: std::sync::Mutex<Vec<crate::ffi::Gen263State>> =
             std::sync::Mutex::new(Vec::new());
         let ngrid = (height as usize) / 16 * 64;
+        let fill_us: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let grid_us: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         std::thread::scope(|sc| {
             for (t, st) in taken.into_iter().enumerate() {
                 let tj = &tjobs[t];
@@ -1013,35 +1066,58 @@ impl BridgeDeco {
                 let h = height;
                 let n = ngrid;
                 let back = &states_back;
+                let fu = &fill_us;
+                let gu = &grid_us;
                 sc.spawn(move || {
                     let mut st = st;
                     for (cx, cz) in tj {
                         let mut buf = Box::new([0u16; OUT_LEN]);
+                        let t0 = std::time::Instant::now();
                         let _ = crate::ffi::fill_terrain_into(&mut st, *cx, *cz, &mut buf);
+                        fu.fetch_add(
+                            t0.elapsed().as_micros() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         ot.lock().unwrap().push(((*cx, *cz), std::sync::Arc::from(buf)));
                     }
                     for (cx, cz) in gj {
                         let mut b = vec![0i32; n];
+                        let t0 = std::time::Instant::now();
                         crate::biome263::fill_biomes263(bio, mny, h, *cx, *cz, &mut b);
+                        gu.fetch_add(
+                            t0.elapsed().as_micros() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         og.lock().unwrap().push(((*cx, *cz), std::sync::Arc::new(b)));
                     }
                     back.lock().unwrap().push(st);
                 });
             }
         });
+        self.diag_win_fill_us.fetch_add(
+            fill_us.load(std::sync::atomic::Ordering::Relaxed),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.diag_win_grid_us.fetch_add(
+            grid_us.load(std::sync::atomic::Ordering::Relaxed),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // every spawned thread joined inside scope() — the states are back
         self.pool.lock().unwrap().extend(states_back.into_inner().unwrap());
+        let terr_out = out_terr.into_inner().unwrap();
+        self.diag_terr_fills
+            .fetch_add(terr_out.len() as u64, std::sync::atomic::Ordering::Relaxed);
         (
-            out_terr.into_inner().unwrap(),
+            terr_out,
             out_grid.into_inner().unwrap(),
         )
     }
 
     fn log_once(&self, registry_len: usize, states: usize) {
-        if self.logged.get() {
+        if self.logged.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        self.logged.set(true);
+        self.logged.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::ffi::log_warn(&format!(
             "bridge deco ACTIVE (mat3): registry {registry_len} names (base 22 frozen), {states} deco states, zoom seed {}, kill-switch CRUS_DECO_BRIDGE=0",
             self.zoom_seed
@@ -1057,14 +1133,15 @@ impl BridgeDeco {
         cz: i32,
         st: &mut crate::ffi::Gen263State,
     ) -> std::sync::Arc<[u16; OUT_LEN]> {
-        if let Some(t) = self.terrain.borrow().get(&(cx, cz)) {
+        if let Some(t) = self.terrain.lock().unwrap().get(&(cx, cz)) {
             return t.clone();
         }
         let mut buf = Box::new([0u16; OUT_LEN]);
         let marks = crate::ffi::fill_terrain_into(st, cx, cz, &mut buf);
         let _ = marks;
+        self.diag_terr_fills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let arc: std::sync::Arc<[u16; OUT_LEN]> = std::sync::Arc::from(buf);
-        self.terrain.borrow_mut().put((cx, cz), arc.clone());
+        self.terrain.lock().unwrap().put((cx, cz), arc.clone());
         arc
     }
 
@@ -1077,14 +1154,14 @@ impl BridgeDeco {
         min_y: i32,
         height: i32,
     ) -> std::sync::Arc<Vec<i32>> {
-        if let Some(g) = self.grids.borrow().get(&(cx, cz)) {
+        if let Some(g) = self.grids.lock().unwrap().get(&(cx, cz)) {
             return g.clone();
         }
         let n = (height as usize) / 16 * 64;
         let mut buf = vec![0i32; n];
         crate::biome263::fill_biomes263(b, min_y, height, cx, cz, &mut buf);
         let arc = std::sync::Arc::new(buf);
-        self.grids.borrow_mut().put((cx, cz), arc.clone());
+        self.grids.lock().unwrap().put((cx, cz), arc.clone());
         arc
     }
 
@@ -1098,31 +1175,39 @@ impl BridgeDeco {
         registry: &[String],
         min_y: i32,
     ) -> std::sync::Arc<Vec<i32>> {
-        if let Some(v) = self.hms.borrow().get(&(cx, cz)) {
+        if let Some(v) = self.hms.lock().unwrap().get(&(cx, cz)) {
             return v.clone();
         }
         let v = std::sync::Arc::new(wg_heightmaps(terr, registry, min_y));
-        self.hms.borrow_mut().put((cx, cz), v.clone());
+        self.hms.lock().unwrap().put((cx, cz), v.clone());
         v
     }
 
     /// The turn's full op stream for chunk (cx, cz), computed once and
     /// cached: chunk_plan over the 3x3 region biomes, every run expanded by
     /// the native engine against the deterministic terrain view.
+    ///
+    /// cont-180: the turn is a PURE function of (seed, root chunk, views) —
+    /// the chunk-scoped scratch is a local (was DecoCtx's RefCells) and the
+    /// shared tables come from self.shared — so the fill thread AND the
+    /// background prefetch workers run the same body. `serial_views=true`
+    /// provisions the 3x3 view on the caller's own state (the prefetch
+    /// worker is itself the parallelism; the sync fill path batches).
     fn turn_ops(
         &self,
         cx: i32,
         cz: i32,
         st: &mut crate::ffi::Gen263State,
-        deco: &crate::features_master::DecoCtx,
-        registry: &[String],
+        serial_views: bool,
     ) -> std::sync::Arc<Vec<AbsOp>> {
-        if let Some(t) = self.turns.borrow().get(&(cx, cz)) {
+        let registry: &[String] = &self.shared.registry;
+        if let Some(t) = self.turns.lock().unwrap().get(&(cx, cz)) {
             return t.clone();
         }
-        self.turns_computed.set(self.turns_computed.get() + 1);
-        if !self.logged.get() {
-            self.log_once(registry.len(), deco.state.states.len());
+        self.turns_computed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !self.logged.load(std::sync::atomic::Ordering::Relaxed) {
+            self.log_once(registry.len(), self.shared.state.states.len());
         }
         let min_y = st.g.min_y;
         let height = st.g.height;
@@ -1141,7 +1226,8 @@ impl BridgeDeco {
         let mut terr: [Option<std::sync::Arc<[u16; OUT_LEN]>>; 9] = Default::default();
         let mut grids: [Option<std::sync::Arc<Vec<i32>>>; 9] = Default::default();
         let b = st.biomes.as_ref().unwrap().clone();
-        if std::env::var("CRUS_DECO_WINDOW_SERIAL").as_deref() == Ok("1") {
+        let t_window = std::time::Instant::now();
+        if serial_views || std::env::var("CRUS_DECO_WINDOW_SERIAL").as_deref() == Ok("1") {
             for dz in -1i32..=1 {
                 for dx in -1i32..=1 {
                     let (nx, nz) = (cx + dx, cz + dz);
@@ -1151,7 +1237,8 @@ impl BridgeDeco {
                 }
             }
         } else {
-            let serial_terrain = std::env::var("CRUS_DECO_WINDOW_SERIAL").as_deref() == Ok("2");
+            let serial_terrain =
+                std::env::var("CRUS_DECO_WINDOW_SERIAL").as_deref() == Ok("2");
             let mut terr_misses: Vec<(i32, i32)> = Vec::new();
             let mut grid_misses: Vec<(i32, i32)> = Vec::new();
             for dz in -1i32..=1 {
@@ -1160,12 +1247,12 @@ impl BridgeDeco {
                     let slot = ((dx + 1) * 3 + (dz + 1)) as usize;
                     if serial_terrain {
                         terr[slot] = Some(self.terrain_of(nx, nz, st));
-                    } else if let Some(t) = self.terrain.borrow().get(&(nx, nz)) {
+                    } else if let Some(t) = self.terrain.lock().unwrap().get(&(nx, nz)) {
                         terr[slot] = Some(t.clone());
                     } else {
                         terr_misses.push((nx, nz));
                     }
-                    if let Some(g) = self.grids.borrow().get(&(nx, nz)) {
+                    if let Some(g) = self.grids.lock().unwrap().get(&(nx, nz)) {
                         grids[slot] = Some(g.clone());
                     } else {
                         grid_misses.push((nx, nz));
@@ -1179,22 +1266,22 @@ impl BridgeDeco {
                     self.window_fills(terr_misses, grid_misses, &b, min_y, height)
                 };
                 for ((kx2, kz2), v) in tnew {
-                    self.terrain.borrow_mut().put((kx2, kz2), v);
+                    self.terrain.lock().unwrap().put((kx2, kz2), v);
                 }
                 for ((kx2, kz2), v) in gnew {
-                    self.grids.borrow_mut().put((kx2, kz2), v);
+                    self.grids.lock().unwrap().put((kx2, kz2), v);
                 }
                 for dz in -1i32..=1 {
                     for dx in -1i32..=1 {
                         let (nx, nz) = (cx + dx, cz + dz);
                         let slot = ((dx + 1) * 3 + (dz + 1)) as usize;
                         if terr[slot].is_none() {
-                            if let Some(t) = self.terrain.borrow().get(&(nx, nz)) {
+                            if let Some(t) = self.terrain.lock().unwrap().get(&(nx, nz)) {
                                 terr[slot] = Some(t.clone());
                             }
                         }
                         if grids[slot].is_none() {
-                            if let Some(g) = self.grids.borrow().get(&(nx, nz)) {
+                            if let Some(g) = self.grids.lock().unwrap().get(&(nx, nz)) {
                                 grids[slot] = Some(g.clone());
                             }
                         }
@@ -1202,6 +1289,10 @@ impl BridgeDeco {
                 }
             }
         }
+        self.diag_window_us.fetch_add(
+            t_window.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let terr_refs: Vec<std::sync::Arc<[u16; OUT_LEN]>> =
             terr.iter().map(|t| t.clone().unwrap()).collect();
         let grid_refs: Vec<std::sync::Arc<Vec<i32>>> =
@@ -1224,21 +1315,39 @@ impl BridgeDeco {
         }
 
         // region biomes (the union over the 9 grids)
-        let mut region: std::collections::HashSet<String> = Default::default();
+        let t_region = std::time::Instant::now();
+        let mut region: std::collections::HashSet<&str> = Default::default();
         for g in &grid_refs {
             for &idx in g.iter() {
                 if idx >= 0 && (idx as usize) < biome_names.len() {
-                    region.insert(biome_names[idx as usize].clone());
+                    region.insert(&biome_names[idx as usize]);
                 }
             }
         }
-        let region_vec: Vec<String> = region.into_iter().collect();
+        let region_vec: Vec<String> = region.iter().map(|s| (*s).to_string()).collect();
+        self.diag_region_us.fetch_add(
+            t_region.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
-        // ---- reset the chunk-scoped deco state (decoChunkBegin contract) --
-        deco.chunk_ov.borrow_mut().clear();
-        deco.chunk_ov_cols.borrow_mut().clear();
-        deco.chunk_snap.borrow_mut().reset(cx, cz, min_y >> 4);
-        deco.chunk_hms.borrow_mut().clear();
+        // ---- per-turn chunk-scoped scratch (cont-180, decoChunkBegin
+        // contract): the turn is a pure function of the root chunk, so the
+        // scratch is a LOCAL — background prefetch workers compute turns
+        // without borrowing the ctx, and two racing computations share
+        // nothing. SnapRegion's n_sec=26 is the DecoCtx birth contract
+        // (build_deco_ctx) — pinned here.
+        let t_expand = std::time::Instant::now();
+        let chunk_ov: RefCell<OvMap> = Default::default();
+        let chunk_ov_cols: RefCell<HashMap<(i32, i32), Vec<i32>>> = Default::default();
+        let chunk_snap = RefCell::new(crate::features_snap::SnapRegion::new(
+            cx,
+            cz,
+            min_y >> 4,
+            26,
+        ));
+        let chunk_hms: RefCell<
+            HashMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>,
+        > = Default::default();
 
         // ---- the deterministic terrain level ------------------------------
         let level = BridgeLevel::new(
@@ -1248,8 +1357,8 @@ impl BridgeDeco {
             cz,
             &terr_refs,
             registry,
-            &deco.chunk_ov,
-            &deco.chunk_ov_cols,
+            &chunk_ov,
+            &chunk_ov_cols,
             Some(self),
         );
         let registry_for_loader = registry;
@@ -1267,51 +1376,70 @@ impl BridgeDeco {
         };
         let level_ref = &level;
         let min_sec = min_y >> 4;
+        let loader_keys: std::cell::RefCell<std::collections::HashSet<(i32, i32, i32)>> =
+            Default::default();
         let loader = |lx: i32, lz: i32, sec_y: i32| -> Option<SnapSection> {
+            let t_load = std::time::Instant::now();
+            loader_keys.borrow_mut().insert((lx, lz, sec_y));
+            self.diag_loader_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let dcx = lx - cx;
             let dcz = lz - cz;
             if !(-1..=1).contains(&dcx) || !(-1..=1).contains(&dcz) {
+                self.diag_loader_us.fetch_add(
+                    t_load.elapsed().as_micros() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 return None;
             }
             if sec_y < min_sec || sec_y >= min_sec + (height as usize / 16) as i32 {
+                self.diag_loader_us.fetch_add(
+                    t_load.elapsed().as_micros() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 return None;
             }
             let slot = ((dcx + 1) * 3 + (dcz + 1)) as usize;
-            Some(build_snap_section(
+            let sec = build_snap_section(
                 &terr_refs[slot],
                 &grid_refs[slot],
                 registry_for_loader,
                 biome_names,
                 sec_y,
                 min_y,
-            ))
+            );
+            self.diag_loader_us.fetch_add(
+                t_load.elapsed().as_micros() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            Some(sec)
         };
         let st_flags = |name: &str| -> Option<u8> {
             block_flags(name).map(|f| (f & F::IS_AIR != 0) as u8 | (((f & F::BLOCKS_MOTION != 0) as u8) << 1))
         };
         let chunk_level = ChunkLevel::new(
             level_ref,
-            &deco.chunk_ov,
-            &deco.chunk_ov_cols,
-            &deco.chunk_snap,
+            &chunk_ov,
+            &chunk_ov_cols,
+            &chunk_snap,
             &loader,
             &hm_loader,
-            &deco.uid_names,
+            &self.shared.uid_names,
             self.zoom_seed,
             &st_flags,
         );
 
         // ---- expand every run of the chunk plan ---------------------------
-        let runs = chunk_plan(&deco.plan, &deco.biome_features, &region_vec);
+        let runs = chunk_plan(&self.shared.plan, &self.shared.biome_features, &region_vec);
         let deco_seed = decoration_seed(seed, cx << 4, cz << 4);
         let origin = BlockPos::new(cx << 4, min_y, cz << 4);
         let mut ops: Vec<AbsOp> = Vec::new();
         for (step, idx) in &runs {
-            let Some(name) = deco.plan.steps.get(*step).and_then(|v| v.get(*idx)) else {
+            let Some(name) = self.shared.plan.steps.get(*step).and_then(|v| v.get(*idx)) else {
                 continue;
             };
             let staged = run_feature_staged(
-                &deco.state,
+                &self.shared.state,
                 &chunk_level,
                 deco_seed,
                 None,
@@ -1331,10 +1459,57 @@ impl BridgeDeco {
                 });
             }
         }
-        self.ops_seen.set(self.ops_seen.get() + ops.len() as u64);
+        self.diag_expand_us.fetch_add(
+            t_expand.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.diag_loader_unique.fetch_add(
+            loader_keys.borrow().len() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.ops_seen
+            .fetch_add(ops.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let arc = std::sync::Arc::new(ops);
-        self.turns.borrow_mut().put((cx, cz), arc.clone());
+        self.turns.lock().unwrap().put((cx, cz), arc.clone());
         arc
+    }
+
+    /// The prefetch worker's entry: one turn on the caller's OWN state with
+    /// serial view provisioning (the worker is itself the parallelism). Same
+    /// body, same cache, same bytes.
+    fn turn_ops_serial(&self, cx: i32, cz: i32, st: &mut crate::ffi::Gen263State) {
+        let _ = self.turn_ops(cx, cz, st, true);
+    }
+
+    /// CRUS_DECO_TAIL_DIAG=1: one rolling line per 64 fills — the phase split
+    /// of the deco tail (window fills / region union / expansion / apply)
+    /// over the accumulated meters. Observation only.
+    fn diag_tick(&self) {
+        if std::env::var("CRUS_DECO_TAIL_DIAG").as_deref() != Ok("1") {
+            return;
+        }
+        let n = self.diag_fills.load(std::sync::atomic::Ordering::Relaxed);
+        if n == 0 || n % 64 != 0 {
+            return;
+        }
+        let a = |x: &std::sync::atomic::AtomicU64| x.load(std::sync::atomic::Ordering::Relaxed);
+        crate::ffi::log_warn(&format!(
+            "[tail-diag] fills={} turns={} terr-fills={} prefetch={} loader={}/{}u ({:.1} ms/ch) ops={} window={:.1} ms/ch (fill {:.1} grid {:.1}) region={:.1} ms/ch expand={:.1} ms/ch apply={:.1} ms/ch",
+            n,
+            a(&self.turns_computed),
+            a(&self.diag_terr_fills),
+            a(&self.diag_prefetch_done),
+            a(&self.diag_loader_calls),
+            a(&self.diag_loader_unique),
+            a(&self.diag_loader_us) as f64 / n as f64 / 1000.0,
+            a(&self.ops_seen),
+            a(&self.diag_window_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_win_fill_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_win_grid_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_region_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_expand_us) as f64 / n as f64 / 1000.0,
+            a(&self.diag_apply_us) as f64 / n as f64 / 1000.0,
+        ));
     }
 }
 
@@ -1743,19 +1918,23 @@ pub fn build_snap_section(
 /// The mat3 deco tail of the bridge fill: run the turns of C+-1 in canonical
 /// (cx, cz) order and apply every op that lands inside C. Called from
 /// ffi::fill for bridge ctxs with an armed BridgeDeco.
+///
+/// cont-180: the DecoCtx is gone from this path — the turn tables live in
+/// BridgeDeco.shared (plain Send+Sync) and the chunk-scoped scratch is a
+/// per-turn local, so background prefetch workers share the same code.
 pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
     use crate::features_place::{FLAG_POSTPROC, FLAG_TICK};
     const AUX_TICK_ONLY: u16 = 32;
-    let crate::ffi::Ctx { v263, deco, registry, bridge_deco, .. } = ctx;
-    let (Some(st), Some(d), Some(reg), Some(bd)) =
-        (v263.as_mut(), deco.as_ref(), registry.as_ref(), bridge_deco.as_ref())
+    let crate::ffi::Ctx { v263, registry, bridge_deco, .. } = ctx;
+    let (Some(st), Some(_reg), Some(bd)) =
+        (v263.as_mut(), registry.as_ref(), bridge_deco.as_ref())
     else {
         return;
     };
     if !enabled_env() {
         return;
     }
-    bd.log_once(reg.len(), d.state.states.len());
+    bd.log_once(bd.shared.registry.len(), bd.shared.state.states.len());
     let min_y = st.g.min_y;
     let height = st.g.height;
     // canonical 3x3 order (cx, cz) ascending — one deterministic point of
@@ -1768,7 +1947,7 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
     }
     order.sort_unstable();
     for (kx, kz) in order {
-        let ops = bd.turn_ops(kx, kz, st, d, reg);
+        let ops = bd.turn_ops(kx, kz, st, false);
         if std::env::var("CRUS_DECO_OPS_DUMP").as_deref() == Ok("1") {
             let h: u64 = ops
                 .iter()
@@ -1809,9 +1988,11 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
             ));
         }
         let mut dbg_lines: Vec<String> = Vec::new();
+        let t_apply = std::time::Instant::now();
         for op in ops.iter() {
             if dbg && dbg_lines.len() < 40 {
-                let name = d
+                let name = bd
+                    .shared
                     .state
                     .states
                     .get(op.state as usize)
@@ -1853,7 +2034,7 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
             // rewrite (Java applies trySetValue(AXIS) from the flag bits)
             let mut id = bd.deco_id_of.get(op.state as usize).copied();
             if op.flags & crate::features_place::FLAG_ROTATED != 0 {
-                if let Some(s) = d.state.states.get(op.state as usize) {
+                if let Some(s) = bd.shared.state.states.get(op.state as usize) {
                     let axis = ["x", "y", "z"][((op.flags >> 2) & 3) as usize];
                     let final_s = crate::features_tree::set_prop(s, "axis", axis);
                     if let Some(&rid) = bd.id_map.get(&final_s) {
@@ -1880,7 +2061,74 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
                 dbg_lines.join("\n  ")
             ));
         }
+        let apply_us = t_apply.elapsed().as_micros() as u64;
+        bd.diag_apply_us
+            .fetch_add(apply_us, std::sync::atomic::Ordering::Relaxed);
     }
+    bd.diag_fills
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    bd.diag_tick();
+    prefetch_next(bd, cx, cz);
+}
+
+/// cont-180: the background prefetch. After fill(C) applies, the next fill
+/// of a row-major dx-inner scan (the store heal shape) needs the root column
+/// (cx+2, cz-1..=cz+1) — 3 turns, each a pure function of its root chunk.
+/// A detached worker computes the MISSING ones with its own pooled generator
+/// state (serial view provisioning — the worker is itself the parallelism)
+/// and puts them into the shared turns cache. A needed turn that is not
+/// ready in time simply falls back to the synchronous path — correctness
+/// never depends on the prefetch, and the fill bytes are unaffected (same
+/// pure computation, same canonical apply).
+/// DEFAULT OFF, OPT-IN via CRUS_DECO_PREFETCH=1: measured on a 2-core host
+/// the lane REGRESSES the cold heal wall (12x12 window 58.9 -> 87.6 ms/ch) —
+/// the CPU is saturated by the fill thread + the window batches themselves,
+/// and moving work between threads cannot create cycles. The lane stays for
+/// hosts with more cores than the fill rate needs (4-core verdict pending
+/// on CI) and as the seam for future turn-level parallelism.
+fn prefetch_next(bd: &std::sync::Arc<BridgeDeco>, cx: i32, cz: i32) {
+    if std::env::var("CRUS_DECO_PREFETCH").as_deref() != Ok("1") {
+        return;
+    }
+    let roots: Vec<(i32, i32)> = [cz - 1, cz, cz + 1]
+        .iter()
+        .map(|&kz| (cx + 2, kz))
+        .filter(|k| bd.turns.lock().unwrap().get(k).is_none())
+        .collect();
+    if roots.is_empty() {
+        return;
+    }
+    let bd2 = std::sync::Arc::clone(bd);
+    let taken = bd.pool.lock().unwrap().pop();
+    // spawn failure drops the closure with the pooled state inside — the
+    // pool just rebuilds one state (~46 ms, once) on a later batch; the
+    // sync path always covers the next fill's misses.
+    let _ = std::thread::Builder::new()
+        .name("crussty-deco-prefetch".into())
+        .spawn(move || {
+            let mut owned = match taken {
+                Some(s) => s,
+                None => match crate::ffi::build_bridge_state(
+                    bd2.pool_seed,
+                    bd2.pool_min_y,
+                    bd2.pool_height,
+                    bd2.pool_sea,
+                ) {
+                    Some(s) => s,
+                    None => return,
+                },
+            };
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for (kx, kz) in &roots {
+                    bd2.turn_ops_serial(*kx, *kz, &mut owned);
+                }
+                roots.len() as u64
+            }))
+            .unwrap_or(0);
+            bd2.diag_prefetch_done
+                .fetch_add(done, std::sync::atomic::Ordering::Relaxed);
+            bd2.pool.lock().unwrap().push(owned);
+        });
 }
 
 // ---------------------------------------------------------------------------

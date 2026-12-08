@@ -1,0 +1,69 @@
+// decoab — the mat3 deco tail's cost decomposition, no production changes.
+//
+// Three passes over the SAME window (seed/coords mirror mat3probe):
+//   A  fresh bridge ctx, deco ON,  first pass  -> whole pipeline (terrain +
+//      window misses + turns + apply)
+//   B  same ctx, deco ON,  second pass          -> own terrain + apply only
+//      (turns and views are LRU-hot; turn_ops short-circuits on the cache)
+//   C  fresh ctx, CRUS_DECO_BRIDGE=0            -> terrain-only floor
+// Derived (per chunk):
+//   deco compute (turns + window) = A - B
+//   apply + tail overhead         = B - C
+// The fill-bytes hash of every pass is the pre/post-refactor parity gate
+// (identical hash = identical fills).
+// Run: cargo run --profile relfast --bin decoab [bx bz [n]]
+use crussty_chunkgen::ffi;
+use std::time::Instant;
+
+fn fill_window(id: i64, bx: i32, bz: i32, n: i32) -> f64 {
+    let t = Instant::now();
+    let mut out = Box::new([0u16; 98304]);
+    let mut h: u64 = 0;
+    for dz in 0..n {
+        for dx in 0..n {
+            let rc =
+                unsafe { ffi::crussty_chunkgen_fill(id, bx + dx, bz + dz, out.as_mut_ptr(), 98304) };
+            assert_eq!(rc, 0);
+            // fill-bytes parity hash: fold every output into a rotated sum
+            for (i, &v) in out.iter().enumerate() {
+                h = h
+                    .wrapping_add((v as u64)
+                        .wrapping_mul(0x9E3779B97F4A7C15)
+                        .rotate_left((i % 63) as u32));
+            }
+        }
+    }
+    println!("fill-bytes hash: {h:016x}");
+    t.elapsed().as_secs_f64() * 1e3
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let bx: i32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(40);
+    let bz: i32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(40);
+    let n: i32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(16);
+    let seed: i64 = 3257840388504953787;
+    let per = (n * n) as f64;
+    println!(
+        "cores: {} (window pool width caps at 4)",
+        std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1)
+    );
+
+    std::env::remove_var("CRUS_DECO_BRIDGE");
+    let id = ffi::ctx_new_bridge(seed, -64, 384, 63);
+    assert!(id > 0, "ctx_new failed");
+    let a = fill_window(id, bx, bz, n);
+    let b = fill_window(id, bx, bz, n);
+    ffi::ctx_free(id);
+    std::env::set_var("CRUS_DECO_BRIDGE", "0");
+    let id2 = ffi::ctx_new_bridge(seed, -64, 384, 63);
+    let c = fill_window(id2, bx, bz, n);
+    ffi::ctx_free(id2);
+    std::env::remove_var("CRUS_DECO_BRIDGE");
+
+    println!("A cold deco (whole pipeline): {a:.0} ms ({:.1} ms/ch)", a / per);
+    println!("B hot deco (own terrain + apply): {b:.0} ms ({:.1} ms/ch)", b / per);
+    println!("C terrain-only floor: {c:.0} ms ({:.1} ms/ch)", c / per);
+    println!("=> deco compute (turns + window fills): {:.1} ms/ch", (a - b) / per);
+    println!("=> apply + tail overhead: {:.1} ms/ch", (b - c) / per);
+}

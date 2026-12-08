@@ -45,7 +45,9 @@ pub struct Ctx {
     pub registry: Option<Vec<String>>,
     /// mat3 bridge deco state (bridge ctxs with a native deco engine): the
     /// id maps + caches + climate table of the deterministic deco tail.
-    pub bridge_deco: Option<crate::bridge_deco::BridgeDeco>,
+    /// Arc (cont-180): the background prefetch workers hold the BridgeDeco
+    /// beyond the ctx — the Arc keeps it alive until they finish.
+    pub bridge_deco: Option<std::sync::Arc<crate::bridge_deco::BridgeDeco>>,
     /// FFI-owning copies of `registry` (stable pointers for the C host).
     pub registry_c: Option<Vec<std::ffi::CString>>,
     /// FFI-owning copies of the biome name table (biome_count order =
@@ -1374,7 +1376,13 @@ fn bridge_arm_material(id: i64) {
     let terrain_len = registry.len();
     let mut deco_id_of: Vec<u16> = Vec::new();
     let mut climates: HashMap<String, (f32, bool, bool)> = HashMap::new();
-    if let Some(d) = c.deco.as_ref() {
+    // cont-180: the deco tables MOVE out of the ctx — the bridge lane owns
+    // this ctx end to end (the JNI lane never sees a bridge ctx), so the
+    // read-only turn tables become the BridgeDeco's DecoShared and the
+    // per-chunk scratch lives in the turn body. A ctx with bridge_deco
+    // armed has deco=None afterwards.
+    let d_taken = c.deco.take();
+    if let Some(d) = d_taken.as_ref() {
         {
             let configs: Vec<(String, String)> = crate::features_vanilla_data263::VANILLA_CONFIGURED_263
                 .iter()
@@ -1418,9 +1426,17 @@ fn bridge_arm_material(id: i64) {
             .map(|n| std::ffi::CString::new(n.as_str()).expect("plain biome name"))
             .collect(),
     );
-    c.registry = Some(registry);
+    c.registry = Some(registry.clone());
     if !deco_id_of.is_empty() {
-        c.bridge_deco = Some(crate::bridge_deco::BridgeDeco::new(
+        let d = d_taken.expect("bridge arm deco tables");
+        let shared = crate::bridge_deco::DecoShared {
+            registry: std::sync::Arc::new(registry),
+            plan: d.plan,
+            biome_features: d.biome_features,
+            uid_names: d.uid_names,
+            state: d.state,
+        };
+        c.bridge_deco = Some(std::sync::Arc::new(crate::bridge_deco::BridgeDeco::new(
             seed,
             c.v263.as_ref().map(|v| v.g.min_y).unwrap_or(-64),
             c.v263.as_ref().map(|v| v.g.height).unwrap_or(384),
@@ -1429,7 +1445,8 @@ fn bridge_arm_material(id: i64) {
             deco_id_of,
             id_map,
             climates,
-        ));
+            shared,
+        )));
     }
 }
 
