@@ -368,6 +368,16 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    }
 
    public boolean shouldGenerateNoise() {
+      // cont-184 experiment (noise1 leg, PARKED): flipping this to true routes
+      // the chunk-system fillFromNoise -> generateNoise = the native fill263 —
+      // the leg DIVERGED: features 24723 vs 26797, ops 513489 vs 936272, the
+      // TERRAIN wave EXPLODED to 7296ms (was 3970). Causes diagnosed:
+      // (1) surface setup ran BEFORE the biome swap completed ("biome names
+      // unresolved: 95") -> NATIVE_SURFACE=false -> the vanilla surface stage
+      // re-ran on top of the native fill; (2) collectBeard at the NOISE status
+      // sees a smaller region ring than the vanilla Beardifier -> the structure
+      // terrain adjustments diverge; (3) fills coverage 400/576. The native
+      // fill stays on the direct/prefill lanes until those are fixed.
       return false;
    }
 

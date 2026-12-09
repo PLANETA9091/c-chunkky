@@ -903,8 +903,17 @@
   "physics_1ms": "floor 17.4 ms/ch at 100% util on 2 cores (35 CPU-ms/ch); 1 ms/ch = 35x below floor — unreachable without abandoning vanilla-exact generation; reachable front ~10-12 ms/ch (abort-ff -5.6, ore/nsrow -0.5-1, util -1.5-2)"
  },
  "cont184": {
-  "fix": "writableArea() -> vanilla 16x16 (+y from minY+1)",
-  "root": "vanilla ChunkGenerator.getWritableArea = center chunk 16x16; the 48x48 band let the clamped-center biome query reach dist 2 (ring cap structure_starts < BIOMES) -> unconditional ReportedException ~64ms -> whole structures loop abort",
-  "result": "abort n=0; struct -93%; honest window 16.14 ms/ch (-1.4-2.0)"
+  "fix": "writableArea() -> vanilla 16x16 (+y from minY+1) — abort n=0, struct -93%",
+  "result": "17.55-18.15 -> 16.14 ms/ch (ff184_boxfix1), wall 9.30s",
+  "experiments": {
+   "jfr184": "JFR profile leg (16.05 ms/ch with JFR overhead — consistent): the TERRAIN wave = the VANILLA Java fill (NoiseBasedChunkGenerator.doFill / PerlinNoise / Aquifer / DensityBuffer = 56% of Java-visible samples); the native fill engine NEVER ran (generateNoise never called, fills=0); freezeChecksBatch = 0.6% of CPU — the FREEZE=5000ms counter = contention/wait artifact, the freeze front is CLOSED; OreFeature.doPlace vanilla frames = the delegate-feature path",
+   "pw1": "16.56 ms/ch — prewarm-before-arm does NOT help: generateNoise is never called by the chunk system (the world = the vanilla NMS generator, shouldGenerateNoise()=false), the prewarm cache is dead weight; TERRAIN wave 4662ms",
+   "noise1": "PARKED: shouldGenerateNoise=true + bukkit.yml generator registration DIVERGED (features 24723 vs 26797, ops 513489 vs 936272, TERRAIN wave 7296ms). Diagnosed: (1) the surface setup ran before the biome swap completed ('biome names unresolved: 95') -> NATIVE_SURFACE=false -> the vanilla surface stage re-ran on top of the native fill; (2) collectBeard at the NOISE status sees a smaller region ring than the vanilla Beardifier -> the structure terrain adjustments diverge (7 bulk self-check repairs, v1 saved parity); (3) fills coverage 400/576. Reverted to false; the takeover needs surface-setup ordering + beard-at-noise fixes"
+  },
+  "next": [
+   "noise takeover integration: fix surface-setup ordering (biome names before boot fills) + beard collection at the noise status + fills coverage — then the TERRAIN wave 3.97s -> ~1.5s (-2.5s wall)",
+   "ore expansion wall timing (env-gated ore_prof stages) + the ore-family Rust optimization (run=13.02 ms/ch front)",
+   "utilization 82 -> 95% (the wave gaps)"
+  ]
  }
 }

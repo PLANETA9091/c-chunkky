@@ -17,6 +17,26 @@ public final class BiomeSwap {
       Object var7 = var0.getClass().getMethod("getHandle").invoke(var0);
       Object var8 = var7.getClass().getMethod("getChunkSource").invoke(var7);
       Object var9 = var8.getClass().getMethod("getGenerator").invoke(var8);
+      // cont-184: with the bukkit.yml generator registration the world's
+      // generator = Paper's CustomChunkGenerator wrapper; its getBiomeSource()
+      // delegates to the NMS delegate — the swap must land on the DELEGATE's
+      // biomeSource field (the structure state reads it via getBiomeSource()),
+      // not on the wrapper's inherited shadow field. Same unwrap as
+      // CrusstyChunkGenerator.resolveSeaLevel.
+      for (int varUnwrap = 0; varUnwrap < 4; varUnwrap++) {
+         if (var9.getClass().getSimpleName().equals("NoiseBasedChunkGenerator")) {
+            break;
+         }
+         try {
+            Object varDel = var9.getClass().getMethod("getDelegate").invoke(var9);
+            if (varDel == null) {
+               break;
+            }
+            var9 = varDel;
+         } catch (NoSuchMethodException varNoDel) {
+            break;
+         }
+      }
       Field var10 = null;
 
       for (Class var11 = var9.getClass(); var11 != null && var10 == null; var11 = var11.getSuperclass()) {

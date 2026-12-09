@@ -24,6 +24,12 @@ sed -i 's/^rcon\.port=.*/rcon.port=25576/' server.properties
 # level-name=vanilla behind and the honest window then measures the wrong
 # (pack-less) world: ctx pool boots packs=none, waves2 logs "vanilla rect".
 sed -i 's/^level-name=.*/level-name=world/' server.properties
+# cont-184 noise-takeover (PARKED): the bukkit.yml generator registration +
+# shouldGenerateNoise=true DIVERGED (noise1 leg: features 24723 vs 26797 —
+# surface-before-biomeswap + beard-at-noise-status + fills 400/576). The pin
+# stays OFF until those are fixed; shouldGenerateNoise=false = the vanilla
+# delegate fill (the 16.14 ms/ch parity state).
+# grep -q "generator: CrusstyGen" bukkit.yml 2>/dev/null || printf '\nworlds:\n  world:\n    generator: CrusstyGen\n' >> bukkit.yml
 # cont-167 cold-regime measurement config (disclosed): watchdog off (26.3
 # WatchdogThread burns 35-46% of wall sampling stalled main on 2 cores;
 # kill-switch = -Ddisable.watchdog + spigot timeout-time 0).

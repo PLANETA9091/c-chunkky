@@ -10238,3 +10238,37 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - NEXT (cont-184b): ore_prof stage wall-тайминг (S_HM/S_NODES/S_TAG/S_AIR);
   freeze-batch разрез (11.6ms/вызов — что внутри?); ore-расширение;
   TERRAIN-волна (fill + view-филлы); ABAB-пара box-фикса.
+
+### cont-184 step 2 (2026-12-09): noise-takeover эксперимент (PARKED) + JFR-профиль окна + freeze-фронт закрыт
+- **JFR-профиль (jfr184, 16.05 ms/ch с JFR-оверхедом — консистентно)**:
+  сэмплы воркеров = 483 в окне замера; **paper-worldgen 271 (56%)** =
+  ванильный fill+surface (NoiseBasedChunkGenerator.doFill / PerlinNoise.
+  addToVolume / Aquifer.computeSubstance / DensityBuffer / MaterialSystem.
+  buildSurface); **jni-fill = 0 сэмплов** — нативный fill-движок в честном
+  окне НИКОГДА не запускался (generateNoise не вызывается чанк-системой);
+  **freezeChecksBatch = 4 сэмпла (0.6%)** — счётчик FREEZE=5000ms/432 =
+  контеншн/wait-артефакт (сумма по конкурентным вызовам на 4-8 lanes),
+  НЕ CPU — **freeze-фронт закрыт**; OreFeature.doPlace (26) = ванильные
+  фреймы delegate-пути (DecoDriver.delegateVanilla → FeaturePlacer) и
+  ванильные хвосты (2-3 сэмпла — edge-чанки вне deco-skip ring).
+- **PW=1-нога (ff184_pw1): 16.56 ms/ch** — prewarm-before-arm НЕ помогает:
+  TERRAIN волна 4662ms (без prewarm 3970) — prewarm-кэш = мёртвый груз,
+  чанк-система не вызывает generateNoise (мир = ванильный NMS-генератор:
+  shouldGenerateNoise() был false → Paper падает в delegate fillFromNoise).
+- **NOISE-TAKEOVER (noise1, PARKED)**: shouldGenerateNoise=true +
+  bukkit.yml worlds.world.generator=CrusstyGen (Paper CustomChunkGenerator
+  оборачивает datapack-NMS-генератор; fillFromNoise → generateNoise =
+  нативный fill263) → **ДЕРЖГ: features 24723 vs 26797, ops 513489 vs
+  936272, TERRAIN волна 7296ms**. Диагноз: (1) surface setup выполнился ДО
+  завершения biome swap ("biome names unresolved: 95") → NATIVE_SURFACE=
+  false → ванильная surface-стадия поверх нативного филла; (2) collectBeard
+  на noise-статусе видит меньший ring региона чем ванильный Beardifier →
+  structure-коррекции террейна разошлись (7 bulk self-check repairs, v1
+  спас паритет); (3) покрытие fills=400/576. Биом-свап сам прошёл
+  (unwrap-фикс: delegate-chain walk, 149 биомов active). ОТКАТ: flag=false,
+  bukkit.yml pin выключен, серверный bukkit.yml очищен.
+- **Вердикт**: TERRAIN волна (3.97s = 43% стены) = ванильный Java fill.
+  Самый крупный резерв (−2.5s) = noise-takeover, но требует: surface-setup
+  ordering (биом-имена до boot-филлов), бёрд на noise-статусе, покрытие.
+  Остальные фронты: ore-семья (run=13.02, нативный Rust — стен-тайминг
+  ore_prof стадий), утилизация 82→95%.
