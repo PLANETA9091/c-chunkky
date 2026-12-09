@@ -1,3 +1,63 @@
+## cont-184 (2026-12-09): «из 17.55 сделай 10 ms/ch» — шаг 1: FINDING #7 закрыт ПРИЧИНОЙ, а не предикатом — writableArea был 48×48 против ванильных 16×16 → abort'ы = наш артефакт, ванилла СТАВИТ эти блоки; честное окно 17.55-18.15 → **16.14 ms/ch** (−1.4-2.0), struct-фаза 7.58 → 0.56 ms/ch (−93%), abort n=0
+
+- **RECOVERY #14**: рецикл снёс c-faster/ + JDK25 bin/ + c-faster-base/. Канон
+  переклонён (HEAD cont-183 0a412ae); JDK25 восстановлен из /tmp-инструментов
+  (тот же deb-build 25.0.5.1+2-1-deb13u1, javac на месте); .so = артефакт
+  cont-182 (HEAD-код .so не менял); AOT-кэш загрузился (boot 19s).
+  ff-диагностика прошлой сессии УЦЕЛЕЛА в server263/logs/latest.log —
+  28 ok / 19 FP / ложные отрицания (бросал не p0) — расшифрованы ниже.
+- **ПОСТ-МОРТЕМ SFF-ПРЕДИКАТА (bytecode-правда)**: правило getChunk(4-arg) =
+  `requested.isOrBefore(deps[dist])` — ЧИСТО позиционное (actual-статус не
+  проверяется, load-флаг игнорируется). FP/FN объяснены двумя механиками:
+  (1) BiomeManager.getBiome резолвит биом через 8-corner fiddle — угол =
+  parent ИЛИ parent+1 кварта → секция запроса может быть dist 1 при parent
+  dist 2 (старый предикат брал родителя → 19 FP), а бросающий piece может
+  быть ЛЮБЫМ пересекающим (не только p0 → FN);
+  (2) **КОРЕНЬ**: ванильный ChunkGenerator.getWritableArea = 16×16 ЦЕНТРАЛЬНОГО
+  чанка (ChunkGenerator.java:526), y от minY+1 — а наш бокс был 48×48. С
+  ванильным боксом clamp-центр piece'а даёт parent-секцию ∈ {cx−1, cx},
+  угол +1 кварта ∈ {cx−1, cx, cx+1} → dist ≤ 1 → BIOMES ≤ deps[1] → ВАНИЛЛА
+  НИКОГДА НЕ БРОСАЕТ. Все 50 aborts/window = НАШ артефакт бокса, и ванилла
+  при этом СТАВИТ блоки aborted pieces (паритет был нарушен, не только
+  скорость).
+- **БАЙТКОД-ДЕКОДИРОВКА (для пост-мортема, в worklog полностью)**:
+  WorldGenRegion.getChunk(II,Status,Z); StaticCache2D.get вне бокса
+  никогда не достигается (liquid-скан = getChunk(II) 2-arg = чистый cache-get
+  без статус-правила); DelegatedLevelAccessor.getBiome/getBlockState = чистая
+  делегация (TransformerLevelAccessor переопределяет ТОЛЬКО записи);
+  getFiddledDistance/getFiddle/LinearCongruentialGenerator.next декодированы
+  бит-в-бит (LCG: l*(l*M+C)+x; fiddle = ((l>>24)&1023−512)*2^-11/...; пары
+  distZ+f1, distY+f2, distX+f3) — предикатный механизм зафиксирован в
+  worklog на случай будущего применения.
+- **ФИКС (5 строк)**: writableArea() → ванильный 16×16 (x/z: центральный чанк,
+  y: minY+1 .. minY+height−1). FF-машина остаётся (SFF=0 дефолт), abort-счётчик
+  = свидетель (n=0).
+- **ЗАМЕР (ff184_boxfix1; конфиг = aot180_use: SG=4 WN=23 PW=0 WARM_ARM=1 CS=6
+  SETTLE=3 PROF=1 RP=1 + JVM_FLAGS_ADD=AOT)**:
+  - **per-chunk 16.14** (база 17.55-18.15; Δ −1.4-2.0, вне шума ±0.5-1.0);
+  - wall 9.30s (было 10.45-10.71); волны: TERRAIN 4153 | FEATURES 8876 |
+    LIGHT 8994 | FULL 9104;
+  - **[struct-abort] n=0 wall=0.00** (было n=50 / 3214-3574ms);
+  - **struct func 3666 → 269ms (−93%)**, place 1026 → 233, loop 1033 → 267,
+    catch 24 → 0.0; struct 7.58 → 0.56 ms/ch;
+  - **iters 12946 → 15496, startCalls 12996 → 15496** — прерванные броском
+    структуры-циклы теперь завершаются; ops 932236 → 936272 (+0.43% =
+    ванильные mineshaft-блоки теперь стоят);
+  - material-гейты: **features=26797 / delegate=229 / skip=124 ИДЕНТИЧНЫ**;
+    deco mean 19677 → 16355us (−17%); acq 7709 → 4176ms/484 (−46%).
+- **CI-гейты**: decoab fill-bytes hash НЕ затронут — bridge-deco не запускает
+  Java-структуры (grep bridge_deco.rs/features_deco.rs: нет placeInChunk/
+  StructureStart); декой-дельта честного окна = ожидаемая (ops +0.43%).
+- **МАТЕМАТИКА 10 ms/ch**: wall 9.30s → 5.76s = −38% wall. Разрез волн:
+  TERRAIN 4153ms (45% = fill-движок + window-pool view-филлы), FEATURES
+  4.7s (throughput-bound на 2 lanes: 484×16.4ms/2 = 3.97s ✓ совпадает),
+  LIGHT/FULL хвосты 0.23s. CPU: 26.5 CPU-ms/ч → цель 20 при 100% утилизации
+  (сейчас 82%). Фронты: run=13.02 ms/ch (freeze batch 5000ms/431 вызовов =
+  11.6ms/вызов, ore-семья, trees), TERRAIN-волна, acq 8.6ms/fill, утилизация.
+- **NEXT (cont-184b)**: env-gated wall-тайминг стадий ore_prof (S_HM/S_NODES/
+  S_TAG/S_AIR) + freeze-batch разрез; ore-расширение; TERRAIN-волна;
+  ABAB-пара для вердикта (база = SAME-SESSION leg).
+
 ## cont-182 (2026-12-08): «добейся 1мс на колд чанках» — AOT-кэш JDK 25 (Leyden) LAND: честное окно 19.10 → 17.55-18.15 ms/ch (−7-9%), boot −3s, deco mean −20%; abort-фINDING #7 вскрыт до механизма (ring-cap + −2 shift), fast-fail паркуется 0/4 in-window
 - **RECOVERY #13**: рецикл снёс c-faster/ + JDK25 bin/. Канон переклонён
   (cont-180 87665367), JDK deb-экстракт + xjre-merge + conf/cacerts по

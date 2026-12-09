@@ -10174,3 +10174,67 @@ VM-диспетч) + deco blend 0.24ms/fill.
   cont-176 control-finding, .so/carver-код не менялся), rerun зелёный.
   Дополнительно: cont-180 (87665367) — ран 48086798768 SUCCESS; параллельный
   cont-181 (c27d9b74, deco CI lane) — ран 48100765436 SUCCESS.
+### cont-184 (2026-12-09, sandbox #15 recovery): «из 17.55 сделай 10 ms/ch» — шаг 1: abort-причина = наш writableArea 48×48 (ваниль 16×16); fix 5 строк; 17.55-18.15 → 16.14 ms/ch; abort n=0; struct −93%
+- RECOVERY #14: рецикл wiped c-faster/ + JDK bin/; канон переклонён
+  (cont-183 0a412ae); JDK из /tmp-инструментов (тот же deb-build);
+  .so из download (cont-182 = HEAD-код); AOT кэш валиден (boot 19s).
+- **ФОРЕНЗИКА по УЦЕЛЕВШИМ логам** (server263/logs/latest.log — SFF verify
+  ноги прошлой сессии): 28 ok / 19 «expected throw — call SUCCEEDED» (FP) /
+  FN (clipDist=1 + реальный throw, p0=MineShaftCorridor, запрошенный чанк
+  2516,2501 при филле 2518,2500). Обе стороны объяснены:
+- **БАЙТКОД (paper-26.3.jar, javap)**:
+  - WorldGenRegion.getChunk(II,Status,Z): dist = chessboard(center, запрос);
+    maxAllowed = dist < deps.size ? deps[dist] : null; chunk = cache.get;
+    success iff chunk != null && requested.isOrBefore(maxAllowed); иначе
+    throw (IllegalStateException → CrashReport 8 категорий → ReportedException,
+    ~64ms). actual-статус НЕ проверяется (только печатается), load-флаг
+    игнорируется → бросок ЧИСТО ПОЗИЦИОННЫЙ.
+  - getChunk(II) 2-arg (liquid-скан): cache.get → если null →
+    getChunk(II,EMPTY,true) → EMPTY.isOrBefore(всё) → НИКАКОГО статус-правила;
+    вне cache-бокса StaticCache2D.get не достигается (скан ⊂ writable ⊂ бокс).
+  - BiomeManager.getBiome(pos): abs = pos−2 (все оси, до кварт-конверсии);
+    parent = abs>>2; 8 углов (i&4/i&2/i&1: parent|parent+1); winner = min
+    getFiddledDistance (строго <, первый в порядке i); запрос = resolver
+    .getNoiseBiome(УГОЛ winner) → WGR default getNoiseBiome →
+    getChunk(QuartPos.toSection(qx)=qx>>2, ..., BIOMES, false).
+    → секция запроса = секция РОДИТЕЛЯ ИЛИ РОДИТЕЛЯ+1 кварта.
+  - getFiddledDistance: l = seed; 6×l = next(l, cx/cy/cz/cx/cy/cz);
+    f1 = fiddle(l); f2 = fiddle(next(l, seed)); f3 = fiddle(next(l, seed));
+    dist = sq(distZ+f3) + sq(distY+f2) + sq(distX+f1).
+    next(l,x) = l*(l*6364136223846793005+1442695040888963407)+x;
+    fiddle(l) = (double)(((l>>24)&1023)-512) * 8.7890625E-4.
+  - DelegatedLevelAccessor.getBiome/getBlockState = чистая делегация на
+    регион (javap); TransformerLevelAccessor переопределяет ТОЛЬКО записи —
+    реплика вердиктов через reg.* была бы бит-в-бит (не понадобилась).
+- **КОРЕНЬ (vаниль ChunkGenerator.java:526)**: getWritableArea(chunk) =
+  `new BoundingBox(minBlockX, minY+1, minBlockZ, minBlockX+15, maxY, +15)`
+  — 16×16 центрального чанка; DecoDriver.writableArea() был 48×48 (±16).
+  48×48 → clamp-центр edge-piece'а на краю полосы → parent-секция cx−2/cx+2
+  (−2 сдвиг) → dist 2 → deps[2] = structure_starts < BIOMES → бросок.
+  16×16 → parent ∈ {cx−1, cx}, угол ∈ {cx−1..cx+1} → dist ≤ 1 → ВАНИЛЛА
+  НИКОГДА НЕ БРОСАЕТ и СТАВИТ блоки. cont-182 «ванилла платила бы идентично»
+  — ОШИБКА (паритет был нарушен: aborted pieces = недостающие блоки).
+- **ФИКС**: writableArea() → ванильный 16×16 (+y от minY+1, maxY точный =
+  minY+height−1 = accessor.getMaxY()). Комментарий с полным механизмом
+  в коде. FF-машина (SFF) не тронута (дефолт 0); abort-счётчик = свидетель.
+- **ЗАМЕР ff184_boxfix1** (SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 SETTLE=3 PROF=1
+  RP=1 + JVM_FLAGS_ADD=AOT; та же конфигурация, что aot180_use1/2):
+  per-chunk **16.14** (база 17.55/18.15 — SAME-SESSION пара не снята, база
+  кросс-сессийная; Δ −1.4-2.0 при шуме ±0.5-1.0 → вердикт вне шума, ABAB
+  в следующей ноге); wall 9.30s; TERRAIN 4153 | FEATURES 8876 | LIGHT 8994 |
+  FULL 9104; struct func 3666→269ms; struct 7.58→0.56 ms/ch; abort n=0;
+  iters 12946→15496; ops 932236→936272 (+0.43%); features=26797/delegate=229/
+  skip=124 ИДЕНТИЧНЫ; deco mean 19677→16355us; acq 7709→4176ms/484;
+  upcalls 200497→200474 (объём тот же — pieces теперь выполняются до конца
+  вместо броска).
+- **PARITY**: ops +0.43% = mineshaft-блоки, которые ванилла ставила а мы
+  теряли → judge diff должен УЛУЧШИТЬСЯ. decoab fill-bytes гейт НЕ затронут
+  (bridge-deco структур не запускает — grep-доказательство). Материальные
+  счётчики идентичны.
+- **10 ms/ch математика**: wall 9.30s → цель 5.76s (−38%). CPU-разрез:
+  deco run=13.02 ms/ch × 484 = 6.3 CPU-s (34%); TERRAIN волна 4.15s wall
+  (fill-движок + pool view-филлы); acq 4176ms/484 = 8.6ms/fill wait;
+  freeze batch 5000ms/431 = 11.6ms/вызов. Утилизация 82% → 95% = −1.5s.
+- NEXT (cont-184b): ore_prof stage wall-тайминг (S_HM/S_NODES/S_TAG/S_AIR);
+  freeze-batch разрез (11.6ms/вызов — что внутри?); ore-расширение;
+  TERRAIN-волна (fill + view-филлы); ABAB-пара box-фикса.

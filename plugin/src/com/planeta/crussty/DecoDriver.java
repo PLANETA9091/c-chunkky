@@ -1114,10 +1114,20 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    private BoundingBox writableArea() {
+      // cont-184: VANILLA ChunkGenerator.getWritableArea — the CENTER chunk's
+      // own 16x16, y from minY+1 (ChunkGenerator.java:526). The former 48x48
+      // band let a piece clamped-center sit on the band edge; BiomeManager's
+      // -2 shift then maps the biome query onto a dist-2 chunk whose ring cap
+      // is structure_starts — BIOMES > structure_starts => unconditional
+      // ReportedException (~64ms CrashReport) => the whole structures loop
+      // aborts (50/window). With the 16x16 box the parent section is always
+      // in {cx-1, cx} and the +1-quart corner stays in {cx-1, cx, cx+1}:
+      // dist <= 1, BIOMES <= deps[1] => vanilla can NEVER throw here, and it
+      // PLACES those pieces. Vanilla-exact box => aborts impossible + parity.
       ChunkPos var1 = this.reg().getCenter();
       int var2 = var1.getMinBlockX();
       int var3 = var1.getMinBlockZ();
-      return new BoundingBox(var2 - 16, this.reg().getMinY(), var3 - 16, var2 + 31, this.reg().getMinY() + this.reg().getHeight() - 1, var3 + 31);
+      return new BoundingBox(var2, this.reg().getMinY() + 1, var3, var2 + 15, this.reg().getMinY() + this.reg().getHeight() - 1, var3 + 15);
    }
 
    private int PLAN_TOTAL() {
