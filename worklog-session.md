@@ -10366,3 +10366,11 @@ Java- cont-184 (writableArea fix + CRUS_ORE_TIMING); переименован в
 rebase на 8536a4c; их step-3 вердикт (hm-гейт доминирует в ore-интерналах)
 согласуется с этим фронтом; drain_wall/[ore-prof-wall] — compat-шим над TIMES,
 CRUS_ORE_TIMING маппится в diag-гейт.
+
+### cont-185 CI-вердикт
+- Ран 48269911941 (78c04ba): native/plugin/integration — все SUCCESS с первого
+  прогона; fill-bytes хэш-гейт a335ee8e7d625638 зелёный на раннере; rebase на
+  параллельный cont-184 (8536a4c) прошёл чисто (compat-шим drain_wall +
+  CRUS_ORE_TIMING->diag маппинг). Стена песочницы 57.7 -> 50.8 ms/ch (-12%),
+  ore-стена 11.7 -> 5.85 ms/ch, 16×16 окно 46.3; cverd 2.06 ms/ch (35%
+  остатка) — фронт cont-186.
