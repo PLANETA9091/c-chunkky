@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-09 (cont-188/189 recon: AOT regen -1.3 verdict; C2 storm 4-lever null; window geometry 576 chunks; NT takeover re-measured: 14% divergent post-invert-fix + live-regime slower (TERRAIN 6.4s, C2 4.26s) — pack-exact fill project confirmed as the only 5ms/ch path)",
+ "updated": "2026-12-09 (cont-189: NT takeover 14.1% divergent post-invert-fix + live-regime slower — pack-exact fill = the only 5ms/ch path)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
