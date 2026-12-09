@@ -346,6 +346,42 @@ if [ "$CV" = "1" ]; then
   fi
 fi
 
+# cont-188 C2-DRAIN: the warmup/staging burst queues a C2 compilation
+# backlog; the tail (large structure/deco methods, ~100-300ms of compiler
+# CPU EACH — jit-log verdict: ~20 comps = 2.0-2.5 CPU-s) churns ON the
+# measured volley (CPUPROBE: CompilerC2 2.3-2.5 CPU-s = 23-26% of wall).
+# The AOT cache does not cover these (they are hot only inside the ~9s
+# burst — below the recorder's flag threshold), so the only config-level
+# lever is to let the compiler threads drain BEFORE arming. Poll the C2
+# threads' CPU until the 1.5s delta is < 0.05s (idle), max C2DRAIN_MAX.
+C2DRAIN_MAX="${C2DRAIN_MAX:-20}"
+if [ "${C2DRAIN:-1}" = "1" ]; then
+  JPID=$(pgrep -f "paper.jar nogui" | head -1)
+  c2cpu() {
+    python3 - "$JPID" <<'PYX'
+import os,sys,glob
+pid=sys.argv[1]; tot=0.0
+for d in glob.glob(f"/proc/{pid}/task/*/"):
+    try:
+        if "C2 CompilerThre" not in open(d+"comm").read(): continue
+        rest=open(d+"stat").read().split(") ",1)[1].split()
+        tot+=(int(rest[11])+int(rest[12]))/os.sysconf("SC_CLK_TCK")
+    except Exception: pass
+print(f"{tot:.3f}")
+PYX
+  }
+  A=$(c2cpu); DRAINED=0
+  for i in $(seq 1 "$C2DRAIN_MAX"); do
+    sleep 1.5
+    B=$(c2cpu)
+    # python float compare: emit idle verdict
+    IDLE=$(python3 -c "print(1 if ($B - $A) < 0.05 else 0)")
+    if [ "$IDLE" = "1" ]; then DRAINED=1; break; fi
+    A=$B
+  done
+  echo "--- C2 drain: idle=$DRAINED after $i polls (cpu $A -> $B) ---"
+fi
+
 # reset + arm window, then forceload the measured window
 $RCON "crusgenstats reset" >/dev/null
 $RCON "crusgenstats window $W0X $W0Z $WN" >/dev/null

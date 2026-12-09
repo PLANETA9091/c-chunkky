@@ -10459,3 +10459,36 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   a335ee8e7d625638 зелёный на раннере (байт-точность capability-гейта
   подтверждена end-to-end судьёй). rebase на параллельный cont-186
   (14b8540f, Java-takeover park) чистый — только worklog.
+
+### cont-188 (2026-12-09): «16→5 ms/ch» — разведка фронта: AOT регенерация + AB, C2-шторм × 4 рычага = ноль, свежая декомпозиция, математика пола
+- Рецикл #16: c-faster/, cargo-компонент (шим без бинаря), AOT-кэш, /tmp-профиль —
+  всё снесено; leg186-логи уцелели в /home/z/my-project (база восстановлена).
+  cargo 1.100.1 standalone в toolchain bin; registry src вычищен (7 пустых).
+  HEAD = cont-187 161b9d0; .so пересобрана (21м11s), jar пересобран; gates
+  features=26797/delegate=229/skip=124 идентичны базе (паритет цел).
+- ГЕОМЕТРИЯ: базовые ноги = SG=4 WN=23 → окно 576 чанков (wall/576);
+  конфиг базы SG=4 PW=0 WR=0 WARM_ARM=1 CS=6 SETTLE=3 + AOT. PW=1-ноги
+  сессии невалидны (forceload>256, direct-драйвер в parity не init, prewarm
+  кэш мёртв без generateNoise — ff184_pw1 повторно подтверждён).
+- AB-серия (box ±0.5-1.0): A2 no-AOT 17.12; A1 AOT 15.99; A3 AOT+drain 15.86;
+  A4 AOT+tier4low 16.06; A5 AOT-merge 15.31; A6 AOT+WN_WARM=35 15.60.
+  ВЕРДИКТ AOT: −1.3 ms/ch, держать. ВЕРДИКТ ШТОРМ (CompilerC2 2.0-2.5 CPU-s
+  в окне на всех ногах): 4 рычага (drain-поллинг / Tier4-пороги / WN_WARM
+  2.25× / AOT-профиль-накопление) — все НЕ двигают. jit-лог: ~20-30 свежих
+  tier-4 компиляций burst-методов по 100-300ms (deleg/struct/waves-драйвер);
+  гипотеза = deopt/recompile-churn мегаморфных сайтов пак-разнообразия.
+  Цена ≈ 1.0-1.5s wall.
+- JFR jfr188 (663 сэмпла): paper-worldgen ≈ 50% Java-сэмплов (Aquifer 34,
+  Perlin 34, DensityBuffer 19, Interp fillCell 12, material rules 29,
+  Beardifier 26); deco-java 1.7%; park/sched 40% (oversubscription — не
+  рычаг). [run-prof]: native=8.95 ms/ch + loader=2.54 ms/ch (parse 2.52) —
+  deco ≈ 4.3 CPU-s натив + 1.2 loader. CPUPROBE: workers 9.99-10.67 (110-113%).
+- МАТЕМАТИКА 5 ms/ch: wall 8.8-9.0 → 2.88s. Без fill-takeover НЕ достижимо.
+  Программа: pack-exact fill (−2.5s) + deco run −60% (−0.8s) + шторм
+  кодово (−1.0-1.5s) → граница 5.0. cont-187 freeze-гейт честное окно не
+  трогает (freeze real 0.03-0.08 ms/ch).
+- Харнесс: +C2DRAIN (idle-поллинг C2 перед армом; безвреден, вердикт в
+  комментариях). Код натива/плагина не менялся — hash-гейты не затронуты.
+- NEXT cont-189: (a) pack-exact fill (DfNode→df263 транслятор, climate
+  сэмплеры, surface263-from-assets); (b) Rust-run перф (gdb-сэмплер или
+  PROF-слоты); (c) стабилизация мегаморфных сайтов.

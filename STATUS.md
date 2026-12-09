@@ -1,4 +1,83 @@
-## cont-184 (2026-12-09): «из 17.55 сделай 10 ms/ch» — шаг 1: FINDING #7 закрыт ПРИЧИНОЙ, а не предикатом — writableArea был 48×48 против ванильных 16×16 → abort'ы = наш артефакт, ванилла СТАВИТ эти блоки; честное окно 17.55-18.15 → **16.14 ms/ch** (−1.4-2.0), struct-фаза 7.58 → 0.56 ms/ch (−93%), abort n=0
+## cont-188 (2026-12-09): «16→5 ms/ch» — сессия-разведка фронта: AOT-кэш регенерирован (рецикл #16 снёс его) и подтверждён AB-парой (−1.3 ms/ch); C2-шторм окна (2.0-2.5 CPU-s = 23-26% wall) проверен против 4 конфиг-рычагов — ВСЕ НЕРЕЗУЛЬТАТИВНЫ; свежая декомпозиция: ванильный fill ≈ 50% Java-CPU (JFR), deco native run 8.95 + loader 2.54 ms/ch ([run-prof]); вердикт: пол 5 ms/ch = ТОЛЬКО через fill-takeover (pack-exact) + deco run -60% + шторм
+
+- **RECOVERY #16**: рецикл снёс c-faster/ И cargo-компонент toolchain'а
+  (rustup-шим «component cargo up to date», бинаря нет) И AOT-кэш
+  (tools/paper263.aot) И /tmp-профиль. Логи конт-186/187 (leg186_*) УЦЕЛЕЛИ
+  в /home/z/my-project/ — база восстановлена из них. Канон переклонён
+  (HEAD cont-187 161b9d0, CI-вердикт run 48374026094 зелёный в дереве);
+  cargo 1.100.1 поставлен standalone-дистрибутивом в toolchain bin;
+  битые распаковки cargo-registry (7 крейтов, пустые src/) вычищены —
+  cargo переупаковал из кэша; .so пересобран из HEAD (21м11s), плагин jar
+  пересобран (md5 ecd57091...), gates: features=26797/delegate=229/skip=124
+  ИДЕНТИЧНЫ базе (паритет-состояние на HEAD цело).
+- **ГЕОМЕТРИЯ ОКНА УТОЧНЕНА**: базовые ноги cont-186/187 = SG=4 (waves2),
+  WN=23 → окно **24×24 = 576 чанков** (per-chunk = wall/576, а НЕ 144 —
+  фраза «wall/144» в харнессе = исторический текст). Конфиг базы =
+  SG=4 PW=0 WR=0 WN=23 WARM_ARM=1 CS=6 SETTLE=3 PROF=1 RP=1
+  (+JVM_FLAGS_ADD=AOT). Первые два прогона сессии (PW=1) невалидны:
+  forceload-warmup 576>256 отклоняется Paper'ом, prewarm direct-драйвер
+  не инициализируется в parity-режиме, prewarm-кэш мёртв без generateNoise
+  (подтверждено ff184_pw1).
+- **БАЗА cont-187 ПЕРЕПОДТВЕРЖДЕНА** (same-session ноги, box ±0.5-1.0):
+  без AOT 17.12; с AOT 15.86/15.99/16.06/15.31/15.60 (средняя ~15.7);
+  waves=[TERRAIN 3.7-4.3s | FEATURES 4.4-5.0s | LIGHT/FULL хвосты 0.3-0.5s].
+  cont-187 freeze-гейт на честное окно НЕ влияет (freeze real CPU =
+  15-42ms/окно = 0.03-0.08 ms/ch — freeze=только мост/c-saves-регим).
+- **AOT-КЭШ РЕГЕНЕРИРОВАН** (scripts/aot263.sh train — record-нога на
+  текущем HEAD-коде + create; 184.9MB). AB-вердикт: **−1.3 ms/ch**
+  (17.12 → 15.7 средняя; согласуется с cont-182 −1.25..−1.86). boot
+  20.1 → 17.5s. AOT = ДЕРЖАТЬ (входит в базовый конфиг как JVM_FLAGS_ADD).
+- **C2-ШТОРМ — ГЛАВНАЯ ДИАГНОСТИКА СЕССИИ**: в окне CompilerC2 2.0-2.5
+  CPU-s (23-26% wall) на КАЖДОЙ ноге. jit,compilation-лог (Xlog в ноге
+  jfr188): в окне ~20-30 tier-4 компиляций ПО 100-300ms каждая — НЕ хвост
+  бэклога, а СВЕЖИЕ промоции deleg/struct-методов, горячих только в
+  burst'е (driveWaves2, freezeChecksBatch, chunkBiomes, MineshaftCorridor
+  ::postProcess, StructureTemplate::placeInWorld, LakeFeature::place,
+  TreeFeature::updateLeaves, FoliagePlacer...). Проверено 4 рычага — все
+  НЕРЕЗУЛЬТАТИВНЫ (шторм 2.0-2.5 стабилен): (1) C2-drain перед армом
+  (харнесс C2DRAIN=1, поллинг простоя C2-потоков) — бэклог пуст ДО окна,
+  промоции всё равно внутри; (2) Tier4InvocationThreshold 5000→1200 /
+  MinInv 600→300 / BackEdge 40000→12000 — порог всё равно пересекается
+  в окне; (3) WN_WARM=35 (warmup 36×36=1444 чанков = 2.25× инвокаций до
+  окна) — шторм на месте; (4) накопление AOT-профиля (2-я/3-я record-ноги
+  на том же .aotconfig, create заново) — кэш НЕ покрывает burst-методы
+  (рекордер флагает теми же динамическими порогами, что и tier-4
+  промоция). Гипотеза вердикта: шторм = deopt/recompile-churn пак-
+  разнообразия (контуров профилей мегаморфных сайтов), лечение ТОЛЬКО
+  кодовое (стабильные профили сайтов) либо fill-takeover (убирает
+  соседний Java-fill и его JIT-давление). Цена шторма ≈ 1.0-1.5s wall.
+- **СВЕЖАЯ ДЕКОМПОЗИЦИЯ ОКНА** (JFR jfr188, 663 сэмпла + [run-prof] + CPUPROBE):
+  - workers 9.99-10.67 CPU-s (110-113% wall); Server main 0.55-0.67;
+  - **paper-worldgen (ванильный Java fill) ≈ 50% Java-видимых сэмплов** —
+    Aquifer.computeSubstance 34, PerlinNoise/SmearedPerlin 34, DensityBuffer
+    19, InterpolatedFunction.fillCell 12, Sequence/ConditionRule (surface
+    material) 29, Beardifier 26 — ровно fill-движок 26.3;
+  - deco-driver(java) = 11 сэмплов (1.7%) — нативная deco CPU (Rust) в
+    Java-сэмплах невидима; [run-prof] живой ноги: **native=8.95 ms/ch +
+    loader=2.54 ms/ch** (68 секций/16 чанков, parse 2.52 из 2.54) — deco
+    run ≈ 4.3 CPU-s натив + 1.2 CPU-s loader на окно;
+  - park/sched 40% сэмплов = oversubscription 9 воркеров на 2 ядрах
+    (не рычаг — воркеры и так 110%);
+  - TERRAIN-волна 3.7-4.3s = ванильные филлы 576 rect (CS=6 margin-стейдж
+    работает: staging count 1092-1860 pre-arm ✓);
+- **МАТЕМАТИКА 5 ms/ch** (wall 8.8-9.0s → 2.88s): без fill-takeover недостижим.
+  Программа: (a) fill-takeover pack-exact (роутер+surface263 из assets пака;
+  df263-JSON-компилятор; TERRAIN 3.9-4.3s → ~1.4s = −2.5s) — проект,
+  парити-гейт region_diff на (3000,3000); (b) deco native run −60%
+  (клеточный цикл/END-batch; −1.5-2 CPU-s ≈ −0.8s wall); (c) шторм
+  (−1.0-1.5s) — кодовое. Итог: 2.88s = 5.0 ms/ch на границе достижимого.
+- **ХАРНЕСС**: +C2DRAIN/C2DRAIN_MAX (поллинг простоя C2 перед армом,
+  дефолт вкл, вреда нет — idle=1 poll); вердикт-комментарии в скрипте.
+- **CI/ГАТЫ**: код натива/плагина НЕ менялся (только харнесс) — fill-bytes
+  hash a335ee8e не затронут по построению; decoab-гейт не нужен.
+- **NEXT (cont-189 кандидаты)**: (a) начать pack-exact fill: карта
+  соответствия DfNode(worldgen.rs) → df263-узлы + climate-сэмплеры из
+  пак-роутера + surface263-компилятор из assets (скопировано в worklog);
+  (b) deco run: перф-разрез Rust-стороны (perf нет в песочнице — gdb-
+  сэмплер или новые PROF-слоты в batch-цикле); (c) шторм: стабилизация
+  профилей мегаморфных сайтов deleg/struct (java-сторона).
+
+### cont-184 (2026-12-09): «из 17.55 сделай 10 ms/ch» — шаг 1: FINDING #7 закрыт ПРИЧИНОЙ, а не предикатом — writableArea был 48×48 против ванильных 16×16 → abort'ы = наш артефакт, ванилла СТАВИТ эти блоки; честное окно 17.55-18.15 → **16.14 ms/ch** (−1.4-2.0), struct-фаза 7.58 → 0.56 ms/ch (−93%), abort n=0
 
 - **RECOVERY #14**: рецикл снёс c-faster/ + JDK25 bin/ + c-faster-base/. Канон
   переклонён (HEAD cont-183 0a412ae); JDK25 восстановлен из /tmp-инструментов
