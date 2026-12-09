@@ -26,10 +26,17 @@ sed -i 's/^rcon\.port=.*/rcon.port=25576/' server.properties
 sed -i 's/^level-name=.*/level-name=world/' server.properties
 # cont-184 noise-takeover (PARKED): the bukkit.yml generator registration +
 # shouldGenerateNoise=true DIVERGED (noise1 leg: features 24723 vs 26797 —
-# surface-before-biomeswap + beard-at-noise-status + fills 400/576). The pin
-# stays OFF until those are fixed; shouldGenerateNoise=false = the vanilla
-# delegate fill (the 16.14 ms/ch parity state).
-# grep -q "generator: CrusstyGen" bukkit.yml 2>/dev/null || printf '\nworlds:\n  world:\n    generator: CrusstyGen\n' >> bukkit.yml
+# surface-before-biomeswap + beard-at-noise-status + fills 400/576). cont-186
+# unblocked all three (pack-temps handshake armed at boot BEFORE any fill,
+# blocking beard ring = the vanilla STRUCTURE_STARTS guarantee, PW=0 live
+# fills) — the pin re-arms under NT=1. Without the pin Paper never routes
+# fillFromNoise -> generateNoise (fills=0, the vanilla delegate fill).
+if [ "${NT:-0}" = "1" ]; then
+  grep -q "generator: CrusstyGen" bukkit.yml 2>/dev/null || printf '\nworlds:\n  world:\n    generator: CrusstyGen\n' >> bukkit.yml
+else
+  # parity state: no generator pin — the vanilla delegate fill runs
+  sed -i '/generator: CrusstyGen/d' bukkit.yml 2>/dev/null
+fi
 # cont-167 cold-regime measurement config (disclosed): watchdog off (26.3
 # WatchdogThread burns 35-46% of wall sampling stalled main on 2 cores;
 # kill-switch = -Ddisable.watchdog + spigot timeout-time 0).
@@ -85,6 +92,10 @@ CRUS_NSROW="${NSROW:-}" \
 CRUS_MIXROW="${MIXROW:-}" \
 CRUS_STRUCT_FF="${SFF:-}" \
 CRUS_ORE_TIMING="${OT:-}" \
+CRUS_NOISE_TAKEOVER="${NT:-}" \
+CRUS_BEARD_BLOCK="${BB:-}" \
+CRUS_FILL263_PROF="${FP:-}" \
+CRUS_DECO_TAIL_DIAG="${DD:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
 echo $! > server.pid

@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-09",
+ "updated": "2026-12-09 (cont-186)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -524,6 +524,27 @@
     "noise x-collapse plane walk",
     "paper-side status-chain (cover 37-48%)"
    ]
+  },
+  {
+   "id": "cont-186",
+   "goal": "16 -> 5 ms/ch honest window",
+   "baseline": "15.27-15.41 ms/ch (recovered sandbox #15, cont-185 build)",
+   "landed": [
+    "noise-takeover Java infra: SurfaceSetup pack-temps handshake (149/149 biome names, registry 54 + pack 133), applySurfaceHandshake gated on CRUS_NOISE_TAKEOVER, bounded retry",
+    "BiomeSwap double patch (delegate + wrapper shadow biomeSource) — nt4 material gates IDENTICAL to baseline",
+    "blocking beard ring (getChunk x,z,STRUCTURE_STARTS,true; CRUS_BEARD_BLOCK)",
+    "Paper 26.3 terrain-lambda semantics pinned in code comments (doFill vs unconditional fillFromNoise under the wrapper)",
+    "minecraft:invert -> Negate in the legacy DF parser (the terralith prelim file killed the pack ctx -> silent v263 vanilla-params fallback = the 7.5% block divergence root)",
+    "region_diff.py chunk NBT block diff tool; harness NT/BB/FP/DD passthrough + bukkit.yml pin logic"
+   ],
+   "verdict": "takeover PARKED: pack-exact native fill is a project (df263 pack-router compiler + surface263 from pack assets); vanilla-params fills diverge 7.5% of blocks on the (3000,3000) pack region; parity first",
+   "findings": [
+    "honest window CPU budget: workers 9.9-10.5 CPU-s (deco run 6.3-6.5) + C2 2.0-3.8 (AOT does not cover pack-region gen shapes) + main 0.5",
+    "WT=4 worse (17.91 ms/ch); WARM_ARM=3 within noise; WT=8 default stands",
+    "run phase has no single dominant feature (66 features x ~0.1 ms/ch) — cuts must be batch-level (cell cycle/cverd/END)",
+    "5 ms/ch floor on this box ~= 10.6 CPU-ms/ch at 95% utilization — needs the pack-exact fill (-2 CPU-s) + deco run halved (-3 CPU-s) + C2 off the window (-1.5)"
+   ],
+   "next": "cont-187: pack router JSON -> df263 nodes; surface263 from pack assets; pack noises into the noise env; parity gate = region_diff on (3000,3000)"
   }
  ],
  "e2e_structure_2026_11_28": {

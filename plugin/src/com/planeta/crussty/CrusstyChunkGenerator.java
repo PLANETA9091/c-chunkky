@@ -89,6 +89,27 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static volatile boolean NATIVE_SURFACE = false;
    private static final Object SURFACE_RETRY_LOCK = new Object();
    private static volatile boolean surfaceRetried;
+   // cont-186: noise-stage takeover. shouldGenerateNoise()=true routes the
+   // Paper chunk-system fillFromNoise -> generateNoise = the native fill263
+   // (noise+surface+hood+carvers — the engine proven bit-exact in the bridge
+   // regime). Two prerequisites: (a) the surface handshake must SUCCEED so
+   // NATIVE_SURFACE=true arms surface263 on the pool ctxs and skips the
+   // vanilla surface stage (else vanilla surface re-ran on top of the native
+   // fill — the noise1 divergence); (b) the beard ring must see the same
+   // structure pieces the vanilla Beardifier sees at noise status (blocking
+   // neighbor load, BEARD_BLOCK). Default OFF = the parity state (vanilla
+   // Java noise+surface, the 16.14 ms/ch baseline).
+   private static final boolean TAKEOVER_NOISE = "1".equals(System.getenv("CRUS_NOISE_TAKEOVER"));
+   // cont-186: the beard neighbor load. getChunkAtIfLoadedImmediately misses
+   // pieces when the referenced chunk is not resident yet (the takeover
+   // burst: ring chunks mid-generation — the noise1 "smaller region ring").
+   // The vanilla Beardifier reads neighbors through the generation region
+   // cache which the dep graph guarantees at STRUCTURE_STARTS; replicate the
+   // same guarantee with the blocking ServerChunkCache.getChunk(x, z,
+   // STRUCTURE_STARTS, true). Default = the takeover flag; CRUS_BEARD_BLOCK
+   // overrides.
+   private static final boolean BEARD_BLOCK = TAKEOVER_NOISE
+      || "1".equals(System.getenv("CRUS_BEARD_BLOCK"));
    private static final boolean NATIVE_CARVERS;
    private static final boolean CARVE_IN_FILL;
    private static volatile boolean NATIVE_DECO;
@@ -368,16 +389,16 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    }
 
    public boolean shouldGenerateNoise() {
-      // cont-184 experiment (noise1 leg, PARKED): flipping this to true routes
-      // the chunk-system fillFromNoise -> generateNoise = the native fill263 —
-      // the leg DIVERGED: features 24723 vs 26797, ops 513489 vs 936272, the
-      // TERRAIN wave EXPLODED to 7296ms (was 3970). Causes diagnosed:
-      // (1) surface setup ran BEFORE the biome swap completed ("biome names
-      // unresolved: 95") -> NATIVE_SURFACE=false -> the vanilla surface stage
-      // re-ran on top of the native fill; (2) collectBeard at the NOISE status
-      // sees a smaller region ring than the vanilla Beardifier -> the structure
-      // terrain adjustments diverge; (3) fills coverage 400/576. The native
-      // fill stays on the direct/prefill lanes until those are fixed.
+      // cont-186 (Paper 26.3 bytecode truth, CustomChunkGenerator/NoiseBasedChunkGenerator):
+      // under the bukkit.yml pin the terrain lambda runs
+      //   if (shouldGenerateNoise) doFill();          // VANILLA Java noise
+      //   if (wrapper != null) fillFromNoise(chunk);   // OUR generateNoise — UNCONDITIONAL
+      // So shouldGenerateNoise=true gives DOUBLE noise compute (doFill + our
+      // fill overwriting it — the noise1 TERRAIN 7296ms and the nt2 7655ms).
+      // The takeover's fill comes from the unconditional fillFromNoise; this
+      // flag MUST stay false so doFill is skipped. The takeover is armed by
+      // the bukkit.yml pin itself (NT=1 in the harness). Without the pin this
+      // flag is irrelevant (no wrapper, no fillFromNoise — the vanilla path).
       return false;
    }
 
@@ -532,6 +553,114 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
    private static CrusstyChunkGenerator.PackData packDataFor(String var0) {
       return !DP_NATIVE ? null : PACK_CACHE.computeIfAbsent(var0, var0x -> extractPackData(var0x));
+   }
+
+   // cont-186: per-world pack-asset biome climate table (biome id ->
+   // [temperature, frozen?1:0]) parsed straight from the datapack
+   // worldgen/biome JSONs the ctx pool already loads. The surface handshake
+   // needs every ctx biome name resolved; the world biome registry lacks the
+   // 95 datapack biomes at boot (the noise1 "unresolved: 95"), so the pack
+   // JSONs are the deterministic source for them. The registry remains the
+   // first source (it is authoritative when complete); this table only fills
+   // the gaps.
+   private static final Map<String, Map<String, float[]>> PACK_BIOME_TEMPS = new ConcurrentHashMap<>();
+
+   static Map<String, float[]> packBiomeTemps(String var0) {
+      if (var0 == null || !DP_NATIVE) {
+         return null;
+      }
+
+      return PACK_BIOME_TEMPS.computeIfAbsent(var0, var0x -> {
+         HashMap<String, float[]> var1 = new HashMap<>();
+         CrusstyChunkGenerator.PackData var2 = packDataFor(var0x);
+         if (var2 != null) {
+            for (int var3 = 0; var3 < var2.paths().length; var3++) {
+               String var4 = var2.paths()[var3];
+               int var5 = var4.indexOf("/worldgen/biome/");
+               if (var5 >= 0 && var4.endsWith(".json")) {
+                  String var6 = var4.substring(0, var5) + ":" + var4.substring(var5 + "/worldgen/biome/".length(), var4.length() - 5);
+                  try {
+                     String var7 = new String(var2.blobs()[var3], StandardCharsets.UTF_8);
+                     float var8 = topLevelFloat(var7, "temperature");
+                     boolean var9 = "frozen".equals(topLevelString(var7, "temperature_modifier"));
+                     if (!Float.isNaN(var8)) {
+                        var1.put(var6, new float[]{var8, var9 ? 1.0f : 0.0f});
+                     }
+                  } catch (Throwable var10) {
+                     Logger.getLogger("CrusstyGen").warning("pack biome temps: " + var6 + " parse failed: " + var10);
+                  }
+               }
+            }
+         }
+
+         Logger.getLogger("CrusstyGen").info("pack biome climate table: " + var1.size() + " biomes from datapack assets");
+         return var1;
+      });
+   }
+
+   // top-level JSON number for `key` (brace-depth scan; biome JSONs keep
+   // temperature/temperature_modifier at the object root).
+   private static float topLevelFloat(String var0, String var1) {
+      int[] var2 = topLevelValueSpan(var0, var1);
+      if (var2 == null) {
+         return Float.NaN;
+      }
+
+      try {
+         return Float.parseFloat(var0.substring(var2[0], var2[1]).trim());
+      } catch (Throwable var3) {
+         return Float.NaN;
+      }
+   }
+
+   private static String topLevelString(String var0, String var1) {
+      int[] var2 = topLevelValueSpan(var0, var1);
+      return var2 == null ? null : var0.substring(var2[0], var2[1]).trim();
+   }
+
+   private static int[] topLevelValueSpan(String var0, String var1) {
+      String var2 = "\"" + var1 + "\"";
+      int var3 = 0;
+      int var4 = var0.length();
+
+      while ((var3 = var0.indexOf(var2, var3)) >= 0) {
+         int var5 = var0.indexOf(":", var3 + var2.length());
+         if (var5 < 0) {
+            return null;
+         }
+
+         var5++;
+         while (var5 < var4 && (var0.charAt(var5) == ' ' || var0.charAt(var5) == '\t')) {
+            var5++;
+         }
+
+         if (var5 >= var4) {
+            return null;
+         }
+
+         int var6;
+         if (var0.charAt(var5) == '"') {
+            var6 = var0.indexOf(34, var5 + 1);
+            while (var6 > 0 && var0.charAt(var6 - 1) == '\\') {
+               var6 = var0.indexOf(34, var6 + 1);
+            }
+
+            if (var6 < 0) {
+               return null;
+            }
+
+            return new int[]{var5 + 1, var6};
+         }
+
+         var6 = var5;
+         while (var6 < var4 && ",}]\n\r".indexOf(var0.charAt(var6)) < 0) {
+            var6++;
+         }
+
+         return new int[]{var5, var6};
+      }
+
+      return null;
    }
 
    private static CrusstyChunkGenerator.PackData extractPackData(String var0) {
@@ -2845,7 +2974,12 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                                  long var26 = (Long)var25;
                                  int var28 = (int)(var26 & 4294967295L);
                                  int var29 = (int)(var26 >> 32);
-                                 Object var30 = mGetChunkAtIfLoaded.invoke(var48, var28, var29);
+                                 Object var30 = BEARD_BLOCK
+                                    ? mGetChunkFull.invoke(
+                                       var48, var28, var29,
+                                       cChunkStatus.getField("STRUCTURE_STARTS").get(null), Boolean.TRUE
+                                    )
+                                    : mGetChunkAtIfLoaded.invoke(var48, var28, var29);
                                  if (var30 != null) {
                                     Object var31 = mGetStartForStructure.invoke(var30, var20);
                                     if (var31 != null && (Boolean)mStartIsValid.invoke(var31)) {
@@ -3239,6 +3373,14 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static void applySurfaceHandshake(CrusstyChunkGenerator.CtxPool var0, World var1) {
       if ("1".equals(System.getenv("CRUS_NO_NATIVE_SURFACE"))) {
          Logger.getLogger("CrusstyGen").info("native surface DISABLED via CRUS_NO_NATIVE_SURFACE");
+      } else if (!TAKEOVER_NOISE && !"1".equals(System.getenv("CRUS_FORCE_NATIVE_SURFACE"))) {
+         // cont-186 parity guard: without the fill takeover the in-window noise
+         // is the VANILLA Java fill, so the vanilla surface stage must run on
+         // top of it. Arming surface263 here would skip the vanilla surface
+         // and strip terrain of surface blocks. The handshake only arms with
+         // the takeover (or the explicit override).
+         Logger.getLogger("CrusstyGen")
+            .info("native surface handshake deferred (takeover off — vanilla noise+surface parity state)");
       } else {
          try {
             long var2 = var0.firstCtx();
@@ -3253,7 +3395,8 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
             LOG.info("surface handshake: bulkReady=" + bulkReady + " bulkBroken=" + bulkBroken + " reason=" + bulkFailReason);
             Class var5 = Class.forName("com.planeta.crussty.SurfaceSetup");
-            var5.getMethod("apply", long[].class, World.class, String[].class).invoke(null, var0.all(), var1, var4);
+            var5.getMethod("apply", long[].class, World.class, String[].class, String.class)
+               .invoke(null, var0.all(), var1, var4, var1.getName());
             NATIVE_SURFACE = true;
             Logger.getLogger("CrusstyGen").info("native surface engine active (" + var4.length + " states)");
          } catch (ClassNotFoundException var6) {
@@ -3271,30 +3414,52 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    }
 
    private static void retrySurface(CrusstyChunkGenerator.CtxPool var0, WorldInfo var1) {
-      if (!surfaceRetried && !NATIVE_SURFACE) {
-         surfaceRetried = true;
+      // cont-186: bounded retry instead of one-shot. The noise1 leg lost the
+      // handshake permanently when the first fill raced the boot (one-shot
+      // surfaceRetried=true). 3 attempts with a 1s pause; concurrent workers
+      // funnel through SURFACE_RETRY_LOCK and stop as soon as NATIVE_SURFACE
+      // flips.
+      if (!NATIVE_SURFACE) {
+         synchronized (SURFACE_RETRY_LOCK) {
+            for (int attempt = 0; attempt < 3 && !NATIVE_SURFACE && !surfaceRetriedRetryDone(); attempt++) {
+               if (attempt > 0) {
+                  try {
+                     Thread.sleep(1000L);
+                  } catch (InterruptedException var9) {
+                     Thread.currentThread().interrupt();
+                     break;
+                  }
+               }
 
-         try {
-            if (!bulkReady && !bulkBroken) {
-               initBulk();
+               try {
+                  if (!bulkReady && !bulkBroken) {
+                     initBulk();
+                  }
+
+                  if (!bulkReady) {
+                     Logger.getLogger("CrusstyGen").warning("surface retry skipped: bulk init unavailable (reason=" + bulkFailReason + ")");
+                     return;
+                  }
+
+                  World var2 = Bukkit.getWorld(var1.getName());
+                  if (var2 == null) {
+                     return;
+                  }
+
+                  applySurfaceHandshake(var0, var2);
+                  Logger.getLogger("CrusstyGen").info("surface handshake retry[" + attempt + "] -> NATIVE_SURFACE=" + NATIVE_SURFACE);
+               } catch (Throwable var3) {
+                  Logger.getLogger("CrusstyGen").warning("surface retry failed (vanilla surface stays): " + var3);
+               }
             }
 
-            if (!bulkReady) {
-               Logger.getLogger("CrusstyGen").warning("surface retry skipped: bulk init unavailable (reason=" + bulkFailReason + ")");
-               return;
-            }
-
-            World var2 = Bukkit.getWorld(var1.getName());
-            if (var2 == null) {
-               return;
-            }
-
-            setupSurface(var0, var2);
-            Logger.getLogger("CrusstyGen").info("surface handshake retry -> NATIVE_SURFACE=" + NATIVE_SURFACE);
-         } catch (Throwable var3) {
-            Logger.getLogger("CrusstyGen").warning("surface retry failed (vanilla surface stays): " + var3);
+            surfaceRetried = true;
          }
       }
+   }
+
+   private static boolean surfaceRetriedRetryDone() {
+      return surfaceRetried;
    }
 
    static synchronized short[] extendPalette(String[] var0, Function<String, Object> var1) {

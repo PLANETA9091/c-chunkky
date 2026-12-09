@@ -17,6 +17,16 @@ public final class BiomeSwap {
       Object var7 = var0.getClass().getMethod("getHandle").invoke(var0);
       Object var8 = var7.getClass().getMethod("getChunkSource").invoke(var7);
       Object var9 = var8.getClass().getMethod("getGenerator").invoke(var8);
+      // cont-186: the chunk BIOMES step (ChunkGenerator.doCreateBiomes) reads
+      // the biomeSource field of the generator OBJECT the chunk system sees —
+      // under the bukkit.yml pin that is the CustomChunkGenerator wrapper,
+      // whose field is the base-ChunkGenerator shadow (distinct from the
+      // NoiseBasedChunkGenerator's own field). The nt2 leg proved it: the
+      // delegate-only patch left [biome_fill n=0] and the features diverged
+      // (24723 vs 26797). BOTH fields must land the grid source: the
+      // delegate's (the structure state + the delegate's own terrain paths
+      // read it via getBiomeSource()) and the wrapper's shadow (doCreateBiomes).
+      Object varWrapper = var9;
       // cont-184: with the bukkit.yml generator registration the world's
       // generator = Paper's CustomChunkGenerator wrapper; its getBiomeSource()
       // delegates to the NMS delegate — the swap must land on the DELEGATE's
@@ -71,6 +81,30 @@ public final class BiomeSwap {
             }
 
             var10.set(var9, var16);
+            // cont-186: the wrapper's own shadow field — the chunk BIOMES
+            // step (doCreateBiomes) reads THIS one under the pin. Without it
+            // the grid source never sees a query ([biome_fill n=0] in nt2).
+            if (varWrapper != null && varWrapper != var9) {
+               Field varWrapField = null;
+               for (Class varWc = varWrapper.getClass(); varWc != null && varWrapField == null; varWc = varWc.getSuperclass()) {
+                  for (Field varWf : varWc.getDeclaredFields()) {
+                     if (varWf.getName().equals("biomeSource") && !java.lang.reflect.Modifier.isStatic(varWf.getModifiers())) {
+                        varWf.setAccessible(true);
+                        varWrapField = varWf;
+                        break;
+                     }
+                  }
+               }
+
+               if (varWrapField != null) {
+                  if (varWrapField.get(varWrapper) != var16) {
+                     varWrapField.set(varWrapper, var16);
+                     Logger.getLogger("CrusstyGen").info("world: wrapper biomeSource shadow patched to native grid source");
+                  }
+               } else {
+                  Logger.getLogger("CrusstyGen").warning("world: wrapper biomeSource shadow field not found (chunk biomes stay on the wrapper source)");
+               }
+            }
             if ("1".equals(System.getenv("CRUS_STRUCT_RESWAP"))) {
                try {
                   Object var32 = null;

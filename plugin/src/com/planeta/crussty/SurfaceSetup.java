@@ -1,6 +1,7 @@
 package com.planeta.crussty;
 
 import java.lang.reflect.Field;
+import java.util.Map;
 import java.util.Optional;
 import java.util.logging.Logger;
 import net.minecraft.core.DefaultedRegistry;
@@ -18,9 +19,18 @@ import net.minecraft.world.level.block.state.properties.Property;
 import org.bukkit.World;
 
 public final class SurfaceSetup {
-   public static void apply(long[] var0, World var1, String[] var2) throws Exception {
-      Logger var3 = Logger.getLogger("CrusstyGen");
-      var3.info("surface handshake: " + var2.length + " states -> " + var0.length + " pool ctxs");
+   // cont-186: the 4th param is the world name — the biome climate table
+   // (temperature / temperature_modifier per biome id) now resolves from TWO
+   // sources: the world biome registry first (authoritative when complete),
+   // then the datapack asset JSONs via CrusstyChunkGenerator.packBiomeTemps
+   // (the world registry lacks the datapack biomes at boot — the noise1
+   // "biome names unresolved: 95" — while the pack JSONs carry exactly the
+   // same climate fields the registry would expose). A name resolved by
+   // neither source still fails the handshake (fail-safe: vanilla surface
+   // stays, parity untouched).
+   public static void apply(long[] var0, World var1, String[] var2, String var3) throws Exception {
+      Logger var3x = Logger.getLogger("CrusstyGen");
+      var3x.info("surface handshake: " + var2.length + " states -> " + var0.length + " pool ctxs");
       short[] var4 = CrusstyChunkGenerator.extendPalette(var2, var0x -> {
          try {
             return resolveBlockState(var0x);
@@ -29,7 +39,7 @@ public final class SurfaceSetup {
          }
       });
       if (var4 == null) {
-         var3.warning("surface handshake: extendPalette returned null (bulk palette unavailable)");
+         var3x.warning("surface handshake: extendPalette returned null (bulk palette unavailable)");
          throw new IllegalStateException("palette unavailable (bulk init failed)");
       } else {
          String[] var5 = ChunkGenNative.ctxBiomeNames(var0[0]);
@@ -40,6 +50,7 @@ public final class SurfaceSetup {
             Registry var9 = (Registry)var8;
             float[] var10 = new float[var5.length];
             boolean[] var11 = new boolean[var5.length];
+            boolean[] var12r = new boolean[var5.length];
             int var12 = 0;
 
             for (int var13 = 0; var13 < var5.length; var13++) {
@@ -56,7 +67,37 @@ public final class SurfaceSetup {
                   var18.setAccessible(true);
                   Object var19 = var18.get(var17);
                   var11[var13] = var19 != null && "FROZEN".equals(var19.toString());
+                  var12r[var13] = true;
                }
+            }
+
+            int unresolvedAfterRegistry = var12;
+            if (var12 > 0) {
+               Map<String, float[]> pack = CrusstyChunkGenerator.packBiomeTemps(var3);
+               int still = 0;
+               if (pack != null) {
+                  for (int i = 0; i < var5.length; i++) {
+                     if (var12r[i]) {
+                        continue;
+                     }
+
+                     float[] t = pack.get(var5[i]);
+                     if (t != null) {
+                        var10[i] = t[0];
+                        var11[i] = t[1] != 0.0f;
+                        var12r[i] = true;
+                        var12--;
+                     } else {
+                        still++;
+                     }
+                  }
+               } else {
+                  still = var12;
+               }
+
+               var3x.info("surface handshake biome temps: registry=" + (var5.length - unresolvedAfterRegistry)
+                  + " packFallback=" + (unresolvedAfterRegistry - still) + " unresolved=" + still);
+               var12 = still;
             }
 
             if (var12 > 0) {

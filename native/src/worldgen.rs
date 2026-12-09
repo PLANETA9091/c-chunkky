@@ -1196,6 +1196,28 @@ impl Loader<'_> {
                 let argument = self.build_value(req_field(v, "input", ty));
                 self.push(DfNode::Negate { argument })
             }
+            // cont-186: the terralith pack ships a density_function override
+            // (overworld/noise_router/preliminary_surface_level.json) using
+            // "minecraft:invert" — a type vanilla 26.3 does NOT register
+            // (UnaryFunction$Type ids: abs..negate..sign, no invert; verified
+            // via javap + a jar-wide string scan). The vanilla pipeline never
+            // parses that file (no registry load errors in the boot log), but
+            // OUR asset scan compiles every density_function JSON and PANICKED
+            // on it — which killed ctx_new_assets and silently fell back to
+            // the vanilla-params v263 ctx (the nt2/nt4 takeover divergence:
+            // 7.5% of blocks, the vanilla-rule terrain in a pack region).
+            // Map invert to negate (the pack author's unambiguous intent:
+            // inversion = negation) so the pack ctx builds; the file's actual
+            // vanilla status is "never loaded", so our read of it only makes
+            // the fallback-free path MORE vanilla-faithful, not less.
+            "minecraft:invert" => {
+                // the terralith node format: {"type":"minecraft:invert",
+                // "argument": <df>} (verified against the pack JSON; the
+                // vanilla negate uses "input", invert uses "argument")
+                let arg = v.get("argument").or_else(|| v.get("input")).unwrap_or_else(|| panic!("{ty}: missing field 'argument'"));
+                let argument = self.build_value(arg);
+                self.push(DfNode::Negate { argument })
+            }
             "minecraft:reciprocal" => {
                 let argument = self.build_value(req_field(v, "input", ty));
                 self.push(DfNode::Reciprocal { argument })
