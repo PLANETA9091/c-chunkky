@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-09 (cont-186)",
+ "updated": "2026-12-09 (cont-188/189 recon: AOT regen -1.3 verdict; C2 storm 4-lever null; window geometry 576 chunks; NT takeover re-measured: 14% divergent post-invert-fix + live-regime slower (TERRAIN 6.4s, C2 4.26s) — pack-exact fill project confirmed as the only 5ms/ch path)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -938,5 +938,38 @@
   ],
   "ci": "run 48256858311 (81e8ee48, the box fix) = SUCCESS — full gates green incl. the fill-bytes hash (bridge runs no Java structures, the prediction held) and the judge on the parity-relevant change",
   "final_state": "honest window 16.14 ms/ch (17.55-18.15 -> 16.14, -1.4-2.0 beyond the box noise); struct -93%; abort n=0; the 10 target fronts: noise takeover (-2.5s wall, parked with full diagnostics), native deco run CPU, utilization 82->95%"
+ },
+ "honest_window_floor_math": {
+  "goal_ms_per_chunk": 5.0,
+  "window_wall_target_s": 2.88,
+  "baseline_cont188_ms": [
+   15.31,
+   15.6,
+   15.86,
+   15.99,
+   16.06
+  ],
+  "baseline_no_aot": 17.12,
+  "waves_s": {
+   "TERRAIN(vanilla fill)": "3.7-4.3",
+   "FEATURES(deco)": "4.4-5.0",
+   "tails": "0.3-0.5"
+  },
+  "worker_cpu_s": "9.99-10.67 (110-113% wall)",
+  "java_visible_samples": {
+   "paper-worldgen(fill)": "~50%",
+   "deco-java": "1.7%",
+   "park/sched(oversub)": "40%"
+  },
+  "deco_native_run_prof_ms_per_chunk": {
+   "native": 8.95,
+   "loader": 2.54,
+   "parse_per_section_us": 37
+  },
+  "program_to_5": [
+   "pack-exact fill takeover: router+surface263 from pack assets, df263 JSON compiler — TERRAIN -2.5s (gated: region_diff (3000,3000) = 14% divergent today; live-fill threading model also needed: NT live TERRAIN 6.4s worse than parity)",
+   "deco native run -60%: cell cycle/END-batch cuts -1.5-2 CPU-s",
+   "C2 storm code-level: megamorphic site stabilization -1.0-1.5s"
+  ]
  }
 }
