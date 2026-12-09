@@ -10272,3 +10272,23 @@ VM-диспетч) + deco blend 0.24ms/fill.
   ordering (биом-имена до boot-филлов), бёрд на noise-статусе, покрытие.
   Остальные фронты: ore-семья (run=13.02, нативный Rust — стен-тайминг
   ore_prof стадий), утилизация 82→95%.
+
+### cont-184 step 3 (2026-12-09): ore_prof env-gated wall-тайминг (CRUS_ORE_TIMING=1) — ore НЕ узкое место честного окна
+- ore_prof::measure_t (WALL[slot] атомики + OnceLock env-гейт, нулевая цена
+  без env) на 4 стадиях place_ore + [ore-prof-wall] строка в drain
+  (native/src/features_place.rs + features_jni.rs). Passthrough OT= в
+  harness. cargo registry реанимирован (рецикл съел src/cache; re-fetch).
+- **Замер (ff184_oretime, relfast .so + OT=1; окно 16.49 ms/ch — relfast+
+  тайминг-оверход): [ore-prof-wall] tag=0.14-0.51ms nodes=0.67-1.39ms
+  hm=23-61ms air=0.62-1.11ms per window** → внутри ore доминирует hm-гейт
+  (скан бокса вены по heightmap), но ВЕСЬ ore = ~25-63ms/окно = 0.05-0.13
+  ms/ch — **ore-семья НЕ является узким местом честного окна** (атрибуция
+  cont-180 «ore 9 из 11.1 staged» = c-saves/bridge-путь, другой режим).
+- [run-prof-top] (нативные per-feature таймеры): топ = terralith canyon/
+  cliff grass runs + ore_dirt + patch_grass — относительный разрез для
+  будущих нативных оптимизаций.
+- **Разрез честного окна (16.14-16.49 ms/ch, wall 9.3-9.7s)**: TERRAIN волна
+  4.0-4.3s = ванильный Java fill (noise-takeover запаркован, −2.5s при
+  интеграции), FEATURES волна 4.7s = нативный deco run 6.3 CPU-s / 2 lanes
+  + structures 0.27s + light, хвосты 0.4s. До 10 ms/ch: noise-takeover
+  (−2.5s) + run-CPU (−0.5-1s) + утилизация 82→95% (−0.5-1s).

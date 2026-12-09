@@ -2692,6 +2692,48 @@ pub mod ore_prof {
             CALLS[3].swap(0, Ordering::Relaxed),
         ]
     }
+
+    // cont-184: env-gated wall timing (CRUS_ORE_TIMING=1) — the cont-183
+    // 1/8 wall sampler distorted x6; this one is exact per-stage wall time
+    // accumulated only when the env is set (zero cost otherwise: the check
+    // is a cached OnceLock bool).
+    static WALL: [AtomicU64; 4] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    static TIMING_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    fn timing_on() -> bool {
+        *TIMING_ON.get_or_init(|| {
+            std::env::var("CRUS_ORE_TIMING").map(|v| v.trim() == "1").unwrap_or(false)
+        })
+    }
+
+    /// env-gated wall-timed variant: accumulates nanoseconds into WALL[slot].
+    #[inline]
+    pub fn measure_t<R>(slot: usize, f: impl FnOnce() -> R) -> R {
+        if timing_on() {
+            let t0 = std::time::Instant::now();
+            let r = f();
+            WALL[slot].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            r
+        } else {
+            measure(slot, f)
+        }
+    }
+
+    /// (tag, nodes, height-gate, air) wall ns per window; resets. Meaningful
+    /// only with CRUS_ORE_TIMING=1 (else all zeros).
+    pub fn drain_wall() -> [u64; 4] {
+        [
+            WALL[0].swap(0, Ordering::Relaxed),
+            WALL[1].swap(0, Ordering::Relaxed),
+            WALL[2].swap(0, Ordering::Relaxed),
+            WALL[3].swap(0, Ordering::Relaxed),
+        ]
+    }
 }
 
 fn magma_valid(ctx: &PlaceCtx, p: BlockPos) -> bool {
@@ -2814,7 +2856,7 @@ fn place_ore(
     // early gate: any column in the box with ocean-floor height >= y0
     let mut ok = false;
     let mut gate_h: i32 = i32::MIN;
-    ore_prof::measure(ore_prof::S_HM, || {
+    ore_prof::measure_t(ore_prof::S_HM, || {
         'outer: for ix in x0..=x0 + width {
             for iz in z0..=z0 + width {
                 let h = ctx.level.height(crate::features_deco::HeightmapTy::OceanFloorWg, ix, iz);
@@ -2855,7 +2897,7 @@ fn place_ore(
     };
 
     // vein node cloud (Mth.sin/cos = the 65536-entry f32 table)
-    let pts: Vec<(f64, f64, f64, f64)> = ore_prof::measure(ore_prof::S_NODES, || {
+    let pts: Vec<(f64, f64, f64, f64)> = ore_prof::measure_t(ore_prof::S_NODES, || {
         let mut pts: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(size as usize);
         for i2 in 0..size {
             let fr = i2 as f32 / size_f;
@@ -2959,7 +3001,7 @@ fn place_ore(
                         let tag_hit = if fast && vbuf[ti] != crate::features_deco::VD_MIXED {
                             vbuf[ti] == crate::features_deco::VD_TRUE
                         } else {
-                            ore_prof::measure(ore_prof::S_TAG, || {
+                            ore_prof::measure_t(ore_prof::S_TAG, || {
                                 rule_test_matches(rt, ctx.level, pos, rng)
                             })
                         };
@@ -2972,7 +3014,7 @@ fn place_ore(
                         let hit = tag_hit && {
                             let skip = should_skip_air_check(rng, discard);
                             let w = skip || {
-                                let air = ore_prof::measure(ore_prof::S_AIR, || {
+                                let air = ore_prof::measure_t(ore_prof::S_AIR, || {
                                     is_adjacent_to_air(ctx.level, pos)
                                 });
                                 !air

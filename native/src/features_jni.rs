@@ -126,6 +126,12 @@ fn prof_chunk_tick() {
         "[ore-prof] tag={} nodes={} hm={} air={} (calls/window, exact)",
         ore[0], ore[1], ore[2], ore[3],
     ));
+    // cont-184: per-stage wall ns (CRUS_ORE_TIMING=1 legs only; zeros else)
+    let ore_w = crate::features_place::ore_prof::drain_wall();
+    crate::ffi::log_warn(&format!(
+        "[ore-prof-wall] tag={:.2}ms nodes={:.2}ms hm={:.2}ms air={:.2}ms (window, CRUS_ORE_TIMING=1)",
+        ore_w[0] as f64 / 1e6, ore_w[1] as f64 / 1e6, ore_w[2] as f64 / 1e6, ore_w[3] as f64 / 1e6,
+    ));
     // top-10 features by accumulated native wall (window only)
     let mut top: Vec<(String, u64, u64)> = PROF_FEAT
         .lock()

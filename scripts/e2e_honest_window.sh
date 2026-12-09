@@ -84,6 +84,7 @@ CRUS_SNAP_FULL="${SFULL:-}" \
 CRUS_NSROW="${NSROW:-}" \
 CRUS_MIXROW="${MIXROW:-}" \
 CRUS_STRUCT_FF="${SFF:-}" \
+CRUS_ORE_TIMING="${OT:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
