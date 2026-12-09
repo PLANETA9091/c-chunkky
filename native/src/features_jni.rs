@@ -1485,6 +1485,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         &d.uid_names,
         zoom_seed,
         &st_flags,
+        // cont-186: the JNI loader reads the LIVE region — staleness is
+        // semantically real (flushed feature writes reach it); no re-stamp.
+        false,
     );
     let olen = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
     if olen < 5 {
@@ -1731,6 +1734,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         &d.uid_names,
         zoom_seed,
         &st_flags,
+        // cont-186: the JNI loader reads the LIVE region — staleness is
+        // semantically real (flushed feature writes reach it); no re-stamp.
+        false,
     );
     let b_t2 = b_now();
     // ---- pin ops + per_run for the whole batch ---------------------------
@@ -2011,6 +2017,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         &d.uid_names,
         zoom_seed,
         &st_flags,
+        // cont-186: the JNI loader reads the LIVE region — staleness is
+        // semantically real (flushed feature writes reach it); no re-stamp.
+        false,
     );
     let olen = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
     if olen < 6 {

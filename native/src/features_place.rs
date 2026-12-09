@@ -2689,7 +2689,21 @@ pub mod ore_prof {
     pub const S_GB: usize = 9;
     /// wg_heightmaps computes (LRU misses) — the build cost driver
     pub const S_WGC: usize = 10;
-    static CALLS: [AtomicU64; 11] = [
+    /// cont-186: classify_section build wall inside cell_verdicts — the
+    /// once-per-(plan,section) table build is charged to S_CVERD as a lump;
+    /// separating it decides whether the per-plan memo is enough or the
+    /// level-level section-table cache is the real lever.
+    pub const S_CVERDB: usize = 11;
+    /// cont-186: ChunkLevel::biome_has_feature calls (diag-gated) — the
+    /// BiomeFilter placement leg priced ~9.3 ms/ch by the CRUS_NOBIOF
+    /// bisect; the volume is the missing half of the equation.
+    pub const S_BIOF: usize = 12;
+    /// cont-186: biome_has_feature stage wall (diag-gated, add_time).
+    pub const S_BIOFT: usize = 13;
+    static CALLS: [AtomicU64; 14] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
@@ -2706,7 +2720,11 @@ pub mod ore_prof {
     /// NEXT: call counts alone could not attribute the ~9 ms ore block; the
     /// timer pair is accepted under the diag gate — ~845 calls/fill x ~40ns
     /// is <4% of the measured stage, and only relative shares are read).
-    static TIMES: [AtomicU64; 10] = [
+    static TIMES: [AtomicU64; 14] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
@@ -2733,6 +2751,13 @@ pub mod ore_prof {
         })
     }
 
+    /// cont-186: public diag-gate read for call sites that time a region
+    /// only under the diag envs (biome_has_feature wall).
+    #[inline]
+    pub fn diag_on() -> bool {
+        diag()
+    }
+
     /// diag-gated direct TIMES slot access (cont-184 instrument timers that
     /// live outside measure() call sites — the grid query/build walls).
     #[inline]
@@ -2749,6 +2774,17 @@ pub mod ore_prof {
     #[inline]
     pub fn bump(slot: usize) {
         if diag() {
+            CALLS[slot].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// cont-186: diag-gated stage-wall add for call sites that time a REGION
+    /// of code (not a closure) — the classify build inside cell_verdicts.
+    /// Same observer-effect discipline as bump(): zero cost outside diag.
+    #[inline]
+    pub fn add_time(slot: usize, ns: u64) {
+        if diag() {
+            TIMES[slot].fetch_add(ns, Ordering::Relaxed);
             CALLS[slot].fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -2771,7 +2807,7 @@ pub mod ore_prof {
     }
 
     /// (..., grid-builds, wg-heightmap computes) exact call counts.
-    pub fn drain() -> [u64; 11] {
+    pub fn drain() -> [u64; 14] {
         [
             CALLS[0].swap(0, Ordering::Relaxed),
             CALLS[1].swap(0, Ordering::Relaxed),
@@ -2784,12 +2820,16 @@ pub mod ore_prof {
             CALLS[8].swap(0, Ordering::Relaxed),
             CALLS[9].swap(0, Ordering::Relaxed),
             CALLS[10].swap(0, Ordering::Relaxed),
+            CALLS[11].swap(0, Ordering::Relaxed),
+            CALLS[12].swap(0, Ordering::Relaxed),
+            CALLS[13].swap(0, Ordering::Relaxed),
         ]
     }
 
     /// (tag, nodes, height-gate, air, cell-verdicts, gate-max-queries,
-    /// ore-wall, plan-build, grid-builds, grid-copies) accumulated stage ns.
-    pub fn drain_times() -> [u64; 10] {
+    /// ore-wall, plan-build, grid-builds, grid-copies, -, classify-build)
+    /// accumulated stage ns.
+    pub fn drain_times() -> [u64; 14] {
         [
             TIMES[0].swap(0, Ordering::Relaxed),
             TIMES[1].swap(0, Ordering::Relaxed),
@@ -2801,6 +2841,10 @@ pub mod ore_prof {
             TIMES[7].swap(0, Ordering::Relaxed),
             TIMES[8].swap(0, Ordering::Relaxed),
             TIMES[9].swap(0, Ordering::Relaxed),
+            TIMES[10].swap(0, Ordering::Relaxed),
+            TIMES[11].swap(0, Ordering::Relaxed),
+            TIMES[12].swap(0, Ordering::Relaxed),
+            TIMES[13].swap(0, Ordering::Relaxed),
         ]
     }
 
@@ -4250,6 +4294,15 @@ fn chest_facing_state(ctx: &PlaceCtx, pos: BlockPos) -> String {
 /// Returns true unconditionally (vanilla `return true`).
 fn place_freeze_top_layer(ctx: &PlaceCtx, origin: BlockPos, ops: &mut Vec<DecoOp>) -> bool {
     let level = ctx.level;
+    // cont-186: lane capability first — a level with no freeze lane at all
+    // (the bridge deco ctx) returns the same zero ops the old flow produced
+    // (native attempt bailed at the first biome miss), minus the freeze_heights
+    // brute scan the attempt paid for nothing (~2.3 ms per call on the
+    // bridge, the whole PROF_FEAT freeze wall). JNI levels keep the exact
+    // native-first order below.
+    if !level.freeze_java_lane() {
+        return false;
+    }
     // cont-172 CHECK mode (CRUS_FREEZE_CHECK=1): per-column verdict A/B
     // inside ONE boot — the native verdicts (pre-freeze snapshot state) vs
     // the Java bridge batch (its own live writes; comparable for columns
@@ -5074,6 +5127,7 @@ mod tests {
             &env.uid,
             0,
             &st_flags,
+            true, // the mock loader serves a static world (frozen)
         )
     }
 

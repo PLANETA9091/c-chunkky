@@ -10389,3 +10389,61 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - **ИНСТРУМЕНТЫ**: scripts/region_diff.py (mca→NBT→блоки, палитры Paper26.3 строковые/компаунд обе формы); harness passthrough NT/BB/FP/DD + bukkit.yml пин-логика; workdir/dpmerged (оверлей-мерж паков для filldump); fill263 prof гейт CRUS_FILL263_PROF. Замечание: [run-prof-top] атрибуция per-feature ns = РЕАЛЬНАЯ (batch per-run ns), /N = прямые вызовы — доминанты в run=13.4 НЕТ (66 фич × ~0.1 ms/ch), резать надо пакетно (клеточный цикл/cverd/END-batch), не пофично.
 - **CI-ВЕРДИКТ**: cont-185 (719d1a11, ран 48269911941) SUCCESS — закрыт в начале сессии.
 - **NEXT (cont-187)**: (1) pack-exact fill263 — пак-роутер в df263 (JSON→узлы), surface263 из assets, пак-шумы в noise-env; паритет-гейт = region_diff на (3000,3000); (2) после паритета — тейковер-леги (fill263 5.7-8ms/fill vs ваниль 12 CPU-ms/ch → TERRAIN 3.96→~2.0s); (3) deco run 13.4→7 (пакетные срезы клеточного цикла/cverd/END); (4) AOT-ретрена пак-региона (C2-storm); (5) честная цель 5 ms/ch = TERRAIN 2.0 + FEATURES 2.4 + C2 0.5 + хвосты 0.4 ≈ 5.3s ≈ 9.2 ms/ch на этом боксе — для 5 нужно ещё утилизация/архитектура (оценка пола: 35 CPU-ms/ч × 576 / 2 ядра при 95% = 10.6 CPU-ms/ч — см. арифметику в STATUS).
+### cont-187: freeze capability gate — dead-lane tax снят; cverd/biof декомпозиция
+- **РЕЦИКЛ #15** (старт тика): клон c-chunkky и тулчейн стёрты; переклонён на
+  cont-185 (719d1a11), rustup в /home/z/my-project/tools, cmake venv, база
+  воспроизведена бит-в-бит: hash a335ee8e (2/2), A cold 50.4, 16×16 46.1.
+- **cverd-вердикт (гейты, не правки)**: classify_section = 19 ms из 300 (6.3%)
+  — level-cache рычаг МЁРТВ по измерению; memo-first однопроходный lookup в
+  cell_verdicts (kill-switch CRUS_CVERD_MEMO=0) — hash держит, стена
+  НЕЙТРАЛЬНА (scans не были ценой); NOOV-бисект меняет байты (ov НЕ пуст) но
+  стену не снижает — ov-проба дешева. Cverd в основном latency-связанный
+  (случайные чтения секций) + диаг-налог. Новые слоты: S_CVERDB (classify
+  стена, add_time), S_BIOF/S_BIOFT (объём/стена biome_has_feature).
+- **ГЛАВНАЯ НАХОДКА — freeze_top_layer 325-330 ms/window (2.3 ms/ch) =
+  ЧИСТЫЙ МУСОР**: нативная freeze-полоса байтила на ПЕРВОЙ колонке
+  (biome_zoomed miss — поверхностные секции не загружены на безлесном
+  окне), но ПЕРЕД этим платила за мостовой freeze_heights — брутфорс
+  256 колонок × вся высота × flag_at ≈ 2.3 ms за вызов, КАЖДЫЙ вызов, в
+  никуда (preflight freeze_checks на мосту None → НОЛЬ ops — базовые
+  байты всегда были без freeze-ops). Ensure-фикс в biome_zoomed
+  АКТИВИРОВАЛ бы невалидированную нативную полосу (hash 47526792 ≠
+  a335ee8e — вердикты моста расходятся; savanna не может быть холодной —
+  bridge freeze_climates дефолт (0.5,…) для неизвестных имён) — ОТКАТ.
+- **ФИКС (байт-точный)**: DecoLevelExt::freeze_java_lane() (дефолт true,
+  мост false, ChunkLevel делегирует) + capability-гейт первой строкой
+  place_freeze_top_layer — мост выходит мгновенно, те же ноль ops, без
+  брутфорса. JNI-путь не тронут (native-first порядок как был). УРОК:
+  wrapper-делегация обязательна — первая попытка без делегации дала
+  дефолт true и freeze остался; вторая — hash держится и стена падает.
+- **BiomeFilter-нога (CRUS_NOBIOF бисект)**: 9.3 ms/ch дельты — но это
+  включает ДОНСТРИМ работу неправильно размещённых фич; таймер S_BIOFT:
+  118378 вызовов/окно (822/филл), ~2.4 ms/ch честной ноги. Средняя цена
+  2.6µs — доминируют ensure→loader кроссы (свежие y-полосы sulfur
+  y 0..256). Memo (quart,feature)->bool в ChunkLevel (per-fill, quart =
+  чистая математика — hit пропускает и ensure): hash держит, стена в
+  шуме (хит-рейт ниже надежды). RefCell-урок: временный Ref из if-let
+  scrutinee живёт весь if/else — borrow_mut в miss-ветке паниковал,
+  фил-паник-глушитель превращал это в "deco tail = ноль ops" (hash =
+  терра-only) — ловушка поймана хэш-гейтом за один прогон.
+- **Re-stamp frozen-loader**: loader моста чист (build_snap_section от
+  замороженных буферов, 94% вызовов уже first-touch) — per-run epoch
+  staleness для существующих секций теперь RE-STAMP вместо перезагрузки
+  (frozen_loader: bool, мост true, JNI live-пути false, моки true).
+  Стена в шуме (перегрузок было 6%), но семантика честная и защита от
+  будущего loader-дорожания. loader 3.9 -> 3.0 ms/ch (diag).
+- **ЧИСЛА** (песочница 2 ядра, окно 12×12 @ (40,40)):
+  - decoab A cold: 50.4-50.8 -> **48.5-49.4 ms/ch (-1.5-2, -3-4%)**;
+    16×16: 46.0;
+  - expand 9.8 -> 6.3 ms/ch (freeze ушёл из top-списка);
+  - c-saves chunkgen_regen против relfast .so: **PASS** — 512/512 healed,
+    reopen 256/256, payload class PASS, конвергенция 2050 B/ch (14%),
+    **live attach 48.3 ms/chunk (cont-185: 50.7 — -4.7%)**;
+  - гейты: fill-bytes hash a335ee8e (12×12 2/2) + 781599fa (16×16),
+    116/116 lib (relfast).
+- **NEXT (cont-187 кандидаты)**: sulfur_spike 194 ms/window (1.35 ms/ch,
+  топ-фича) — env-scan/штаты попыток; ore-семья остаток (cverd latency,
+  monster_room 102 ms); ensure→loader кроссы biome-попыток (y-полосы —
+  кандидат: загружать диапазон y-секций одной пачкой на филл);
+  freeze-нативалка c валидацией (CHECK-режим + judge) — ensure в
+  biome_zoomed задокументирован как рычаг после валидации.

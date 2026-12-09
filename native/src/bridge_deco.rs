@@ -1453,6 +1453,10 @@ impl BridgeDeco {
             &self.shared.uid_names,
             self.zoom_seed,
             &st_flags,
+            // cont-186: this loader is build_snap_section over the turn's
+            // FROZEN terrain buffers — pure per (chunk, sec_y); per-run
+            // epoch staleness re-stamps instead of reloading.
+            true,
         );
 
         // ---- expand every run of the chunk plan ---------------------------
@@ -1757,6 +1761,16 @@ impl<'a> DecoLevelExt for BridgeLevel<'a> {
     }
     fn is_solid_render(&self, pos: BlockPos) -> bool {
         self.flag_at(pos.x, pos.y, pos.z, F::SOLID_RENDER).unwrap_or(false)
+    }
+    /// cont-186: the bridge deco ctx has NO Java region — no freezeChecks
+    /// mid, and the native pass's own prerequisites die at the first
+    /// biome_zoomed miss on treeless windows (surface sections never
+    /// loaded). The shipped behavior here has always been zero freeze ops
+    /// (the native attempt bailed after paying the freeze_heights brute
+    /// scan); declaring the lane unavailable skips straight to that same
+    /// zero-op bail with none of the dead work.
+    fn freeze_java_lane(&self) -> bool {
+        false
     }
     /// freeze_native support: the LIVE MOTION_BLOCKING heights of the turn's
     /// center chunk (terrain + the chunk overlay so far).

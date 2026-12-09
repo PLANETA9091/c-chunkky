@@ -3597,6 +3597,7 @@ mod s1_batch_parity {
             let level = crate::features_snap::ChunkLevel::new(
                 mock, &scope.ov, &scope.ov_cols, &scope.snap,
                 &loader, &hml, &[], 0, &stf,
+                true, // the mock loader serves a static world (frozen)
             );
             let n = crate::features_master::run_feature_master(
                 state, &level, seed, None, origin, name, step, gid, out,
@@ -3628,6 +3629,7 @@ mod s1_batch_parity {
         let level = crate::features_snap::ChunkLevel::new(
             mock, &scope.ov, &scope.ov_cols, &scope.snap,
             &loader, &hml, &[], 0, &stf,
+            true, // the mock loader serves a static world (frozen)
         );
         let progress = std::cell::Cell::new((0usize, 0usize));
         let clock = || 0u64;

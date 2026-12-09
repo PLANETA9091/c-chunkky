@@ -531,6 +531,20 @@ pub struct ChunkLevel<'a> {
     uid_names: &'a [String],
     /// BiomeManager.obfuscateSeed(world seed) — the zoom fiddle seed
     zoom_seed: i64,
+    /// cont-186: the loader is a PURE function of (chunk, sec_y) over the
+    /// turn's frozen terrain buffers (build_snap_section from terr_refs/
+    /// grid_refs) — a reloaded section is byte-identical, so per-run epoch
+    /// staleness is re-stamped away instead of paying the reload
+    /// (~80-100 byte-identical rebuilds per fill measured). flip-to-false
+    /// contract: a LIVE-region loader must set this false (staleness is
+    /// then semantically real).
+    frozen_loader: bool,
+    /// cont-186: (quart x,y,z, uid) -> BiomeFilter verdict memo. The level
+    /// lives exactly one fill and biomes are frozen pre-deco (the overlay is
+    /// checked separately), so entries never invalidate. Key = the winning
+    /// zoom quart (pure math — a hit skips the ensure/loader AND the name
+    /// read); count-chain attempts (sulfur 1-5, patch steps) repeat quarts.
+    biof_memo: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
     /// CRUS_DECO_NOSNAP=1: bypass the snapshot (all queries -> the JNI
     /// bridge — the pre-snapshot semantics; bisect tool)
     no_snap: bool,
@@ -629,6 +643,7 @@ impl<'a> ChunkLevel<'a> {
         uid_names: &'a [String],
         zoom_seed: i64,
         st_flags: &'a dyn Fn(&str) -> Option<u8>,
+        frozen_loader: bool,
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
@@ -637,7 +652,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, tag_memo: std::cell::RefCell::new(Vec::new()), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default() }
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default() }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -893,7 +908,10 @@ impl<'a> ChunkLevel<'a> {
     /// vanilla BiomeManager.getBiome: the 8-neighbor zoom over the snapshot
     /// containers. None = a neighbor quart fell outside the snap grid
     /// (region-edge positions) — the caller falls back to the bridge.
-    fn biome_zoomed(&self, pos: BlockPos) -> Option<String> {
+    /// the winning zoom quart for pos — PURE math (zoom_seed + fiddled
+    /// distances), no snapshot reads. cont-186: split out of biome_zoomed so
+    /// the BiomeFilter memo can key on it BEFORE any ensure/loader work.
+    fn biome_zoom_quart(&self, pos: BlockPos) -> Option<(i32, i32, i32)> {
         if self.no_snap {
             return None;
         }
@@ -920,8 +938,13 @@ impl<'a> ChunkLevel<'a> {
         let qx = i3 + if bi & 4 == 0 { 0 } else { 1 };
         let qy = i4 + if bi & 2 == 0 { 0 } else { 1 };
         let qz = i5 + if bi & 1 == 0 { 0 } else { 1 };
+        Some((qx as i32, qy as i32, qz as i32))
+    }
+
+    fn biome_zoomed(&self, pos: BlockPos) -> Option<String> {
+        let (qx, qy, qz) = self.biome_zoom_quart(pos)?;
         let snap = self.snap.borrow();
-        snap.biome_at_quart(qx as i32, qy as i32, qz as i32).map(|s| s.to_string())
+        snap.biome_at_quart(qx, qy, qz).map(|s| s.to_string())
     }
 
     /// ensure the section of pos is loaded (lazy snapshot; epoch-aware:
@@ -940,6 +963,20 @@ impl<'a> ChunkLevel<'a> {
             };
             match s.secs[slot].as_ref() {
                 Some(sec) if sec.epoch == s.epoch.get() => return, // fresh
+                Some(_) if self.frozen_loader => {
+                    // cont-186: the section exists and the loader is a pure
+                    // function of (chunk, sec_y) over FROZEN turn buffers —
+                    // a reload is byte-identical work (~10us per build, the
+                    // per-run epoch model re-paid it 80-100x per fill).
+                    // Re-stamp and keep.
+                    let e = s.epoch.get();
+                    drop(s);
+                    let mut sm = self.snap.borrow_mut();
+                    if let Some(sec) = sm.secs[slot].as_mut() {
+                        sec.epoch = e;
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
@@ -1191,30 +1228,55 @@ impl DecoLevel for ChunkLevel<'_> {
     fn biome_has_feature(&self, pos: BlockPos, feature: u32) -> bool {
         // vanilla BiomeManager.getBiome ZOOM over the snapshot containers (the
         // bridge path cost ~1.5us/call; 284 calls/chunk on dptt)
-        self.ensure(pos.x, pos.y, pos.z);
-        if let Some(biome) = self.biome_zoomed(pos) {
-            let Some(placed) = self.uid_names.get(feature as usize) else {
-                return false;
-            };
-            let bf = BIOME_FULL.read().unwrap();
-            let native = bf.get(biome.as_str()).map(|refs| refs.iter().any(|p| p == placed)).unwrap_or(false);
-            if std::env::var("CRUS_BIOMECHK").ok().as_deref() == Some("1") {
-                static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                let java = self.inner.biome_has_feature(pos, feature);
-                if java != native {
-                    let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if n < 12 {
-                        crate::ffi::log_warn(&format!(
-                            "[biomechk] ({},{},{}) snap_biome={} placed={} native={} java={} bf_has_entry={}"
-                            , pos.x, pos.y, pos.z, biome, placed, native, java, bf.contains_key(biome.as_str())
-                        ));
+        use crate::features_place::ore_prof;
+        ore_prof::bump(ore_prof::S_BIOF);
+        let t0 = if ore_prof::diag_on() {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        // cont-186: quart + memo FIRST — the quart is pure math, so a memo
+        // hit skips the ensure (whose loader crossings for fresh y-band
+        // sections dominated the 822-calls-per-fill wall) AND the name read.
+        // Misses fall through to the exact legacy chain (ensure -> zoom ->
+        // BIOME_FULL), and only resolved-biome verdicts are remembered.
+        let r = match self.biome_zoom_quart(pos) {
+            Some((qx, qy, qz)) => {
+                let key = (qx, qy, qz, feature);
+                // NOTE: `.copied()` detaches the Option from the RefCell
+                // guard — an `if let` scrutinee temporary lives for the
+                // WHOLE if/else, and the miss branch borrow_muts the same
+                // map below (the fill-deco panic catch silences the whole
+                // tail otherwise — caught the hard way in cont-186).
+                let hit = self.biof_memo.borrow().get(&key).copied();
+                if let Some(v) = hit {
+                    v
+                } else {
+                    self.ensure(pos.x, pos.y, pos.z);
+                    let v = self.biome_has_feature_slow(pos, feature);
+                    // only the SNAPSHOT-resolved verdict is memoable; the
+                    // slow path falls back to inner.biome_has_feature when
+                    // the quart is unsnapshotted — those stay uncached
+                    let resolvable = self
+                        .snap
+                        .borrow()
+                        .biome_at_quart(qx, qy, qz)
+                        .is_some();
+                    if resolvable {
+                        self.biof_memo.borrow_mut().insert(key, v);
                     }
+                    v
                 }
-                return java;
             }
-            return native;
+            None => {
+                self.ensure(pos.x, pos.y, pos.z);
+                self.biome_has_feature_slow(pos, feature)
+            }
+        };
+        if let Some(t0) = t0 {
+            ore_prof::add_time(ore_prof::S_BIOFT, t0.elapsed().as_nanos() as u64);
         }
-        self.inner.biome_has_feature(pos, feature)
+        r
     }
 
     fn can_survive(&self, state: &str, pos: BlockPos) -> bool {
@@ -1631,6 +1693,9 @@ impl DecoLevelExt for ChunkLevel<'_> {
     }
     fn freeze_checks(&self, x: i32, z: i32) -> Option<i32> {
         self.inner.freeze_checks(x, z)
+    }
+    fn freeze_java_lane(&self) -> bool {
+        self.inner.freeze_java_lane()
     }
     fn freeze_native(&self, ox: i32, oz: i32) -> Option<[i32; 256]> {
         self.freeze_native_impl(ox, oz)
@@ -2061,7 +2126,50 @@ impl<'a> ChunkLevel<'a> {
 // H7: OreClassScan backend — per-section target classification.
 // ---------------------------------------------------------------------------
 
+/// cont-186 cell_verdicts switches. MEMO (default ON): the one-pass
+/// memo-first section-table lookup; CRUS_CVERD_MEMO=0 restores the legacy
+/// double scan (kill-switch). NOOV (default OFF): bisect lane only — skips
+/// the overlay probe so its wall delta prices the overlay share; bytes
+/// diverge with a non-empty overlay, never a gate lane.
+static CVERD_MEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn cverd_memo() -> bool {
+    *CVERD_MEMO
+        .get_or_init(|| std::env::var("CRUS_CVERD_MEMO").map(|v| v != "0").unwrap_or(true))
+}
+static CVERD_NOOV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn cverd_noov() -> bool {
+    *CVERD_NOOV.get_or_init(|| std::env::var("CRUS_CVERD_NOOV").ok().as_deref() == Some("1"))
+}
+
 impl ChunkLevel<'_> {
+    /// the pre-cont-186 biome_has_feature body (inherent, so the trait impl
+    /// stays a thin instrumented wrapper).
+    fn biome_has_feature_slow(&self, pos: BlockPos, feature: u32) -> bool {
+        if let Some(biome) = self.biome_zoomed(pos) {
+            let Some(placed) = self.uid_names.get(feature as usize) else {
+                return false;
+            };
+            let bf = BIOME_FULL.read().unwrap();
+            let native = bf.get(biome.as_str()).map(|refs| refs.iter().any(|p| p == placed)).unwrap_or(false);
+            if std::env::var("CRUS_BIOMECHK").ok().as_deref() == Some("1") {
+                static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let java = self.inner.biome_has_feature(pos, feature);
+                if java != native {
+                    let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 12 {
+                        crate::ffi::log_warn(&format!(
+                            "[biomechk] ({},{},{}) snap_biome={} placed={} native={} java={} bf_has_entry={}"
+                            , pos.x, pos.y, pos.z, biome, placed, native, java, bf.contains_key(biome.as_str())
+                        ));
+                    }
+                }
+                return java;
+            }
+            return native;
+        }
+        self.inner.biome_has_feature(pos, feature)
+    }
+
     /// slot + fresh section for pos (loads lazily through ensure, epoch-aware).
     /// The Ref keeps the snap borrow alive for the caller (classify reads the
     /// section while the cell_verdicts frame runs).
@@ -2162,10 +2270,16 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
         // overlay first: overlay cells answer through the live-name chain
         // (tag_is/state_is overlay branches), which the snapshot palette
         // classification cannot see — exact path for the whole cell.
-        {
-            let ov = self.ov.borrow();
-            if !ov.is_empty() && ov.contains_key(&(pos.x, pos.y, pos.z)) {
-                return false;
+        //
+        // cont-186 bisect lane: CRUS_CVERD_NOOV=1 skips the probe entirely —
+        // the wall delta IS the overlay share; bytes diverge when the overlay
+        // is non-empty (bisect lane only, never a gate lane).
+        if !cverd_noov() {
+            {
+                let ov = self.ov.borrow();
+                if !ov.is_empty() && ov.contains_key(&(pos.x, pos.y, pos.z)) {
+                    return false;
+                }
             }
         }
         let Some((slot, sec)) = self.section_of(pos.x, pos.y, pos.z) else {
@@ -2181,14 +2295,52 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
             return false; // corrupt storage — exact path (matches block()'s bail)
         }
         let epoch = sec.epoch;
-        if !plan.secs.iter().any(|e| e.slot == slot && e.epoch == epoch) {
-            plan.secs.retain(|e| e.slot != slot);
-            if !self.classify_section(plan, slot, epoch, &sec) {
-                plan.dead = true;
-                return false;
+        // cont-186: memo-first one-pass lookup (kill-switch CRUS_CVERD_MEMO=0
+        // restores the legacy double scan). The memo is self-validating — the
+        // pointed entry is re-checked because retain() below can shift
+        // indices — and any (slot, epoch) mismatch falls back to the scan.
+        let entry_i = if cverd_memo() {
+            if let Some((ms, me, mi)) = plan.memo {
+                if ms == slot
+                    && me == epoch
+                    && plan
+                        .secs
+                        .get(mi)
+                        .is_some_and(|e| e.slot == slot && e.epoch == epoch)
+                {
+                    Some(mi)
+                } else {
+                    None
+                }
+            } else {
+                None
             }
-        }
-        let Some(entry) = plan.secs.iter().find(|e| e.slot == slot && e.epoch == epoch) else {
+            .or_else(|| plan.secs.iter().position(|e| e.slot == slot && e.epoch == epoch))
+        } else {
+            plan.secs.iter().position(|e| e.slot == slot && e.epoch == epoch)
+        };
+        let entry_i = match entry_i {
+            Some(i) => i,
+            None => {
+                plan.secs.retain(|e| e.slot != slot);
+                // cont-186: the once-per-(plan,section) build wall goes to
+                // S_CVERDB (diag-gated) — S_CVERD lumped it with the per-cell
+                // reads, hiding whether the level-level table cache matters.
+                let t = std::time::Instant::now();
+                let built = self.classify_section(plan, slot, epoch, &sec);
+                crate::features_place::ore_prof::add_time(
+                    crate::features_place::ore_prof::S_CVERDB,
+                    t.elapsed().as_nanos() as u64,
+                );
+                if !built {
+                    plan.dead = true;
+                    return false;
+                }
+                plan.secs.len() - 1
+            }
+        };
+        plan.memo = Some((slot, epoch, entry_i));
+        let Some(entry) = plan.secs.get(entry_i) else {
             return false;
         };
         let nr = out.len();

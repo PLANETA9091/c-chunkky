@@ -69,6 +69,14 @@ pub trait DecoLevel {
 // fires (the scan is side-effect-free until the hit).
 // ---------------------------------------------------------------------------
 
+/// cont-186: CRUS_NOBIOF=1 — the BiomeFilter bisect lane (wall attribution
+/// only; bytes diverge by design).
+static BIOF_BISECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn biof_bisect() -> bool {
+    *BIOF_BISECT.get_or_init(|| std::env::var("CRUS_NOBIOF").ok().as_deref() == Some("1"))
+}
+
+
 /// Compiled predicate over one snapshot palette entry (flag word + name).
 #[derive(Clone, Debug)]
 pub enum CFast {
@@ -313,6 +321,12 @@ pub struct OrePlan {
     /// a classification prerequisite failed (exotic tag without a member-set
     /// fetch) — stop attempting, exact path for the rest of the run
     pub dead: bool,
+    /// cont-186: last (slot, epoch, secs-index) served — consecutive vein
+    /// cells overwhelmingly hit one section, so the per-cell lookup is two
+    /// compares instead of two linear scans. Self-validating: the pointed
+    /// entry is re-checked (retain() can shift indices), and any (slot,
+    /// epoch) mismatch falls back to the scan path.
+    pub memo: Option<(usize, u64, usize)>,
 }
 
 impl OrePlan {
@@ -327,7 +341,7 @@ impl OrePlan {
         for rt in targets {
             rules.push(compile_rcls(rt)?);
         }
-        Some(OrePlan { rules, secs: Vec::new(), dead: false })
+        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None })
     }
 
     /// place_ore shape: the (RuleTest, state) target list of an Ore cfg.
@@ -339,7 +353,7 @@ impl OrePlan {
         for (rt, _) in targets {
             rules.push(compile_rcls(rt)?);
         }
-        Some(OrePlan { rules, secs: Vec::new(), dead: false })
+        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None })
     }
 }
 
@@ -646,6 +660,19 @@ pub trait DecoLevelExt: DecoLevel {
             *v = self.freeze_checks(ox + ((i & 15) as i32), oz + ((i >> 4) as i32))?;
         }
         Some(out)
+    }
+    /// cont-186: whether ANY freeze lane (native attempt or Java batch) is
+    /// contractually available on this level. The JNI level: true (the
+    /// freezeChecks mid exists; the native-first order runs as shipped). The
+    /// BRIDGE deco ctx: false — there the native pass always died at the
+    /// first biome_zoomed miss (surface sections unloaded on treeless
+    /// windows) AFTER paying the bridge freeze_heights brute scan (256
+    /// columns x full-height flag walk, ~2.3 ms per call, every call), and
+    /// the preflight freeze_checks is None -> zero ops. Skipping BEFORE the
+    /// native attempt reproduces those zero ops bit-exactly and keeps the
+    /// ~2.3 ms/ch of dead bridge work off the wall.
+    fn freeze_java_lane(&self) -> bool {
+        true
     }
     /// The EnvScan column fastpath backend (ChunkLevel only — the snapshot
     /// palette + the overlay column index). Default None = generic loop.
@@ -1091,7 +1118,11 @@ pub fn expand_deco(
         Mod::BiomeFilter { .. } => {
             // vanilla BiomeFilter reads PlacementContext.topFeature — the placed
             // feature currently being placed (passed through the expansion)
-            let ok = level.biome_has_feature(pos, top_uid);
+            //
+            // cont-186 bisect lane: CRUS_NOBIOF=1 passes the filter unconditionally
+            // — the wall delta IS the filter leg (bytes diverge: wrong-biome
+            // placements; bisect lane only, never a gate lane).
+            let ok = !biof_bisect() && level.biome_has_feature(pos, top_uid);
             if crate::features_place::draw_trace_on() {
                 eprintln!("[biomef] {} {} {} uid={top_uid} -> {ok}", pos.x, pos.y, pos.z);
             }
