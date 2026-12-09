@@ -914,6 +914,8 @@
    "noise takeover integration: fix surface-setup ordering (biome names before boot fills) + beard collection at the noise status + fills coverage — then the TERRAIN wave 3.97s -> ~1.5s (-2.5s wall)",
    "ore expansion wall timing (env-gated ore_prof stages) + the ore-family Rust optimization (run=13.02 ms/ch front)",
    "utilization 82 -> 95% (the wave gaps)"
-  ]
+  ],
+  "ci": "run 48256858311 (81e8ee48, the box fix) = SUCCESS — full gates green incl. the fill-bytes hash (bridge runs no Java structures, the prediction held) and the judge on the parity-relevant change",
+  "final_state": "honest window 16.14 ms/ch (17.55-18.15 -> 16.14, -1.4-2.0 beyond the box noise); struct -93%; abort n=0; the 10 target fronts: noise takeover (-2.5s wall, parked with full diagnostics), native deco run CPU, utilization 82->95%"
  }
 }

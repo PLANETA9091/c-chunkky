@@ -10292,3 +10292,13 @@ VM-диспетч) + deco blend 0.24ms/fill.
   интеграции), FEATURES волна 4.7s = нативный deco run 6.3 CPU-s / 2 lanes
   + structures 0.27s + light, хвосты 0.4s. До 10 ms/ch: noise-takeover
   (−2.5s) + run-CPU (−0.5-1s) + утилизация 82→95% (−0.5-1s).
+
+### cont-184 CI-вердикт
+- Ран 48256858311 (81e8ee48 = box fix writableArea 16x16): **SUCCESS** —
+  native/plugin/integration зелёные; decoab fill-bytes хэш-гейт ПРОШЁЛ
+  (bridge-deco структур не запускает — предсказание подтверждено);
+  integration при паритетно-релевантном изменении (mineshaft-блоки теперь
+  ставятся) — judge-гейт принят.
+- Раны f3b33163 (step 2 revert+диагностика) и a66c9b69 (step 3 ore-тайминг)
+  — в прогрессе; поведенческих дельт нет (BiomeSwap unwrap = no-op без
+  обертки, ore-тайминг = env-gated счётчики).
