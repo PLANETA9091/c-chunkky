@@ -123,15 +123,29 @@ fn prof_chunk_tick() {
     // JIT/CPU-dependent; wall attribution stays with [run-prof] native=)
     let ore = crate::features_place::ore_prof::drain();
     crate::ffi::log_warn(&format!(
-        "[ore-prof] tag={} nodes={} hm={} air={} (calls/window, exact)",
-        ore[0], ore[1], ore[2], ore[3],
+        "[ore-prof] tag={} nodes={} hm={} air={} cverd={} cells={} (calls/window, exact)",
+        ore[0], ore[1], ore[2], ore[3], ore[4], ore[5],
     ));
-    // cont-184: per-stage wall ns (CRUS_ORE_TIMING=1 legs only; zeros else)
+    // cont-184 (parallel session) compat: the OT= harness legs print this
+    // line; it is fed by the same TIMES slots as [ore-prof t] below.
     let ore_w = crate::features_place::ore_prof::drain_wall();
-    crate::ffi::log_warn(&format!(
-        "[ore-prof-wall] tag={:.2}ms nodes={:.2}ms hm={:.2}ms air={:.2}ms (window, CRUS_ORE_TIMING=1)",
-        ore_w[0] as f64 / 1e6, ore_w[1] as f64 / 1e6, ore_w[2] as f64 / 1e6, ore_w[3] as f64 / 1e6,
-    ));
+    if ore_w.iter().any(|&t| t > 0) {
+        crate::ffi::log_warn(&format!(
+            "[ore-prof-wall] tag={:.2}ms nodes={:.2}ms hm={:.2}ms air={:.2}ms (window, OT=1/diag)",
+            ore_w[0] as f64 / 1e6, ore_w[1] as f64 / 1e6, ore_w[2] as f64 / 1e6, ore_w[3] as f64 / 1e6,
+        ));
+    }
+    let ot = crate::features_place::ore_prof::drain_times();
+    if ot.iter().any(|&t| t > 0) {
+        crate::ffi::log_warn(&format!(
+            "[ore-prof t] tag={:.2}ms nodes={:.2}ms hm={:.2}ms air={:.2}ms cverd={:.2}ms (stage wall/window, diag)",
+            ot[0] as f64 / 1e6,
+            ot[1] as f64 / 1e6,
+            ot[2] as f64 / 1e6,
+            ot[3] as f64 / 1e6,
+            ot[4] as f64 / 1e6,
+        ));
+    }
     // top-10 features by accumulated native wall (window only)
     let mut top: Vec<(String, u64, u64)> = PROF_FEAT
         .lock()

@@ -871,7 +871,12 @@ pub struct DecoShared {
 const TERRAIN_CAP: usize = 160;
 const TURN_CAP: usize = 256;
 const GRID_CAP: usize = 160;
-const HM_CAP: usize = 160;
+/// cont-184: 160 thrashed on the 12x12 regen window — the fill lanes'
+/// sliding 9-chunk heightmap working set is ~(12+2)^2 = 196 keys per lane
+/// (x2 lanes interleaved on the shared LRU), so the old cap evicted hot
+/// keys mid-window and every eviction re-pays the wg_heightmaps compute
+/// (~100-300us) on the next ensure_hm. 256 holds both lanes' windows.
+const HM_CAP: usize = 256;
 /// Parallel window-batch width (cont-175): the pool never exceeds this many
 /// generator states (each ~46 ms to build, once); on a 2-core host k = 2,
 /// on the CI runners 4. CRUS_FILL_THREADS_263 does NOT gate this pool (the
@@ -1186,6 +1191,7 @@ impl BridgeDeco {
         if let Some(v) = self.hms.lock().unwrap().get(&(cx, cz)) {
             return v.clone();
         }
+        crate::features_place::ore_prof::bump(crate::features_place::ore_prof::S_WGC);
         let v = std::sync::Arc::new(wg_heightmaps(terr, registry, min_y));
         self.hms.lock().unwrap().put((cx, cz), v.clone());
         v
@@ -1378,6 +1384,18 @@ impl BridgeDeco {
             if !(-1..=1).contains(&(hx - bd_cx)) || !(-1..=1).contains(&(hz - bd_cz)) {
                 return None;
             }
+            // cont-184 verdict: a chunk_hms Arc cache here (one Vec per
+            // (chunk, fill), hm_update mutations persisting) CHANGED the
+            // fill-bytes hash (20ad0d531ea34b86 vs a335ee8e7d625638) — the
+            // fresh-clone-per-call semantics are LOAD-BEARING for the parity
+            // oracle: the bridge target reads FROZEN pre-deco WG maps (the
+            // mutation lands in a throwaway clone by design, the cont-56
+            // frozen-map trade). The perf win lives in the ChunkLevel
+            // gate_hm column cache instead: it collapses 20k ensure_hm calls
+            // per fill to ~1k misses, so the per-call clone cost drops ~20x
+            // with bit-identical semantics (all clones carry the same
+            // unmutated LRU value; cache invalidation in hm_update is
+            // conservative and re-reads the same frozen value).
             let t = &terr_refs[((hx - bd_cx + 1) * 3 + (hz - bd_cz + 1)) as usize];
             let v = bd_self.wg_hms_of(hx, hz, t, registry_for_loader, bd_min_y);
             Some(std::sync::Arc::new(std::sync::Mutex::new(v.as_ref().clone())))
@@ -1801,6 +1819,19 @@ impl<'a> DecoLevelExt for BridgeLevel<'a> {
 /// The WG heightmap pair (WS_WG 256 + OF_WG 256, +1 semantics) of a PRE-DECO
 /// terrain buffer — the frozen maps vanilla decorations read.
 pub fn wg_heightmaps(terr: &[u16; OUT_LEN], registry: &[String], min_y: i32) -> Vec<i32> {
+    // cont-184: the per-registry flags LUT. block_flags(name) is pure static
+    // data, but the old loop paid a String clone + a global-Mutex memo hash
+    // PER SCANNED BLOCK (~30ns x ~115k blocks = 3.4ms per chunk measured —
+    // the wg_heightmaps computes were the single largest deco-tail cost via
+    // the ore gate). One pass over the few hundred registry names replaces
+    // it; 0xFFFF = the old `continue` (no registry name / unknown flags —
+    // never a silently wrong verdict, same contract as the memo None).
+    let mut lut = vec![0xFFFFu16; registry.len()];
+    for (i, name) in registry.iter().enumerate() {
+        if let Some(f) = block_flags(name) {
+            lut[i] = f;
+        }
+    }
     let mut out = vec![min_y; 512];
     for z in 0..16usize {
         for x in 0..16usize {
@@ -1808,13 +1839,19 @@ pub fn wg_heightmaps(terr: &[u16; OUT_LEN], registry: &[String], min_y: i32) -> 
             let mut of = min_y;
             for y in (min_y..min_y + 384).rev() {
                 let id = terr[((y - min_y) as usize) * 256 + z * 16 + x] as usize;
-                let name = registry.get(id).cloned();
-                let Some(name) = name else { continue };
-                let Some(f) = block_flags(&name) else { continue };
+                if id >= lut.len() {
+                    continue;
+                }
+                let f = lut[id];
+                if f == 0xFFFF {
+                    continue;
+                }
                 if ws == min_y && f & F::IS_AIR == 0 {
                     ws = y + 1;
                 }
-                if of == min_y && (f & F::BLOCKS_MOTION != 0 || f & (F::FLUID_WATER | F::FLUID_LAVA) != 0) {
+                if of == min_y
+                    && (f & F::BLOCKS_MOTION != 0 || f & (F::FLUID_WATER | F::FLUID_LAVA) != 0)
+                {
                     of = y + 1;
                 }
                 if ws != min_y && of != min_y {

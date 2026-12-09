@@ -502,10 +502,14 @@ pub fn place_configured(
             }
         }
         FeatureCfg::Ore { discard, size, targets } => {
-            place_ore(ctx, *discard, *size, targets, rng, pos, ops, false)
+            ore_prof::measure(ore_prof::S_ORE, || {
+                place_ore(ctx, *discard, *size, targets, rng, pos, ops, false)
+            })
         }
         FeatureCfg::ScatteredOre { discard, size, targets } => {
-            place_ore(ctx, *discard, *size, targets, rng, pos, ops, true)
+            ore_prof::measure(ore_prof::S_ORE, || {
+                place_ore(ctx, *discard, *size, targets, rng, pos, ops, true)
+            })
         }
         FeatureCfg::RandomPatch { tries, xz_spread, y_spread, inner } => {
             place_random_patch(ctx, *tries, *xz_spread, *y_spread, inner, rng, pos, ops, depth)
@@ -2664,32 +2668,139 @@ fn magma_is_water_or_air(ctx: &PlaceCtx, p: BlockPos) -> bool {
 /// native= (honest per-chunk wall, low-frequency timer).
 pub mod ore_prof {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
     pub const S_TAG: usize = 0;
     pub const S_NODES: usize = 1;
     pub const S_HM: usize = 2;
     pub const S_AIR: usize = 3;
-    static CALLS: [AtomicU64; 4] = [
+    /// the H7a per-cell verdict call (cont-184: the cell loop, not the vein
+    /// gate, carries the ore block — instrument the plan-verdict stage).
+    pub const S_CVERD: usize = 4;
+    /// cells reaching the per-cell body (count-only, diag-gated).
+    pub const S_CELLN: usize = 5;
+    /// the whole place_ore body (cont-184: staged wall minus the measured
+    /// stages had ~6 ms/ch unaccounted — bracket the dispatcher call).
+    pub const S_ORE: usize = 6;
+    /// OrePlan::build_targets per vein (280/fill — unmeasured so far).
+    pub const S_BPLAN: usize = 7;
+    /// grid-based gate queries served (cont-184 diag)
+    pub const S_GQ: usize = 8;
+    /// grid builds this pass (cont-184 diag)
+    pub const S_GB: usize = 9;
+    /// wg_heightmaps computes (LRU misses) — the build cost driver
+    pub const S_WGC: usize = 10;
+    static CALLS: [AtomicU64; 11] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
     ];
+    /// stage wall ns, accumulated ONLY under CRUS_DECO_TAIL_DIAG (cont-183
+    /// NEXT: call counts alone could not attribute the ~9 ms ore block; the
+    /// timer pair is accepted under the diag gate — ~845 calls/fill x ~40ns
+    /// is <4% of the measured stage, and only relative shares are read).
+    static TIMES: [AtomicU64; 10] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    static DIAG: OnceLock<bool> = OnceLock::new();
+    fn diag() -> bool {
+        *DIAG.get_or_init(|| {
+            // cont-185: the parallel cont-184 harness legs set CRUS_ORE_TIMING
+            // (OT= passthrough) for the same stage walls — one gate serves both.
+            let ot = std::env::var("CRUS_ORE_TIMING")
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false);
+            ot
+                || std::env::var("CRUS_DECO_TAIL_DIAG")
+                    .map(|v| !v.is_empty() && v != "0")
+                    .unwrap_or(false)
+        })
+    }
+
+    /// diag-gated direct TIMES slot access (cont-184 instrument timers that
+    /// live outside measure() call sites — the grid query/build walls).
+    #[inline]
+    pub fn TIME_MUT(slot: usize) -> &'static AtomicU64 {
+        &TIMES[slot]
+    }
+
+    /// count-only bump (no clock ever — for the per-column hot loop).
+    /// DIAG-gated: two adjacent AtomicU64 slots bumped per column read from
+    /// the pool lanes false-shared and cost ~100ns+ per RMW in contention —
+    /// the counters polluted the very stage they measured (cont-184 lesson:
+    /// per-read counters on the hot loop must ride the diag gate, never the
+    /// production path; the cache itself is the only hot-path artifact).
+    #[inline]
+    pub fn bump(slot: usize) {
+        if diag() {
+            CALLS[slot].fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     /// Run `f` under the counter: exact call count per window (no clock on
     /// the hot path — see the module doc for why the time sampler died).
+    /// Under CRUS_DECO_TAIL_DIAG the stage wall is accumulated too (cont-184).
     #[inline]
     pub fn measure<R>(slot: usize, f: impl FnOnce() -> R) -> R {
-        CALLS[slot].fetch_add(1, Ordering::Relaxed);
-        f()
+        if diag() {
+            let t = std::time::Instant::now();
+            let r = f();
+            TIMES[slot].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            CALLS[slot].fetch_add(1, Ordering::Relaxed);
+            r
+        } else {
+            CALLS[slot].fetch_add(1, Ordering::Relaxed);
+            f()
+        }
     }
 
-    /// (tag, nodes, height-gate, air) exact call counts; resets the window.
-    pub fn drain() -> [u64; 4] {
+    /// (..., grid-builds, wg-heightmap computes) exact call counts.
+    pub fn drain() -> [u64; 11] {
         [
             CALLS[0].swap(0, Ordering::Relaxed),
             CALLS[1].swap(0, Ordering::Relaxed),
             CALLS[2].swap(0, Ordering::Relaxed),
             CALLS[3].swap(0, Ordering::Relaxed),
+            CALLS[4].swap(0, Ordering::Relaxed),
+            CALLS[5].swap(0, Ordering::Relaxed),
+            CALLS[6].swap(0, Ordering::Relaxed),
+            CALLS[7].swap(0, Ordering::Relaxed),
+            CALLS[8].swap(0, Ordering::Relaxed),
+            CALLS[9].swap(0, Ordering::Relaxed),
+            CALLS[10].swap(0, Ordering::Relaxed),
+        ]
+    }
+
+    /// (tag, nodes, height-gate, air, cell-verdicts, gate-max-queries,
+    /// ore-wall, plan-build, grid-builds, grid-copies) accumulated stage ns.
+    pub fn drain_times() -> [u64; 10] {
+        [
+            TIMES[0].swap(0, Ordering::Relaxed),
+            TIMES[1].swap(0, Ordering::Relaxed),
+            TIMES[2].swap(0, Ordering::Relaxed),
+            TIMES[3].swap(0, Ordering::Relaxed),
+            TIMES[4].swap(0, Ordering::Relaxed),
+            TIMES[5].swap(0, Ordering::Relaxed),
+            TIMES[6].swap(0, Ordering::Relaxed),
+            TIMES[7].swap(0, Ordering::Relaxed),
+            TIMES[8].swap(0, Ordering::Relaxed),
+            TIMES[9].swap(0, Ordering::Relaxed),
         ]
     }
 
@@ -2853,10 +2964,20 @@ fn place_ore(
     let width = 2 * ((f1.ceil() as i32) + ceil);
     let height = 2 * (2 + ceil);
 
-    // early gate: any column in the box with ocean-floor height >= y0
+    // early gate: any column in the box with ocean-floor height >= y0.
+    // cont-184: one exact box-max query when the per-fill height grid is up
+    // (ok == (max >= y0) — the same predicate the scan computes, order-free;
+    // the scan's partial gate_h max feeds the trace print only). The vanilla
+    // row-major early-break scan stays as the fallback and serves the first
+    // ~32 gates of a fill (the grid build only pays past the break-even).
     let mut ok = false;
     let mut gate_h: i32 = i32::MIN;
-    ore_prof::measure_t(ore_prof::S_HM, || {
+    ore_prof::measure(ore_prof::S_HM, || {
+        if let Some(mx) = ctx.level.ore_gate_max(x0, z0, width + 1) {
+            gate_h = mx;
+            ok = y0 <= mx;
+            return;
+        }
         'outer: for ix in x0..=x0 + width {
             for iz in z0..=z0 + width {
                 let h = ctx.level.height(crate::features_deco::HeightmapTy::OceanFloorWg, ix, iz);
@@ -2891,7 +3012,9 @@ fn place_ore(
     // so the draw stream is untouched by construction. The overlay interplay
     // is preserved: overlay cells bail to the exact path per cell.
     let mut plan = if !scattered && !h7_off() {
-        crate::features_deco::OrePlan::build_targets(targets)
+        ore_prof::measure(ore_prof::S_BPLAN, || {
+            crate::features_deco::OrePlan::build_targets(targets)
+        })
     } else {
         None
     };
@@ -2988,12 +3111,16 @@ fn place_ore(
                     // H7a per-cell verdicts (None => exact path for the cell):
                     // overlay hit / unsnapshotted / Mixed section all bail.
                     let mut vbuf = [0u8; 8];
-                    let mut fast = false;
-                    if let Some(plan) = plan.as_mut() {
-                        if let Some(ocs) = ctx.level.ore_class() {
-                            fast = ocs.cell_verdicts(plan, pos, &mut vbuf[..targets.len()]);
+                    ore_prof::bump(ore_prof::S_CELLN);
+                    let fast = ore_prof::measure(ore_prof::S_CVERD, || {
+                        let mut fast = false;
+                        if let Some(plan) = plan.as_mut() {
+                            if let Some(ocs) = ctx.level.ore_class() {
+                                fast = ocs.cell_verdicts(plan, pos, &mut vbuf[..targets.len()]);
+                            }
                         }
-                    }
+                        fast
+                    });
                     for (ti, (rt, st)) in targets.iter().enumerate() {
                         // H7a: VD_FALSE/VD_TRUE replace the exact per-cell test
                         // (no queries, no draws — plans are rng-free);

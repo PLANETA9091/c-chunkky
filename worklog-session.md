@@ -10302,3 +10302,67 @@ VM-диспетч) + deco blend 0.24ms/fill.
 - Раны f3b33163 (step 2 revert+диагностика) и a66c9b69 (step 3 ore-тайминг)
   — в прогрессе; поведенческих дельт нет (BiomeSwap unwrap = no-op без
   обертки, ore-тайминг = env-gated счётчики).
+### cont-185 (2026-12-09, sandbox #14): ore-стена пополам — gate-grid + flags-LUT: A cold 57.7 -> 50.8 ms/ch (-12%), ore wall 11.7 -> 5.85 ms/ch (-50%), hm stage -94%; observer-effect lesson (передовые счётчики дороже измеряемого)
+- **RECOVERY #14**: рецикл снёс клон c-chunkky, тулчейн и cmake-venv. Восстановление:
+  переклонён (HEAD cont-183 0a412ae), rustup в /home/z/my-project/tools, cmake через
+  pip venv (libz-ng-sys). Хэш-гейт на живом HEAD: a335ee8e7d625638 (2/2).
+- **ПРИБОРЫ (cont-183 NEXT: env-gated тайминг стадий)**: ore_prof + TIMES (под
+  CRUS_DECO_TAIL_DIAG) + слоты S_CVERD/S_CELLN/S_ORE/S_BPLAN/S_GQ/S_GB/S_WGC;
+  бисект-гейты CRUS_DECO_NOHMCACHE (апстрим-цепочка в том же бинарнике) и
+  CRUS_HM_BYPASS (константная высота — этаж цикла; байты мусор, стена — точка).
+- **УРОК ЭФФЕКТА НАБЛЮДАТЕЛЯ (cont-118 Наследие вскрыто)**: per-read счётчики
+  (S_HMCOL/HIT/MISS) на горячем цикле СТОЯТ ДОРОЖЕ чтений, которые считают:
+  смежные AtomicU64 слоты одного массива из двух пул-лейнов = фальш-шеринг,
+  ~100ns+ за RMW — первая мера «404ns/чтение» была само-загрязнением. Все
+  per-read счётчики — под diag или вон из прода; honest stage: hm=53% ore-стены.
+- **ЦЕПОЧКА НАХОДОК** (ore-стена = 11.7 ms/ch = весь staged-блок):
+  1. hm-гейт жил 6.16 ms/fill: 20k height()/филл, 40330 гейтов/окно (280/филл),
+     hmcol 2.89M чтений; 92% в 1-2k уникальных колонок.
+  2. ChunkLevel per-fill кэши: колонковый gate_hm (OF_WG) + Arc-кэш gate_hm_arc
+     (один Vec на чанк/филл): 1233 -> 887 ms/window (−2.4 ms/ch, same-binary
+     матрица). Инвалидация колонки в hm_update.
+  3. **chunk_hms-эксперимент СМЕНИЛ ХЭШ** (20ad0d53 vs a335ee8e): свежий клон
+     Arc на каждый ensure_hm — НЕССУЩИЙ для паритета (оракул читает ЗАМОРОЖЕННЫЕ
+     карты; мутация hm_update попадает в throwaway-клон по дизайну). Откат.
+     Финальный дизайн: hm_update зовёт СЫРОЙ лоадер — bridge: throwaway-клон
+     (frozen ✓ паритет), JNI: персистентный Arc (live ✓ ваниль) — бит-идентично
+     на обоих путях.
+  4. **GATE-GRID**: per-fill сетка OF_WG 48×48 над 3×3 чанками + sparse-max
+     квадратных окон (4 уровня) -> гейт жил = ОДИН точный запрос
+     (ok == max >= y0 — тот же предикат без порядка). Стройка = 9 залоченных
+     копий vec (~20µs), якорь = чанк вены (x0+w/2), боксы всегда внутри.
+     Стройка кэширует 9 Arc (иначе hm_update до первого чтения seen cached=None
+     -> else-ветка take() -> 1089-цикл перестроек — пойман счётчиком gb).
+     Сброс ТОЛЬКО при реальном изменении высоты (детекция на кэшированном Arc:
+     bridge — мутация невидима, ноль сбросов; JNI — live-мутация -> сброс).
+  5. **wg_heightmaps LUT — ГЛАВНЫЙ РЫЧАГ**: compute стоил 3.4ms/чанк — на КАЖДЫЙ
+     блок скана String clone + block_flags (глобальный Mutex + hash) × ~115k
+     блоков. Один проход по реестру (396 имён) -> LUT флагов -> 0.19ms/чанк
+     (−94%). Компьюты были 870ms/window = 6 ms/ch АМОРТИЗИРОВАННО — их платил и
+     старый скан (спрятаны в «hm=1233ms»). 0xFFFF-сентиел = старый continue
+     (никогда не молча-неверный вердикт).
+  6. HM_CAP 160->256: скользящее 9-чанковое рабочее set окна 12×12 = 196 ключей
+     на лейн (×2 лейна на общем LRU) — трэш и перекомпьюты в середине окна.
+- **ЧИСЛА** (песочница, окно 12×12 @ (40,40), 2 ядра):
+  - ore wall 11.7 -> 5.85 ms/ch (−50%); hm stage 903 -> 56.5 ms/window (−94%:
+    build_t 893 -> 48ms, запросы ~2ms);
+  - **A cold стена: 57.7 ср -> 50.8 ср (−6.9 ms/ch, −12%)** (50.6/51.2/50.6 vs
+    пре-тик 56.3-59.0); 16×16 окно: 46.3 ms/ch; ore_dirt 2.58 -> 0.85 ms/ch;
+  - гейты: fill-bytes hash a335ee8e7d625638 (2/2), 116/116 lib (relfast),
+    c-saves chunkgen_regen против пересобранного .so: PASS ×3 (N=256: served/
+    hits/reopen/attempts/stored 256/256, payload class PASS, конвергенция
+    2050 B/ch = 14%), live attach 50.7 ms/chunk.
+- **ОСТАТОК ore-стены (5.85 ms/ch)**: cverd (cell_verdicts) 2.06 (35%,
+  237ns/клетка), residual клеточного цикла ~1.7, freeze_top_layer/monster_room/
+  sulfur — вне ore. Следующий фронт: per-cell stage (S_CVERD уже стоит).
+### NEXT (cont-186)
+- cverd-фронт: 1.26M клеток/окно — plan.secs find + unpack + overlay-check на
+  клетку; кандидаты: секционный кэш вердикт-таблицы, ветка без ov-проверки
+  (пустой ov), плоский индекс секции.
+- residual клеточного цикла: bitset+rel+in_writable ~1.7 ms/ch.
+- integration-флейк CLAY band (boot-order) — переналадка при повторе.
+### cont-185 ПРИМЕЧАНИЕ (параллельная сессия): контур гонялся параллельно с
+Java- cont-184 (writableArea fix + CRUS_ORE_TIMING); переименован в cont-185,
+rebase на 8536a4c; их step-3 вердикт (hm-гейт доминирует в ore-интерналах)
+согласуется с этим фронтом; drain_wall/[ore-prof-wall] — compat-шим над TIMES,
+CRUS_ORE_TIMING маппится в diag-гейт.

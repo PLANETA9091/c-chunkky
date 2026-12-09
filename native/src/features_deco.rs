@@ -549,6 +549,15 @@ pub trait DecoLevelExt: DecoLevel {
     fn fluid_is(&self, pos: BlockPos, ids: &[String]) -> bool;
     /// RuleTest.tag_match — state.is(TagKey.create(BLOCK, tag)) at pos
     fn tag_is(&self, pos: BlockPos, tag: &str) -> bool;
+    /// cont-184: exact O(1) ore-gate verdict — Some(box_max) replaces the
+    /// vanilla row-major early-break scan (ok == (box_max >= y0) — the same
+    /// predicate over the same columns, order-free). None = the caller runs
+    /// the upstream scan (levels without the per-fill height grid; ChunkLevel
+    /// also returns None for the first ~32 gates per fill — the grid build
+    /// only pays off once the gate count crosses the break-even).
+    fn ore_gate_max(&self, _x0: i32, _z0: i32, _w: i32) -> Option<i32> {
+        None
+    }
     /// Full member set of a block tag (the fetch-once registry feed —
     /// features_snap::tag_registry_is). Default None: mocks and raw levels
     /// keep the per-cell bridge semantics.

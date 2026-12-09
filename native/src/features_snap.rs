@@ -443,6 +443,76 @@ pub type OvMap = std::collections::HashMap<(i32, i32, i32), String, std::hash::B
 
 /// Wrapper: the per-chunk overlay over the region snapshot over the JNI
 /// bridge. Replaces the per-feature OverlayLevel in the deco path.
+/// cont-184: per-fill OCEAN_FLOOR_WG height grid + square-window sparse max
+/// over the 3x3-chunk block area (48x48) around the owning chunk. The ore
+/// vein gate re-scans up to 256 columns per vein (~20k height() reads per
+/// fill measured); the grid memoizes every column once and the sparse table
+/// answers "max over the vein box" in 4 array reads — ok == (max >= y0) is
+/// the EXACT same predicate the row-major early-break scan computes
+/// (order-free; the scan's partial gate_h max is trace-only). Built lazily
+/// on the ~32nd gate of a fill (break-even: 32 gates x ~22us scan ≈ 0.7ms
+/// build), dropped on any actual WG height change (see hm_update).
+struct GateGrid {
+    /// block coords of cell (0, 0)
+    gx0: i32,
+    gz0: i32,
+    /// base grid: height at (gx0 + i, gz0 + j) -> cur[i + j*GN]
+    cur: Vec<i32>,
+    /// sparse levels k=0..=GLEV: st[k][i + j*GN] = max over the 2^k x 2^k
+    /// square at (i, j); edge cells past GN-2^k are never queried (the vein
+    /// box is always inside the grid) and hold i32::MIN.
+    st: Vec<Vec<i32>>,
+}
+
+const GN: usize = 48;
+/// vein box side = width+1 <= 17 (size 33 ore: r=8) -> floor(log2(17)) = 4
+const GLEV: usize = 4;
+
+impl GateGrid {
+    /// direct build from a pre-read 48x48 base grid (cont-184: the caller
+    /// copies the 3x3 chunk vecs in 9 locked slices — ~5us — instead of 2304
+    /// per-column height() calls at ~250ns each).
+    fn from_cur(gx0: i32, gz0: i32, cur: Vec<i32>) -> GateGrid {
+        let mut st: Vec<Vec<i32>> = Vec::with_capacity(GLEV + 1);
+        st.push(cur);
+        for k in 1..=GLEV {
+            let prev = &st[k - 1];
+            let step = 1usize << (k - 1);
+            let mut lvl = vec![i32::MIN; GN * GN];
+            for j in 0..GN {
+                for i in 0..GN {
+                    if i + step < GN && j + step < GN {
+                        let a = prev[i + j * GN];
+                        let b = prev[i + step + j * GN];
+                        let c = prev[i + (j + step) * GN];
+                        let d = prev[i + step + (j + step) * GN];
+                        lvl[i + j * GN] = a.max(b).max(c).max(d);
+                    }
+                }
+            }
+            st.push(lvl);
+        }
+        GateGrid { gx0, gz0, cur: st[0].clone(), st }
+    }
+
+    /// exact max over the w x w square at (x0, z0); w <= 17, the square must
+    /// sit inside the grid (the vein box is always chunk ±8 < chunk ±16).
+    fn box_max(&self, x0: i32, z0: i32, w: i32) -> i32 {
+        let ix = (x0 - self.gx0) as usize;
+        let iz = (z0 - self.gz0) as usize;
+        let wu = w as usize;
+        let k = (usize::BITS - wu.leading_zeros() - 1) as usize; // floor log2
+        let step = 1usize << k;
+        let off = wu - step;
+        let s = &self.st[k];
+        let a = s[ix + iz * GN];
+        let b = s[ix + off + iz * GN];
+        let c = s[ix + (iz + off) * GN];
+        let d = s[ix + off + (iz + off) * GN];
+        a.max(b).max(c).max(d)
+    }
+}
+
 pub struct ChunkLevel<'a> {
     inner: &'a dyn DecoLevelExt,
     ov: &'a std::cell::RefCell<OvMap>,
@@ -470,6 +540,13 @@ pub struct ChunkLevel<'a> {
     /// frozen maps diverge once an earlier feature writes into the column,
     /// e.g. tree trunks raising OCEAN_FLOOR_WG under later disks).
     no_hm: bool,
+    /// cont-184 bisect: CRUS_DECO_NOHMCACHE=1 skips the per-fill WG column
+    /// and Arc caches (the exact upstream read chain in the same binary).
+    no_hmcache: bool,
+    /// cont-184 bisect: CRUS_HM_BYPASS=1 answers WG height() with a
+    /// constant (timing-only; bytes are garbage, the stage wall is the
+    /// point — isolates the per-column height cost from the scan floor).
+    hm_bypass: bool,
     /// cont-176: CRUS_SNAP_FULL kill-switch — serve state_full/state_name
     /// world reads from the snap palette (the exact Java strings ride the
     /// snap payload tail). "0" = both routes off (legacy upcall, A/B bisect
@@ -482,6 +559,37 @@ pub struct ChunkLevel<'a> {
     /// Fed by the decoStates/decoSetFlags handshake (one JNI at boot, zero
     /// runtime cost). None = unknown state (skip the WG-map update).
     st_flags: &'a dyn Fn(&str) -> Option<u8>,
+    /// cont-184: per-fill OCEAN_FLOOR_WG column cache. The ore vein gate
+    /// re-reads the same ~1-2k columns ~20k times per fill (cont-184 A/B on
+    /// the sandbox window: the 404ns/read first read was polluted by the
+    /// per-read counter RMW itself — the honest stage wall is ~100ns/read,
+    /// and the cache lands ~0.5-0.8 ms/ch by collapsing 20k ensure_hm calls
+    /// (LRU mutex + 2KB clone + Arc/Mutex alloc each) to ~2k misses/fill).
+    /// WG maps are frozen pre-deco EXCEPT write_overlay -> hm_update, which
+    /// invalidates the column below — so a hit is bit-identical to the
+    /// pre-cache chain by construction. Owned (not borrowed): ChunkLevel is
+    /// built fresh per fill/run, so the cache scope dies with the level —
+    /// no cross-fill staleness.
+    gate_hm: std::cell::RefCell<std::collections::HashMap<(i32, i32), i32>>,
+    /// cont-184: per-fill Arc cache for the WG handshake Vecs. The miss path
+    /// (hm_loader) cost ~2.6us under load: the shared hms LRU mutex (contended
+    /// across lanes) + a 2KB clone + Arc/Mutex alloc — and the ore gate makes
+    /// ~19k distinct-chunk-column misses per fill. Caching ONE Arc per chunk
+    /// per fill collapses that to a refcount bump. SEMANTICS (bit-identical
+    /// on both paths): height() reads the cached Arc; hm_update always calls
+    /// the RAW loader below — bridge loader returns a throwaway clone (the
+    /// mutation stays invisible: the frozen-map parity oracle, hash-pinned
+    /// a335ee8e7d625638), the JNI loader returns the persistent DecoCtx Arc
+    /// (the mutation lives: vanilla live-map semantics) — and in BOTH cases
+    /// the cached Arc here is exactly the value the pre-cache chain served.
+    gate_hm_arc: std::cell::RefCell<
+        std::collections::HashMap<(i32, i32), std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
+    >,
+    /// cont-184: the per-fill height grid (built on the ~32nd gate) — None
+    /// until then (sparse-gate fills never pay the build).
+    gate_grid: std::cell::RefCell<Option<GateGrid>>,
+    /// gates seen this fill (the build trigger)
+    gate_n: std::cell::Cell<u32>,
     /// cont-115 tag-answer memo, keyed (section slot, palette nameIdx) per
     /// TAG — the instance lives ONE feature run and within it the snapshot
     /// is frozen (epoch bumps only at run entry; lazy loads happen at first
@@ -524,10 +632,12 @@ impl<'a> ChunkLevel<'a> {
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
+        let no_hmcache = std::env::var("CRUS_DECO_NOHMCACHE").ok().as_deref() == Some("1");
+        let hm_bypass = std::env::var("CRUS_HM_BYPASS").ok().as_deref() == Some("1");
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, snap_full, snap_full_name, st_flags, tag_memo: std::cell::RefCell::new(Vec::new()) }
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, tag_memo: std::cell::RefCell::new(Vec::new()), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default() }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -639,12 +749,32 @@ impl<'a> ChunkLevel<'a> {
         if self.no_hm || self.no_snap || y < self.min_y() || y > self.max_y() {
             return;
         }
-        let Some(arc) = self.ensure_hm(x >> 4, z >> 4) else {
+        // cont-184: the column cache must not outlive the write — vanilla
+        // reads the live map after setBlock (the 0.555% judge residual).
+        self.gate_hm.borrow_mut().remove(&(x, z));
+        // RAW loader on purpose (see the gate_hm_arc field doc): the bridge
+        // gets a throwaway clone (mutation invisible — frozen-map parity),
+        // the JNI path gets the persistent Arc (mutation lives — vanilla).
+        let Some(arc) = (self.hm_loader)(x >> 4, z >> 4) else {
             return;
         };
         let opaque_ws = st & 1 == 0;
         let opaque_of = st & 2 != 0;
         let min_y = self.inner.min_y();
+        // grid-staleness detection on the CACHED Arc (the one the grid and
+        // the column cache read): bridge — the throwaway clone changed, the
+        // cached Arc did not (grid stays valid, zero rebuilds); JNI — the
+        // cached Arc IS the persistent Arc, so a changed column invalidates
+        // the grid (rebuilt lazily at the next gate).
+        let idx_l = ((z & 15) as usize) * 16 + (x & 15) as usize;
+        let cached = self.gate_hm_arc.borrow().get(&(x >> 4, z >> 4)).cloned();
+        let before = cached.as_ref().map(|a| {
+            let m = a.lock().unwrap();
+            (
+                m.get(idx_l).copied(),
+                m.get(256 + idx_l).copied(),
+            )
+        });
         let mut hm = arc.lock().unwrap();
         if hm.len() < 512 {
             return;
@@ -655,6 +785,18 @@ impl<'a> ChunkLevel<'a> {
         Self::vanilla_hm_update(&mut hm, 256, x, z, y, opaque_of, min_y, &|xx, yy, zz| {
             self.col_flags_at(xx, yy, zz).map(|f| f & 2 != 0)
         });
+        drop(hm);
+        if let Some(c) = &cached {
+            let after = {
+                let m = c.lock().unwrap();
+                (m.get(idx_l).copied(), m.get(256 + idx_l).copied())
+            };
+            if before != Some(after) {
+                self.gate_grid.borrow_mut().take();
+            }
+        } else {
+            self.gate_grid.borrow_mut().take();
+        }
     }
 
     /// verbatim vanilla Heightmap.update: raise on opaque write at/above the
@@ -970,10 +1112,56 @@ impl DecoLevel for ChunkLevel<'_> {
             && !self.no_snap
             && !self.no_hm
         {
-            if let Some(hm) = self.ensure_hm(x >> 4, z >> 4) {
+            // cont-184 bisect tools:
+            // CRUS_HM_BYPASS=1 — constant height (timing-only: isolates the
+            // per-column height() cost from the scan-loop floor; the bytes
+            // are garbage, the STAGE WALL is the point).
+            // CRUS_DECO_NOHMCACHE=1 — skip both per-fill caches (the
+            // upstream read chain, same binary/instrumentation).
+            if self.hm_bypass {
+                return 64;
+            }
+            let cached = if self.no_hmcache { None } else {
+                // cont-184: per-fill column cache on the ore-gate-hot map
+                // (see the gate_hm field doc). NO counters here: a per-read
+                // RMW on a shared line costs more than the read it counts.
+                if ty == HeightmapTy::OceanFloorWg {
+                    self.gate_hm.borrow().get(&(x, z)).copied()
+                } else {
+                    None
+                }
+            };
+            if let Some(v) = cached {
+                return v;
+            }
+            // cont-184: per-fill Arc cache (see the gate_hm_arc field doc) —
+            // one clone + alloc per chunk per fill instead of one per column
+            // read. The cached Option is computed BEFORE the match: the
+            // scrutinee temporary would hold the shared RefCell borrow
+            // across the None arm's borrow_mut (panics).
+            let hm = if self.no_hmcache {
+                self.ensure_hm(x >> 4, z >> 4)
+            } else {
+                let key = (x >> 4, z >> 4);
+                let cached = self.gate_hm_arc.borrow().get(&key).cloned();
+                match cached {
+                    Some(a) => Some(a),
+                    None => {
+                        let a = self.ensure_hm(x >> 4, z >> 4);
+                        if let Some(ref a) = a {
+                            self.gate_hm_arc.borrow_mut().insert(key, a.clone());
+                        }
+                        a
+                    }
+                }
+            };
+            if let Some(hm) = hm {
                 let off = if ty == HeightmapTy::WorldSurfaceWg { 0 } else { 256 };
                 let idx = off + ((z & 15) as usize) * 16 + (x & 15) as usize;
                 if let Some(v) = hm.lock().unwrap().get(idx).copied() {
+                    if ty == HeightmapTy::OceanFloorWg {
+                        self.gate_hm.borrow_mut().insert((x, z), v);
+                    }
                     return v;
                 }
             }
@@ -1149,7 +1337,104 @@ impl crate::features_deco::EnvColScan for ChunkLevel<'_> {
     }
 }
 
+    fn ore_gate_max_inner(level: &ChunkLevel<'_>, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        if level.no_hmcache || level.hm_bypass || level.no_hm {
+            return None;
+        }
+        let n = level.gate_n.get() + 1;
+        level.gate_n.set(n);
+        let mut slot = level.gate_grid.borrow_mut();
+        if slot.is_none() {
+            let __tb = std::time::Instant::now();
+            crate::features_place::ore_prof::bump(crate::features_place::ore_prof::S_GB);
+            // build from the 3x3 chunk vecs in 9 locked copies (the grid
+            // area IS the 3x3 chunk area); the sparse stages add ~10us.
+            // The column values are the verbatim vec entries — the exact
+            // same source height() serves, +1 semantics included.
+            let vcx = (x0 + w / 2) >> 4; // the vein's chunk (origins are in-chunk)
+            let vcz = (z0 + w / 2) >> 4;
+            let gx0 = (vcx - 1) * 16;
+            let gz0 = (vcz - 1) * 16;
+            let mut cur = vec![0i32; GN * GN];
+            for dcx in -1..=1i32 {
+                for dcz in -1..=1i32 {
+                    let ccx = vcx + dcx;
+                    let ccz = vcz + dcz;
+                    let bi = ((ccx - (vcx - 1)) * 16) as usize;
+                    let bj = ((ccz - (vcz - 1)) * 16) as usize;
+                    match level.ensure_hm(ccx, ccz) {
+                        Some(arc) => {
+                            // cache the Arc: hm_update's grid-staleness check
+                            // reads gate_hm_arc — an uncached chunk would
+                            // take() the grid on every pre-cache write (the
+                            // 1089-build drop loop the first build produced).
+                            let _ = level
+                                .gate_hm_arc
+                                .borrow_mut()
+                                .insert((ccx, ccz), arc.clone());
+                            let m = arc.lock().unwrap();
+                            for j in 0..16usize {
+                                for i in 0..16usize {
+                                    let v = m.get(256 + j * 16 + i).copied().unwrap_or_else(|| {
+                                        crate::features_deco::DecoLevel::height(
+                                            level,
+                                            crate::features_deco::HeightmapTy::OceanFloorWg,
+                                            ccx * 16 + i as i32,
+                                            ccz * 16 + j as i32,
+                                        )
+                                    });
+                                    cur[(bi + i) + (bj + j) * GN] = v;
+                                }
+                            }
+                        }
+                        None => {
+                            for j in 0..16usize {
+                                for i in 0..16usize {
+                                    cur[(bi + i) + (bj + j) * GN] =
+                                        crate::features_deco::DecoLevel::height(
+                                            level,
+                                            crate::features_deco::HeightmapTy::OceanFloorWg,
+                                            ccx * 16 + i as i32,
+                                            ccz * 16 + j as i32,
+                                        );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            *slot = Some(GateGrid::from_cur(gx0, gz0, cur));
+            crate::features_place::ore_prof::TIME_MUT(8).fetch_add(
+                __tb.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            // the build gate falls back to the scan (the grid is up next gate)
+            return None;
+        }
+        crate::features_place::ore_prof::bump(crate::features_place::ore_prof::S_GQ);
+        let g = slot.as_ref().unwrap();
+        if x0 < g.gx0 || z0 < g.gz0 || x0 + w > g.gx0 + GN as i32 || z0 + w > g.gz0 + GN as i32 {
+            return None; // outside the anchored grid — scan fallback
+        }
+        Some(g.box_max(x0, z0, w))
+    }
+
 impl DecoLevelExt for ChunkLevel<'_> {
+    /// cont-184: exact O(1) ore-gate verdict via the per-fill height grid
+    /// (see GateGrid). The grid is anchored at the FIRST gate's chunk
+    /// (the vein origins of one fill all live in the owning chunk) and
+    /// covers chunk ±16 blocks — every vein box is chunk ±8, so a query
+    /// outside the grid cannot happen; a stray one falls back to the scan.
+    fn ore_gate_max(&self, x0: i32, z0: i32, w: i32) -> Option<i32> {
+        let __t = std::time::Instant::now();
+        let __r = ore_gate_max_inner(self, x0, z0, w);
+        crate::features_place::ore_prof::TIME_MUT(5).fetch_add(
+            __t.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        __r
+    }
+
     fn freeze_checks_chunk(&self, ox: i32, oz: i32) -> Option<[i32; 256]> {
         // cont-162: forward to the inner ChunkLevel batch lane (one JNI
         // crossing + the biome-cap column skip) instead of the trait-default
