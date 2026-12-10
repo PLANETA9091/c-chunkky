@@ -3262,14 +3262,26 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
    private static CrusstyChunkGenerator.CtxPool dedicatedDecoPool(CrusstyChunkGenerator.CtxPool var0, String[] var1, String[][] var2) {
       try {
-         CrusstyChunkGenerator.CtxPool var3 = var0.decoPool(2);
+         // cont-190: lane count is env-tunable (CRUS_DECO_LANES, default 2 — the
+         // cont-177 throughput-bound verdict). The deco wall = lanes x stretched
+         // call wall; with the save-path CPU off the window (SAVE=1) the 2-core
+         // box has headroom for a 3rd/4th lane — each extra ctx amortizes the
+         // ~4ms/call scheduler stretch of the 0.33ms native core. Oversubscription
+         // guard: lanes beyond 4 starve the fill/light workers (8 worker threads).
+         int lanes = 2;
+         try {
+            lanes = Math.max(2, Math.min(4, Integer.parseInt(System.getenv("CRUS_DECO_LANES").trim())));
+         } catch (Throwable varL) {
+            // default 2
+         }
+         CrusstyChunkGenerator.CtxPool var3 = var0.decoPool(lanes);
          long var4 = var3.firstCtx();
          String[] var6 = ChunkGenNative.decoStates(var4);
          String[][] var7 = ChunkGenNative.decoPlan(var4);
          if (var6 != null && var7 != null && Arrays.deepEquals(var6, var1) && Arrays.deepEquals(var7, var2)) {
             Logger.getLogger("CrusstyGen")
                .warning(
-                  "deco ctx pool: dedicated pool active (2 ctxs, deco tables verified against the fill pool) — CRUS_DECO_SHARED_POOL=1 restores the shared pool"
+                  "deco ctx pool: dedicated pool active (" + lanes + " ctxs, deco tables verified against the fill pool) — CRUS_DECO_SHARED_POOL=1 restores the shared pool"
                );
             return var3;
          } else {

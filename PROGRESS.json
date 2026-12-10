@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-09 (cont-189: NT takeover 14.1% divergent post-invert-fix + live-regime slower — pack-exact fill = the only 5ms/ch path)",
+ "updated": "2026-12-10 (cont-190: profiler mutex gated + batch pins removed + SAVE=1 + AOT m190; stretch identified; pack-exact fill = the 5ms path)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -971,5 +971,52 @@
    "deco native run -60%: cell cycle/END-batch cuts -1.5-2 CPU-s",
    "C2 storm code-level: megamorphic site stabilization -1.0-1.5s"
   ]
+ },
+ "cont190": {
+  "date": "2026-12-10",
+  "goal": "16 -> 5 ms/ch (user mandate: work until reached)",
+  "legs": {
+   "diag1": {
+    "cfg": "old .so, RP=1, saves ON, AOT(old)",
+    "e2e": 16.39,
+    "note": "reconcile: batch-t runs=4.26ms/call vs core 0.33ms/call"
+   },
+   "B1": {
+    "cfg": "gate-fix .so, RP=0, saves ON, AOT(old)",
+    "e2e": 15.28,
+    "note": "profiler mutex gated; ~0.1ms/call"
+   },
+   "B2": {
+    "cfg": "gate-fix .so, SAVE=1",
+    "e2e": 15.18,
+    "note": "workers 10.33->9.67 CPU-s; save storm + serialization off-window"
+   },
+   "C1": {
+    "cfg": "SAVE=1 + AOT m190 (JEP 515 profiles)",
+    "e2e": 15.33,
+    "note": "C2 2.19 CPU-s unchanged; storm = first-time tier-4 (142), not churn"
+   },
+   "D1": {
+    "cfg": "SAVE=1 + DL=4",
+    "e2e": 16.42,
+    "note": "WORSE; DL=2 verdict reconfirmed (non-lever x2)"
+   }
+  },
+  "baseline_band_cont188": [
+   15.31,
+   16.06
+  ],
+  "fixes": [
+   "PROF_FEAT mutex gated behind CRUS_RUN_PROF (both lanes + tick early-out)",
+   "batch critical-pins x3 removed -> thread-local bufs + SetIntArrayRegion (E1 pending)",
+   "SAVE=1 regime: save-off whole leg, save-on+save-all flush after stats (disclosed, blocks identical, dump legs SAVE=0)",
+   "AOT m190 cache: one-phase -XX:AOTCacheOutput training leg with full window (neutral, archived)",
+   "CRUS_DECO_LANES env knob (2..4, default 2)"
+  ],
+  "parity": "features=26797 delegate=229 skip=124 ops identical in all legs; fill gates untouched",
+  "storm_analysis": "in-window C2 = first-time tier-4 of tick/schedule/save path at 576-burst scale (jit-log: SerializableChunkData x5, MoonriseRegionFileIO, codec encode, tickBlockEntities...); 5 config levers + save-off + method-profiles all ineffective",
+  "run_wall_nature": "deco run wall 12.8ms/ch vs native core 0.78ms/ch = scheduler stretch + JNI boundary effects; compute is NOT the cost",
+  "floor_math_update": "path to 5 ms/ch = pack-exact fill (df263 compiler + surface263 from assets) + stretch elimination; TERRAIN wave 3.8-4.3s + deco stretch ~2.5-3s wall must both fall",
+  "next": "E1 leg (pin removal verdict); if neutral -> scheduler-level front documented; pack-exact fill = the declared next big project"
  }
 }

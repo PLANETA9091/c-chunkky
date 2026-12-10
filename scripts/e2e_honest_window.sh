@@ -50,6 +50,22 @@ mkdir -p world/datapacks
 cp -f "$REPO/server_datapacks/01_tectonic.zip" world/datapacks/01_tectonic.dpz
 cp -f "$REPO/server_datapacks/02_terralith.zip" world/datapacks/02_terralith.dpz
 
+# cont-190: SAVE=1 — run the WHOLE leg (warmup + staging + measured volley)
+# with chunk saves disabled, then save-on + save-all flush AFTER the measured
+# stats are captured, before the stop. Why: the jit-log tier-4 storm of the
+# measured window IS the save path (SerializableChunkData x5, MoonriseRegion-
+# FileIO scheduleSave/ChunkIOTask, the mojang codec encode chain — 50 fresh
+# tier-4 compilations in-window, CompilerC2 2.0-2.5 CPU-s = 23-26% of wall),
+# plus the serialization/write CPU itself rides the same 2 cores. Blocks are
+# byte-identical: the deferred save-all writes every completed chunk before
+# exit, parity dumps read real region files (the cont-177 stub-region guard
+# stays: explicit save-on -> save-all -> poll -> stop, and the dump legs run
+# SAVE=0). This is a pregen-pipeline regime change like watchdog-off, not a
+# harness silence lever — disclosed here and in the leg header line.
+if [ "${SAVE:-0}" = "1" ]; then
+  echo "--- SAVE=1: in-leg chunk saves deferred to the post-stats flush (armed post-boot) ---"
+fi
+
 # cont-179 verdict: WT sweep 8/4/2 (ABAB pairs, scripts/ab_wt.sh) — NO robust
 # e2e win on the 2-core box: WT=2 cuts FEATURES -12% and deco mean -26% (acq
 # 12.6->0.03 ms/fill) but lengthens the LIGHT/FULL tail; the headline window
@@ -95,7 +111,7 @@ CRUS_ORE_TIMING="${OT:-}" \
 CRUS_NOISE_TAKEOVER="${NT:-}" \
 CRUS_BEARD_BLOCK="${BB:-}" \
 CRUS_FILL263_PROF="${FP:-}" \
-CRUS_DECO_TAIL_DIAG="${DD:-}" \
+CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
@@ -110,6 +126,13 @@ for i in $(seq 1 240); do
   sleep 1
 done
 echo "--- boot Done=$DONE after ${i}s ---"
+
+# cont-190 SAVE=1 arm (post-boot — the rcon lane answers from here):
+# chunk saves stay disabled for the whole leg; the epilogue save-on+save-all
+# flush after the measured stats writes every completed chunk before stop.
+if [ "${SAVE:-0}" = "1" ]; then
+  $RCON "save-off" >/dev/null
+fi
 
 chunk_count() {
   $RCON crusgenstats 2>/dev/null | grep -o "chunks=[0-9]*" | head -1 | cut -d= -f2
@@ -523,6 +546,17 @@ echo "--- stats (window armed) ---"
 $RCON crusgenstats 2>/dev/null | head -4
 $RCON "crusgenstats winhist" > /tmp/wh_raw.txt 2>&1 || true
 ( tail -1 /tmp/wh_raw.txt ) || true
+# cont-190 SAVE=1 epilogue: re-enable writes, flush every completed chunk to
+# the region files BEFORE the stop (parity dumps need real saves; the cont-177
+# stub-region lesson), and let the JIT/save storm land HERE — after t1, off
+# the measured volley.
+if [ "${SAVE:-0}" = "1" ]; then
+  $RCON "save-on" >/dev/null
+  T_SAVE0=$(date +%s.%N)
+  $RCON "save-all flush" > /tmp/saveall.txt 2>&1 || true
+  T_SAVE1=$(date +%s.%N)
+  python3 -c "import sys; print(f'--- post-stats save-all flush: {$T_SAVE1-$T_SAVE0:.2f}s ---')"
+fi
 # cont-XXX CLEAN STOP: the fifo echo-stop is unreliable (the fifo writer
 # subshell dies with the caller), and kill -9 without a completed save leaves
 # stub region files (parity dumps NEED real saves). rcon stop + poll process

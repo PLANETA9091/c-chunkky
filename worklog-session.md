@@ -10518,3 +10518,24 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   NT-дивергенция и экономика пере-замерены, математика пола 5 ms/ch
   зафиксирована в PROGRESS.json. Код натива/плагина не менялся — все
   hash-гейты целы по построению.
+
+### cont-190 (2026-12-10): 16→5 разведка-тур: 16× разрыв инструментов найден (пины+мьютекс), профайлер загейчен, critical-пины сняты, SAVE=1, AOT m190 — паритет цел
+- Запрос пользователя: «сделай 5мс» (жёсткая цель ≤5 ms/ch, работать до достижения).
+- Рецикл #17: c-faster/ переклонён (c32ee754), артефакты cont-187 восстановлены из download/,
+  rust-std реинсталл (rustup toolchain uninstall+install, манифест компонента был бит).
+- leg190_diag1 (RP=1 PROF=1 CPUPROBE=1 + PrintCompilation): 16.39 ms/ch; reconcile:
+  batch-t runs=4.26ms/вызов vs run-prof native=0.33ms/вызов — часы ОДНОГО спана; ядро compute
+  ~0.78ms/ch, а Java-стена run=12-15ms/ch. Спан = пины+ядро+релизы+PROF-мьютекс(был ungated!).
+- Фикс 1: PROF_FEAT mutex гейт CRUS_RUN_PROF (оба лейна + тик early-out). B1 15.28 (нейтрально
+  по wall — мьютекс был ~0.1ms/вызов, но прод больше не таксируется диагностикой).
+- Фикс 2: 3 critical-пина batch → thread-local vec + SetIntArrayRegion (E1 после сборки).
+- Фикс 3: SAVE=1 — save-off всю ногу, save-on+save-all flush после статов (1.96-2.98s).
+  diag1 jit-лог: шторм = save-путь (SerializableChunkData ×5 tier-4, MoonriseRegionFileIO,
+  codec) + tick-путь (tickBlockEntities/BubbleColumn/WorldBorder/ScheduledTick). B2 15.18:
+  workers 10.33→9.67 (−0.66 CPU-s), wall в шуме.
+- Фикс 4: AOT m190 однофазный (-XX:AOTCacheOutput, JEP 515 метод-профили) на тренировочном
+  леге; C1 15.33 — НЕЙТРАЛЬНО, шторм = «первые tier-4» (142 шт) при burst-масштабе, не чурн.
+- D1 (DL=4): 16.42 — хуже; CRUS_DECO_LANES knob (2..4) задокументирован, DL=2 вердикт ×2.
+- Паритет: features/delegate/skip/ops идентичны во всех ногах; fill-гейты не тронуты.
+- Растяжка run-стены (12.8ms при ядре 0.78) — главный нерешённый не-fill фронт; вторая
+  половина фронтов 5 ms/ch — pack-exact fill (df263) по floor-math.

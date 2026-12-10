@@ -1059,3 +1059,45 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 
 ## CONT-186 (2026-12-09): «16 → 5 ms/ch» — noise-takeover разблокирован на Java-стороне (handshake pack-temps, BiomeSwap двойной патч, blocking beard, bounded retry), КОРЕНЬ дивергенции филла найден (пак-ctx падал на minecraft:invert → v263-фоллбек с ванильными параметрами = 7.5% блоков на пак-регионе); pack-exact fill = проект df263; takeover PARKED; NT-леги: nt4 material-gates ИДЕНТИЧНЫ базлайну (features/delegate/skip/marks); WT=4 хуже (17.91), WARM_ARM=3 в шуме (C2-storm = свойство пак-региона); base 15.27-15.41 ms/ch подтверждён; region_diff.py + harness NT/BB/FP/DD; пол 5 ms/ch на боксе ≈ 10.6 CPU-ms/ч —подробности — worklog cont-186.
 - **CI-вердикт cont-186**: ран 48365533923 (14b8540f) — plugin/native/integration все SUCCESS, fill-bytes хэш-гейт зелёный.
+
+## CONT-190 (2026-12-10): «сделай 5 мс» — разведка+фиксы: профайлер-мьютекс загейчен, critical-пины батча сняты, SAVE=1 режим, AOT m190 (метод-профили), DL-нон-левер; корень run-стены = растяжка планировщика/JNI-границ, шторм = tick/save-путь
+
+- **ВОССТАНОВЛЕНИЕ**: рецикл #17 снёс c-faster/; канон переклонён (HEAD c32ee754 = cont-189b),
+  .so/jar восстановлены из download/ артефактов cont-187 (код натива/плагина с cont-187 не менялся),
+  rust-std тулчейна бит (32 файла) → rustup toolchain reinstall (минимальный профиль).
+- **РЕКОНСИЛЯЦИЯ ИНСТРУМЕНТОВ (leg190_diag1, 16.39 ms/ch)**: [batch-t] runs=4.26ms/вызов vs
+  PROF_NATIVE core=0.33ms/вызов (run-prof native≈0.78ms/ch) — 16× разрыв между двумя часами
+  ОДНОГО спана. Java batch-kind wall (5.84s) ≈ batch-t wall×calls (5.18s+carry) — т.е. нативный
+  вызов РЕАЛЬНО длинный, но только 0.33ms — это compute. Остаток ~3.9ms/вызов в спане = то,
+  что лежит вокруг ядра: пины+релизы (и раньше — мьютекс PROF_FEAT).
+- **ФИКС 1 (загейчен профайлер)**: PROF_FEAT.lock() брался UNGATED на каждый decoRunBatch из
+  ОБОИХ лейнов; гейт CRUS_RUN_PROF (prof_on()) + early-out тика при RP=0. Проверено B1 (RP=0):
+  ~0.1ms/вызов — не монстр, но гигиена верная (диагностика должна не таксировать прод).
+- **ФИКС 2 (critical-пины сняты)**: спан batch-вызова = пины(3)+ядро+релизы(3)+PROF(загейчен);
+  разрыв 3.8ms/вызов = GC-locker/safepoint интеракция 6 critical-транзишнов × 1145 вызовов.
+  out/per_run → thread-local Rust vec + ОДИН SetIntArrayRegion на каждый, meta int[3] стековый;
+  panic-путь тот же контракт (-2, валидный префикс). cargo check OK; leg E1 после сборки.
+- **ФИКС 3 (SAVE=1, режим прегена, disclosed)**: save-off на всю ногу → save-on+save-all flush
+  ПОСЛЕ измеряемых статов (1.96-2.98s flush). Джит-лог diag1: шторм окна = SAVE-путь
+  (SerializableChunkData ×5, MoonriseRegionFileIO, codec-encode) + тик-путь; save-off уводит
+  и серилизацию (−0.66 CPU-s воркеров: 10.33→9.67), и flush-вкус шторма за t1. Блоки
+  байт-идентичны (defer, не skip); dump-ноги — SAVE=0 (cont-177 guard).
+- **ФИКС 4 (AOT m190, JEP 515)**: старый кэш строился двухшаговым AOTConfiguration-флоу
+  (JEP 483 — ТОЛЬКО классы, без method-профилей). Новый paper263_m190.aot записан однофазным
+  -XX:AOTCacheOutput на тренировочном леге с полным окном. ВЕРДИКТ C1 (15.33): НЕИТРАЛЬНО —
+  C2 2.19 CPU-s; C1 jit-лог: 142 tier-4 в окне (scheduleSave/tick/codec — первые tier-4 при
+  burst-масштабе) + 330 not-entrant (в основном нормальные tier-апгрейды 2→3→4, не deopt-чурн).
+  Профили убирают мисспекуляцию, не первые компиляции — шторм «первой компиляции» так не режется.
+- **DL-нон-левер (повторный)**: CRUS_DECO_LANES env (2..4, default 2) в dedicatedDecoPool;
+  D1 (DL=4, SAVE=1, m190): 16.42 — ХУЖЕ; mean 17237 vs ~15950 при DL=2, acq тот же. Вердикт
+  cont-177 «lanes×wall потолок» подтверждён на новом конфиге; knob задокументирован.
+- **ЗАМЕРЫ (SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 SETTLE=3 PROF=1 CPUPROBE=1, AOT)**: diag1 16.39
+  (RP=1, старое .so), B1 15.28 (гейт), B2 15.18 (SAVE=1), C1 15.33 (m190), D1 16.42 (DL=4 —
+  вне конфига). Баз-полоса cont-188: 15.31-16.06. E2E-эффект fixes пока в шуме бокса; CPU
+  бюджет окна: workers 9.67 (SAVE=1) + C2 2.2 + main/C1/GC ~1 = ~13 CPU-s.
+- **ПАРРИТЕТ**: features=26797 / delegate=229 / skip=124 / ops=936263-940647 — идентичны во всех
+  ногах; fill-bytes гейт не затронут (deco-путь только); judge — после E1.
+- **NEXT (E1 + beyond)**: (a) E1-лег фикс-2 (пины) — если растяжка упадёт, FEATURES-волна
+  4.4s → ~1.5-2s и wall ~10.5 ms/ch; (b) если нет — растяжка = планировщик, фронт 5 ms/ch
+  = pack-exact fill (df263 компилятор + surface263) — большой проект; (c) обновить
+  honest_window_floor_math по свежим цифрам.

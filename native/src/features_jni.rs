@@ -60,16 +60,31 @@ static B_LOCK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 static B_SETUP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static B_RUN_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static B_WALL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// cont-190 E3 probe: per-phase sub-clocks of the batch span (the 16x
+// reconciliation hunt — batch-t runs=4.15ms/call vs PROF_NATIVE 0.33ms/call
+// on the SAME Instant timebase). FLUSH_NS = SetIntArrayRegion write-backs,
+// CORECLOCK_NS = the per-call core span re-measured around catch_unwind,
+// SUMDT_NS = the sum of per-run dts reported by run_batch_core (an
+// independent view of the core from INSIDE the loop), ANOM = back-to-back
+// prof_now() deltas > 1ms (clock-jump detector).
+static B_FLUSH_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_CORECLOCK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_SUMDT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_ANOM_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static B_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 #[inline]
 fn b_now() -> u64 {
     B_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
 }
-fn b_tick(lock: u64, setup: u64, run: u64, wall: u64) {
+fn b_tick(lock: u64, setup: u64, run: u64, wall: u64, flush: u64, coreclock: u64, sumdt: u64, anom: u64) {
     B_LOCK_NS.fetch_add(lock, std::sync::atomic::Ordering::Relaxed);
     B_SETUP_NS.fetch_add(setup, std::sync::atomic::Ordering::Relaxed);
     B_RUN_NS.fetch_add(run, std::sync::atomic::Ordering::Relaxed);
     B_WALL_NS.fetch_add(wall, std::sync::atomic::Ordering::Relaxed);
+    B_FLUSH_NS.fetch_add(flush, std::sync::atomic::Ordering::Relaxed);
+    B_CORECLOCK_NS.fetch_add(coreclock, std::sync::atomic::Ordering::Relaxed);
+    B_SUMDT_NS.fetch_add(sumdt, std::sync::atomic::Ordering::Relaxed);
+    B_ANOM_NS.fetch_add(anom, std::sync::atomic::Ordering::Relaxed);
     let n = B_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if n % 200 == 0 {
         let g = |c: &std::sync::atomic::AtomicU64| {
@@ -77,9 +92,11 @@ fn b_tick(lock: u64, setup: u64, run: u64, wall: u64) {
         };
         let w = g(&B_WALL_NS);
         eprintln!(
-            "[crussty] [batch-t] n={} wall={:.1}ms (per call: wall={:.2}ms lock={:.3} setup={:.3} runs={:.2})",
+            "[crussty] [batch-t] n={} wall={:.1}ms (per call: wall={:.2}ms lock={:.3} setup={:.3} runs={:.2} flush={:.3} coreclock={:.3} sumdt={:.3} anom={:.3})",
             n, w / 1e6, w / 1e6 / n as f64, g(&B_LOCK_NS) / 1e6 / n as f64,
             g(&B_SETUP_NS) / 1e6 / n as f64, g(&B_RUN_NS) / 1e6 / n as f64,
+            g(&B_FLUSH_NS) / 1e6 / n as f64, g(&B_CORECLOCK_NS) / 1e6 / n as f64,
+            g(&B_SUMDT_NS) / 1e6 / n as f64, g(&B_ANOM_NS) / 1e6 / n as f64,
         );
     }
 }
@@ -94,6 +111,10 @@ fn prof_now() -> u64 {
 fn prof_chunk_tick() {
     let n = PROF_CHUNKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if n % PROF_EVERY != PROF_EVERY - 1 {
+        return;
+    }
+    // cont-190: RP=0 pays zero diagnostics — no tick print, no PROF_FEAT lock
+    if !prof_on() {
         return;
     }
     let l = PROF_LOADER_NS.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -173,6 +194,31 @@ fn trim_name(n: &str) -> String {
 /// feature name -> (ns, calls) for the current prof window
 static PROF_FEAT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// cont-190: the per-feature attribution block takes the GLOBAL PROF_FEAT
+/// mutex on EVERY decoRunBatch call, UNGATED. With 2 deco lanes racing on 2
+/// oversubscribed cores the waiter sleeps while the holder is preempted
+/// mid-critical-section: [batch-t] measured 4.26ms/call of "runs" wall vs
+/// PROF_NATIVE_NS 0.33ms/call of real compute — ~3.9ms/call = futex wait on
+/// this mutex alone, ~9 ms/ch of the deco run wall = the profiler taxing the
+/// production path it is supposed to observe (run-prof native= vs batch-t
+/// runs= vs Java batch-kind reconciliation, leg190_diag1). Gate EVERYTHING
+/// behind CRUS_RUN_PROF: off = the hot path is lock-free; on = diagnostics
+/// exactly as before.
+static PROF_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// cont-190: per-thread ops/per_run staging buffers for the batch lane's
+/// SetIntArrayRegion flush (the critical-pin replacement — see the decoRunBatch
+/// comment). Resized up on demand; the pointers are stable across a call.
+std::thread_local! {
+    static BATCH_OUT_BUF: std::cell::RefCell<Vec<i32>> = std::cell::RefCell::new(Vec::new());
+    static BATCH_PER_BUF: std::cell::RefCell<Vec<i32>> = std::cell::RefCell::new(Vec::new());
+}
+
+#[inline]
+fn prof_on() -> bool {
+    *PROF_ON.get_or_init(|| std::env::var("CRUS_RUN_PROF").as_deref() == Ok("1"))
+}
 
 /// CRUS_SNAP_RANGE=1 — the sy-1..sy+1 batch loader A/B (default OFF, see the
 /// loader comment for the measured numbers).
@@ -1547,10 +1593,14 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         t_run_ns.saturating_sub(rl),
         std::sync::atomic::Ordering::Relaxed,
     );
-    if let Ok(mut m) = PROF_FEAT.lock() {
-        let e = m.entry(name.clone()).or_insert((0, 0));
-        e.0 += t_run_ns.saturating_sub(rl);
-        e.1 += 1;
+    // cont-190: gated with the batch lane (the same global-mutex tax; the
+    // fallback lane is inactive in production but must stay symmetric)
+    if prof_on() {
+        if let Ok(mut m) = PROF_FEAT.lock() {
+            let e = m.entry(name.clone()).or_insert((0, 0));
+            e.0 += t_run_ns.saturating_sub(rl);
+            e.1 += 1;
+        }
     }
     ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, out as jni_sys::jarray, ptr, 0);
     n as jint
@@ -1739,25 +1789,47 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         false,
     );
     let b_t2 = b_now();
-    // ---- pin ops + per_run for the whole batch ---------------------------
-    let ptr = ((*tbl).v1_2.GetPrimitiveArrayCritical)(env, out as jni_sys::jarray, std::ptr::null_mut());
-    if ptr.is_null() {
-        return -1;
-    }
-    let pr_ptr = ((*tbl).v1_2.GetPrimitiveArrayCritical)(env, per_run as jni_sys::jarray, std::ptr::null_mut());
-    if pr_ptr.is_null() {
-        ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, out as jni_sys::jarray, ptr, 0);
-        return -1;
-    }
-    let mt_ptr = ((*tbl).v1_2.GetPrimitiveArrayCritical)(env, meta as jni_sys::jarray, std::ptr::null_mut());
-    if mt_ptr.is_null() {
-        ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, per_run as jni_sys::jarray, pr_ptr, 0);
-        ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, out as jni_sys::jarray, ptr, 0);
-        return -1;
-    }
-    let slice = std::slice::from_raw_parts_mut(ptr as *mut i32, olen);
-    let per_slice = std::slice::from_raw_parts_mut(pr_ptr as *mut i32, plen.min(run_pairs.len()));
+    // cont-190: the 3 GetPrimitiveArrayCritical pins per batch call are GONE.
+    // Reconciliation (leg190 B1, RP=0): [batch-t] runs-span 4.15ms/call vs
+    // PROF_NATIVE core 0.33ms/call — the ONLY other content of the span is
+    // the pin-enter x3 + release x3 (the profiler mutex is already gated
+    // off), i.e. ~3.8ms/call of GC-locker/safepoint interplay x 1145 calls
+    // = ~4.4s of the FEATURES wave. The ops/per_run buffers are now
+    // thread-local Rust vecs flushed with ONE SetIntArrayRegion each (no
+    // pin, no GC-locker); the 256KB copy (~30us) is noise against the
+    // multi-ms pin stalls it removes. The meta int[3] is a stack local.
+    let per_len = plen.min(run_pairs.len());
+    // borrow discipline: the RefMut guard cannot cross the `with` boundary, so
+    // the resize happens inside and the slices are rebuilt from the (stable,
+    // thread-local, never-resized-mid-call) heap storage via raw parts. The
+    // buffers are per-thread; no Java callback re-enters decoRunBatch on this
+    // thread inside the call (deco upcalls are level queries), so no resize
+    // can invalidate the pointers while the core runs.
+    let out_ptr = BATCH_OUT_BUF.with(|b| {
+        let mut v = b.borrow_mut();
+        if v.len() < olen {
+            v.resize(olen, 0);
+        }
+        v.as_mut_ptr()
+    });
+    let per_ptr = BATCH_PER_BUF.with(|b| {
+        let mut v = b.borrow_mut();
+        if v.len() < per_len {
+            v.resize(per_len, 0);
+        }
+        v.as_mut_ptr()
+    });
+    let slice = std::slice::from_raw_parts_mut(out_ptr, olen);
+    let per_slice = std::slice::from_raw_parts_mut(per_ptr, per_len);
+    let mut meta_buf = [0i32; 3];
     let t_run = prof_now();
+    // E3 probe: clock-jump sanity — two back-to-back prof_now() reads
+    let _ = prof_now();
+    let anom_start = {
+        let a = prof_now();
+        let b = prof_now();
+        b.saturating_sub(a)
+    };
     let progress: std::cell::Cell<(usize, usize)> = std::cell::Cell::new((0, 0));
     // cont-93 panic discipline (same as decoRunFeature): a panic must not
     // unwind across the extern "system" boundary — catch inside, release the
@@ -1785,26 +1857,51 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         Ok(r) => r,
         Err(p) => {
             let (completed, written) = progress.get();
-            write_meta(mt_ptr as *mut i32, completed, 4, written);
-            ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, meta as jni_sys::jarray, mt_ptr, 0);
-            ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, per_run as jni_sys::jarray, pr_ptr, 0);
-            ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, out as jni_sys::jarray, ptr, 0);
+            write_meta(meta_buf.as_mut_ptr(), completed, 4, written);
+            ((*tbl).v1_1.SetIntArrayRegion)(env, meta as jni_sys::jarray, 0, 3, meta_buf.as_ptr());
+            ((*tbl).v1_1.SetIntArrayRegion)(
+                env,
+                per_run as jni_sys::jarray,
+                0,
+                (completed as jint).min(per_len as jint),
+                per_slice.as_ptr(),
+            );
+            let out_ints = (written * 6).min(olen);
+            ((*tbl).v1_1.SetIntArrayRegion)(env, out as jni_sys::jarray, 0, out_ints as jint, slice.as_ptr());
             crate::ffi::log_warn(&format!(
                 "deco: run_batch PANIC after {completed} runs / {written} ops (prefix valid, run skipped): {}",
                 panic_msg(&p)
             ));
             let b_tp = b_now();
-            b_tick(b_t1 - b_t0, b_t2 - b_t1, b_tp - b_t2, b_tp - b_t0);
+            b_tick(b_t1 - b_t0, b_t2 - b_t1, b_tp - b_t2, b_tp - b_t0, 0, 0, 0, 0);
             return -2;
         }
     };
+    let t_core_end = prof_now();
+    let mut sumdt: u64 = 0;
+    for (ops_n, ns) in res.per_run.iter() {
+        let _ = ops_n;
+        sumdt += *ns;
+    }
     // per-run op counts were written into per_slice by the core as each run
     // completed (panic-consistent with meta[0]); meta carries the batch result
-    write_meta(mt_ptr as *mut i32, res.completed, res.boundary as i32, res.ops_written);
-    ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, meta as jni_sys::jarray, mt_ptr, 0);
-    ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, per_run as jni_sys::jarray, pr_ptr, 0);
-    ((*tbl).v1_2.ReleasePrimitiveArrayCritical)(env, out as jni_sys::jarray, ptr, 0);
-    let t_run_ns = prof_now() - t_run;
+    write_meta(meta_buf.as_mut_ptr(), res.completed, res.boundary as i32, res.ops_written);
+    let t_flush0 = prof_now();
+    ((*tbl).v1_1.SetIntArrayRegion)(env, meta as jni_sys::jarray, 0, 3, meta_buf.as_ptr());
+    ((*tbl).v1_1.SetIntArrayRegion)(
+        env,
+        per_run as jni_sys::jarray,
+        0,
+        (res.completed as jint).min(per_len as jint),
+        per_slice.as_ptr(),
+    );
+    let out_ints = (res.ops_written * 6).min(olen);
+    ((*tbl).v1_1.SetIntArrayRegion)(env, out as jni_sys::jarray, 0, out_ints as jint, slice.as_ptr());
+    let t_flush_end = prof_now();
+    let t_run_ns = t_flush_end - t_run;
+    let coreclock = t_core_end - t_run;
+    let flush_ns = t_flush_end - t_flush0;
+    let anom_ns = anom_start;
     PROF_RUNS.fetch_add(res.completed as u64, std::sync::atomic::Ordering::Relaxed);
     let rl = run_loader.get();
     PROF_LOADER_NS.fetch_add(rl, std::sync::atomic::Ordering::Relaxed);
@@ -1813,7 +1910,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         std::sync::atomic::Ordering::Relaxed,
     );
     // per-feature native wall attribution (same granularity as decoRunFeature)
-    {
+    // cont-190: gated — the ungated global-mutex block was the batch tax (see
+    // PROF_ON docs); RP=1 restores identical diagnostics.
+    if prof_on() {
         let mut ridx = start_run as usize;
         if let Ok(mut m) = PROF_FEAT.lock() {
             for (ops_n, ns) in res.per_run.iter() {
@@ -1830,7 +1929,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         }
     }
     let b_t3 = b_now();
-    b_tick(b_t1 - b_t0, b_t2 - b_t1, b_t3 - b_t2, b_t3 - b_t0);
+    b_tick(b_t1 - b_t0, b_t2 - b_t1, b_t3 - b_t2, b_t3 - b_t0, flush_ns, coreclock, sumdt, anom_ns);
     res.ops_written as jint
 }
 
