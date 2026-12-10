@@ -970,7 +970,8 @@
    "pack-exact fill takeover: router+surface263 from pack assets, df263 JSON compiler — TERRAIN -2.5s (gated: region_diff (3000,3000) = 14% divergent today; live-fill threading model also needed: NT live TERRAIN 6.4s worse than parity)",
    "deco native run -60%: cell cycle/END-batch cuts -1.5-2 CPU-s",
    "C2 storm code-level: megamorphic site stabilization -1.0-1.5s"
-  ]
+  ],
+  "reconciliation_note": "cont-190: [run-prof] native= is per-chunk; deco core = real 12-13 ms/ch (no stretch). program_to_5 stands: pack-exact fill -2.5s + deco per-run cuts -1.5-2 CPU-s; C2 storm parked."
  },
  "cont190": {
   "date": "2026-12-10",
