@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-10 (cont-190: profiler mutex gated + batch pins removed + SAVE=1 + AOT m190; stretch identified; pack-exact fill = the 5ms path)",
+ "updated": "2026-12-10 (cont-190 final: reconciliation closed — native= is per-chunk; deco core = real 12-13 ms/ch; program to 5 confirmed: pack-exact fill + per-run cuts)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -1017,6 +1017,27 @@
   "storm_analysis": "in-window C2 = first-time tier-4 of tick/schedule/save path at 576-burst scale (jit-log: SerializableChunkData x5, MoonriseRegionFileIO, codec encode, tickBlockEntities...); 5 config levers + save-off + method-profiles all ineffective",
   "run_wall_nature": "deco run wall 12.8ms/ch vs native core 0.78ms/ch = scheduler stretch + JNI boundary effects; compute is NOT the cost",
   "floor_math_update": "path to 5 ms/ch = pack-exact fill (df263 compiler + surface263 from assets) + stretch elimination; TERRAIN wave 3.8-4.3s + deco stretch ~2.5-3s wall must both fall",
-  "next": "E1 leg (pin removal verdict); if neutral -> scheduler-level front documented; pack-exact fill = the declared next big project"
+  "next": "E1 leg (pin removal verdict); if neutral -> scheduler-level front documented; pack-exact fill = the declared next big project",
+  "final_verdict": {
+   "reconciliation": "CLOSED: [run-prof] native= is ALREADY per-chunk (format divides by 16) — 13.256 = 13.3 ms/ch native core; batch-t runs 4.15ms/call x 2.36 calls/ch = same 9.8-13 ms/ch; coreclock=4.15ms/call == sumdt=4.02 (per-run dts). No mutex tax, no pin tax, no safepoint tax, no scheduler stretch — the deco core genuinely costs 12-13 ms/ch of real placement compute (~26797 runs x ~175us).",
+   "removed_theories": [
+    "profiler mutex 9ms/ch (B1 neutral)",
+    "critical pins 3.8ms/call (E1/E3 neutral, flush=0.005ms)",
+    "safepoint rendezvous (E2: 1 pause x 53ms per window)",
+    "scheduler stretch (clocks reconcile)"
+   ],
+   "legs_final": {
+    "B1": 15.28,
+    "B2": 15.18,
+    "C1": 15.33,
+    "D1_DL4": 16.42,
+    "E1": 15.77,
+    "E2": 15.84,
+    "E3": 15.71,
+    "F1": 15.69
+   },
+   "per_run_targets": "ore_gravel ~97us/run, canyon cliff ~275us/run (biome-limited), ore family sum ~2-4 ms/ch, freeze_top_layer ~407us/run — the (b) front: ore-gate grid continuation + canyon place-cycle + freeze scan",
+   "program_to_5": "(a) pack-exact fill = TERRAIN -2.5s (the big project, only fill lever); (b) deco per-run cuts run 13 -> 6-7 ms/ch (-1.5-2 CPU-s); (c) C2 first-time-tier-4 storm: config+profiles exhausted, code-level stabilization PARKED. 9.0 - 2.5 - 1.7 = 4.8s = 8.3 ms/ch, then (b+) and fill tails to 5.0."
+  }
  }
 }

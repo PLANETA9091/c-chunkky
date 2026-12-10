@@ -1101,3 +1101,29 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   4.4s → ~1.5-2s и wall ~10.5 ms/ch; (b) если нет — растяжка = планировщик, фронт 5 ms/ch
   = pack-exact fill (df263 компилятор + surface263) — большой проект; (c) обновить
   honest_window_floor_math по свежим цифрам.
+
+## CONT-190 ФИНАЛ (2026-12-10 вечер): реконсилиация ЗАКРЫТА — ошибка чтения шкалы; ядро deco = РЕАЛЬНЫЕ 12-13 ms/ch; tax-теории сняты; floor-math подтверждён
+- **ОШИБКА ЧТЕНИЯ (критично для потомков)**: строка [run-prof] печатает `nat as f64 / 16.0 / 1e6` —
+  значение УЖЕ per-chunk (13.256 = 13.3 ms/ch ядра), а НЕ 0.75 ms/ch. «16× разрыв» batch-t vs
+  run-prof НЕ СУЩЕСТВОВАЛ: batch-t runs=4.15ms/вызов × 2.36 вызова/ch ≈ 9.8-13 ms/ch = coreclock =
+  sumdt (Σ per-run dt изнутри ядра) = PROF_NATIVE per-chunk. Всё сходится в ±15%.
+- **СНЯТЫЕ ТЕОРИИ** (все с данными): (1) «мьютекс профайлера ~9ms/ch» — B1 нейтрален; (2)
+  «critical-пины 3.8ms/вызов» — E1/E3 нейтральны (flush=0.005ms); (3) «safepoint-рендеву» —
+  E2 -Xlog:safepoint: 1 пауза × 53ms на всё окно; (4) «растяжка планировщика» — часы сходятся.
+- **ПРАВДА о deco run**: per-run dt ~175µs среднее (sumdt=4.02ms/23 runs), run-top per-run:
+  ore_gravel ~97µs/run, canyon cliff ~275µs/run (biome-limited), ore_lapis 1644µs/тик,
+  freeze_top_layer ~407µs/run (diag1-эра) — ядро = ~26797 честных placements × 175µs.
+  Это РЕАЛЬНАЯ compute-работа, режется только пофично/алгоритмически (ore-gate grid cont-184/185
+  продолжение, canyon place-цикл, freeze 256-колоночный скан).
+- **НЕЙТРАЛЬНЫЕ, НО ОСТАВЛЕНЫ**: гейт PROF (гигиена), SetIntArrayRegion вместо пинов (без
+  GC-locker в ядре, тот же wall), SAVE=1 (−0.66 CPU-s воркеров, honest pregen-режим),
+  AOT m190 (архив), CRUS_DECO_LANES knob (DL=4 хуже ×2).
+- **ЛЕГИ ФИНАЛА**: B1 15.28 / B2 15.18 / C1 15.33 / D1 16.42 (DL4) / E1 15.77 / E2 15.84 /
+  E3 15.71 / F1 15.69 — база 15.31-16.06 держится; e2e-движения нет (все фиксы вне горячего
+  пути ядра).
+- **ПРОГРАММА ДО 5 ms/ch (пересчитана, подтверждена)**: (a) pack-exact fill (df263-компилятор +
+  surface263 из assets) = TERRAIN −2.5s — БОЛЬШОЙ ПРОЕКТ, единственный fill-рычаг; (b) deco
+  per-run cuts (ore-gate grid → семейство ore ~2-4ms/ch, canyon place-цикл, freeze-скан) =
+  run 13 → 6-7 ms/ch = −1.5-2 CPU-s; (c) C2-шторм «первых tier-4» — конфиг/AOT-профили
+  неhelpful (5 рычагов + JEP515), кодовый фикс = стабилизация сайтов, статус PARKED-документ.
+  9.0s − 2.5 − 1.7 ≈ 4.8s ≈ 8.3 ms/ch → далее (b+) и fill-хвосты до 5.0.
