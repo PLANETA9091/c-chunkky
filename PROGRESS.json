@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-12 (cont-192: pack-exact fill PHASE 1 LANED — df263_pack compiler + 3 engine nodes (FlatCache/Shifted/WeirdScaled) + the pack263 hybrid ctx (CRUS_PACK263=1, default off); fill-bytes parity vs the legacy pack anchor = 99.03-99.54% (f32 rounding flips at density boundaries, 'other' bucket = 0); timing: pack263 3.4-7.1 ms/ch vs legacy 4.1-5.3 vs vanilla-26.3 2.4 — the aquifer-surface find_top_surface hotspot fixed by the column-batched scan (13.6 -> 7.1 ms/ch canyons, bit-identical output); REMAINING to 5 ms/ch: the live-fill execution model (cont-189's 33ms/ch loaded degradation) + deco batch level + C2 storm code fix",
+ "updated": "2026-12-12 (cont-192 FINAL: pack-exact fill phase 1 LANDED + CI green (128ab8ae, run 48866577084 full success — SIMD 0/25, fill-bytes a335ee8e exact); parity 99.03-99.54% vs the legacy pack anchor; the aquifer-surface scan hotspot fixed by the column-batched find_top_surface (bit-identical output, canyons 13.6 -> 7.1 ms/ch); hybrid ctx armed via CRUS_PACK263=1 default OFF; next = server-side hybrid leg + the live-fill execution model)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -1085,6 +1085,22 @@
    "(2) the live-fill execution model (cont-189: loaded native fill degraded to 33ms/ch — dedicated lanes/idle-span prefetch) — the remaining wall lever",
    "(3) deco batch-level cuts (cell cycle/cverd/END-batch) + C2 storm code fix",
    "(4) surface263 pack rules (phase 2 — needs the pack chunk_surface_level decision)"
-  ]
+  ],
+  "ci_verdict": {
+   "run": "48866577084",
+   "head": "128ab8ae",
+   "result": "FULL SUCCESS",
+   "gates": {
+    "simd_parity": "0/25",
+    "fill_bytes": "a335ee8e7d625638 exact"
+   },
+   "red_intermediate": "0ae75734/aeca3fca — bin/shellcensus non-exhaustive matches (the local test builds never compiled the census bins); protocol addition: cargo check --all-targets before every push"
+  },
+  "box_leg": {
+   "config": "SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 SETTLE=3 AOT SAVE=1",
+   "result": "17.53 ms/ch (band noise)",
+   "waves": "TERRAIN 4238ms FEATURES 9284ms",
+   "counters": "features=26797 delegate=229 skip=124 exact"
+  }
  }
 }
