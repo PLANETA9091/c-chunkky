@@ -110,6 +110,8 @@ CRUS_STRUCT_FF="${SFF:-}" \
 CRUS_ORE_TIMING="${OT:-}" \
 CRUS_NOISE_TAKEOVER="${NT:-}" \
 CRUS_BEARD_BLOCK="${BB:-}" \
+CRUS_PACK263="${PK263:-}" \
+CRUS_PACK263_FT_BATCH="${PKFT:-}" \
 CRUS_FILL263_PROF="${FP:-}" \
 CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
