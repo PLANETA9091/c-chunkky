@@ -145,6 +145,118 @@ impl Gen263 {
         }
     }
 
+    /// Pack-exact Gen263 (cont-192): the DATAPACK's router trees compiled
+    /// through df263 (Tectonic final_density + the pack aquifer noises).
+    /// The aquifer surface/exclusion mirror the legacy engine's anchor
+    /// semantics exactly:
+    ///   * exclusion = min(sub(-0.225, erosion), max(sub(depth, 0.9), 0))
+    ///     over the PACK's erosion/depth (the legacy inline check is its
+    ///     algebraic equivalent; a pack router carrying its own exclusion
+    ///     wins),
+    ///   * surface_level = find_top_surface(initial_density - 0.390625,
+    ///     upper_bound = min_y+height, lower_bound = min_y, cell 8) — the
+    ///     legacy prelim scan form (cont-156 verified the DF form bit-equal
+    ///     to the scan on the 1.21.9-shaped pack trees).
+    pub fn new_pack(
+        seed: i64,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+        assets: &crate::worldgen::Assets,
+    ) -> Result<Self, String> {
+        if std::env::var("CRUS_FILL263_PROF").ok().as_deref() == Some("1") {
+            crate::df263::PROF_ON_263.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        crate::df263::bump_corner_live();
+        let router = crate::df263_pack::build_pack_router(seed, assets)?;
+        let c = |a: crate::df263::DfSam263| -> crate::df263::SamRef { std::sync::Arc::new(a) };
+        let constant = |v: f32| -> crate::df263::SamRef { c(crate::df263::DfSam263::Constant(v)) };
+        // exclusion (pack router may carry its own; else the legacy inline
+        // form over the pack's erosion/depth).
+        let exclusion = router.aquifer.exclusion.clone().unwrap_or_else(|| {
+            let erosion = router.climate[3].clone();
+            let depth = router.climate[4].clone();
+            let sub = |l: crate::df263::SamRef, r: crate::df263::SamRef| {
+                c(crate::df263::DfSam263::Binary {
+                    op: crate::df263::BinOp::Sub,
+                    l,
+                    r,
+                    r_bound: 0.0,
+                })
+            };
+            let max = |l: crate::df263::SamRef, r: crate::df263::SamRef| {
+                c(crate::df263::DfSam263::Binary {
+                    op: crate::df263::BinOp::Max,
+                    l,
+                    r,
+                    r_bound: 0.0,
+                })
+            };
+            let min = |l: crate::df263::SamRef, r: crate::df263::SamRef| {
+                c(crate::df263::DfSam263::Binary {
+                    op: crate::df263::BinOp::Min,
+                    l,
+                    r,
+                    r_bound: 0.0,
+                })
+            };
+            min(
+                sub(constant(-0.225), erosion),
+                max(sub(depth, constant(0.9)), constant(0.0)),
+            )
+        });
+        // aquifer surface = the legacy prelim scan as a find_top_surface DF:
+        // density = initial_density + (-0.390625) (the legacy threshold
+        // becomes the >0 crossing), scan from min_y+height down to min_y in
+        // cell_height strides.
+        let surface_level = if std::env::var("CRUS_PACK263_AQSURF_CONST").as_deref() == Ok("1") {
+            // TIMING PROBE ONLY (cont-192): constant surface disables the
+            // aquifer-surface scan — isolates the find_top_surface share.
+            constant((min_y + height) as f32)
+        } else {
+            router.aquifer.surface_level.clone().unwrap_or_else(|| {
+                let density = c(crate::df263::DfSam263::ConstAdd {
+                    a: router.initial_density.clone(),
+                    c: -0.390625,
+                });
+                c(crate::df263::DfSam263::FindTopSurface {
+                    density,
+                    upper_bound: constant((min_y + height) as f32),
+                    lower_bound: min_y,
+                    cell_height: 8,
+                })
+            })
+        };
+        let aquifer_cfg = crate::aquifer263::AquiferConfig263 {
+            barrier: router.aquifer.barrier.clone(),
+            floodedness: router.aquifer.floodedness.clone(),
+            spread: router.aquifer.spread.clone(),
+            lava: router.aquifer.lava.clone(),
+            exclusion,
+            surface_level,
+        };
+        // RandomState.getOrCreateRandomFactory("minecraft:aquifer") — the
+        // same chain the vanilla builder uses; the aquifer noises seed from
+        // the pack compiler's root (from_hash_of per id, legacy-mirrored).
+        let mut root = crate::rng::XoroshiroRandomSource::new(seed);
+        let root_factory = root.fork_positional();
+        let aquifer_factory = root_factory.from_hash_of("minecraft:aquifer").fork_positional();
+        let final_density_fuse = FuseProg::compile(&router.final_density).map(std::sync::Arc::new);
+        let fuse_enabled = std::env::var("CRUS_FUSE").ok().as_deref() == Some("1");
+        Ok(Gen263 {
+            seed,
+            sea_level,
+            min_y,
+            height,
+            final_density: router.final_density.clone(),
+            final_density_fuse,
+            fuse_enabled,
+            aquifer_cfg,
+            aquifer_factory,
+            climate: router.climate.clone(),
+        })
+    }
+
     /// Shared aquifer prefill for the strip threads (deterministic per
     /// chunk: quart surface-level cache + skip-above bound). Compute once
     /// in fill_chunk, hand &pre to every fill_strip — removes the

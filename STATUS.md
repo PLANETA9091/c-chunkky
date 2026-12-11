@@ -1131,3 +1131,46 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 ## CONT-191 (2026-12-11, sandbox #18): программа до 5 — (b) per-run cuts: stage-карта [ore-prof t2] + 3 вердикт-нейтральных среза (biof uid-bitset, freeze quart-мемо, ore air-proof); вердикт ABAB: стена НЕЙТРАЛЬНА — per-run доли уже сняты cont-184/185/177; (b)-остаток = пакетный уровень; (a) pack-exact fill = следующий большой фронт — подробности — worklog cont-191.
 - **РЕКОНСИЛИЯ (b)-целей с данными**: orebody 2.9-4.7 ms/ch — глыба, но её срезы (gate уже O(1), air-proof, бплан) не двигают стену: доли внутри orebody = клеточный цикл/cverd (пакетный уровень). freeze pass = 56µs (не 0.82ms — run-top атрибуция включает dispatch+emit+batch). biof = мемо уже съело скан.
 - **НОВОЕ В СТВОЛЕ** (паритет-нейтрально, hash a335ee8e 2/2): BIOME_UID_SETS O(1) BiomeFilter + SnapSection.air_state + neighbors_air_free + freeze quart-мемо + [ore-prof t2]; lib 116/116; features=26797/delegate=229/skip=124 точны во всех ногах.
+
+## CONT-192 (2026-12-12, sandbox #19): ПРОГРАММА (a) pack-exact fill — ФАЗА 1 ЗАВЕРШЕНА: df263_pack-компилятор + 3 узла движка + гибридный ctx (CRUS_PACK263, дефолт OFF); паритет fill-bytes к легаси-якорю 99.03-99.54%; каньон-хотспот аквиферного скана срезан батч-колонкой (13.6 → 7.1 ms/ch, вывод бит-идентичен)
+
+- **ПРАВДА О ПАЙПЛАЙНЕ (раскопано и зафиксировано для потомков)**: ServerMain ИГНОРИРУЕТ
+  world/datapacks/*.dpz ("Found non-pack entry") — парити-пайплайн = ВАНИЛЬНЫЙ JAVA-филл 26.3
+  (vanilla delegate), паки живут ТОЛЬКО в плагине (1835 ассетов → pool ctx). Pool ctx =
+  ctx_new_assets = ЛЕГАСИ 1.21.8 pack-движок (нативный f64-филл + пак-биомы/surface/deco/carver).
+  Paper 26.3 НЕ регистрирует flat_cache/cache_2d/cache_once/y_clamped_gradient/weird_scaled_sampler —
+  пак-граф в Paper-кодеки НЕ грузится, нативный компилятор = единственный путь.
+- **df263_pack.rs** (компилятор пак-роутера в df263): 50 достижимых DF-файлов, 25 типов,
+  ДВЕ схемы (26.3-манифест left/right/input + 1.21.8-пак argument1/argument2/argument),
+  дефолт-неймспейс minecraft:, кэш-иды по узлам, сийдинг = root_factory.from_hash_of(полный id)
+  (зеркало density.rs Env — контракт якоря паритета). Пак-параметры шума (old-schema) →
+  {base_amplitude:1.0, base_octave:firstOctave, octave_count:len, modifiers:amplitudes,
+  normalize:Legacy} = байт-идентичная лестница + легаси value_factor (parity-ветка N263).
+- **НОВЫЕ УЗЛЫ df263**: FlatCache (пре-образ = УГОЛ 4×4-клетки, y=0), Shifted (1.21.8-форма
+  (x+sx)*s — при xz_scale≠1 отличается от 26.3 ShiftedXz), WeirdScaled (d*|noise(p/d)|).
+  Мэппинги: cache_2d→SliceY{y=0}, y_clamped_gradient→Gradient{Y,clamp}, blend_alpha/offset→Const.
+- **АКВИФЕР (якорные семантики)**: exclusion = легаси-инлайн-форма над пак-erosion/depth
+  (алгебраически = ванильное 26.3-дерево exclusion); surface_level = find_top_surface(
+  initial_density − 0.390625, ub=min_y+height, lb=min_y, клетка 8) = форма легаси-скана
+  (прецедент cont-156: DF-форма бит-равна скану).
+- **ПАРИТЕТ (pack263 vs легаси pack ctx, density+аквифер буферы)**: 99.03% (3000..3011, 12×12)
+  / 99.46% (0,0) / 99.54% (3010,3010) — air-flip = f32-округления на пересечениях порога,
+  fluid-flip = аквифер f32, other=0 (перекатегорий нет). Критерий ≥99% ВЫПОЛНЕН на ядре.
+- **ПЕРФ**: pack263 3.4 ms/ch (origin) – 7.1 (каньон 3010,3010) vs легаси 4.1-5.3 vs
+  ваниль-26.3-embedded 2.4-3.6. ХОТСПОНТ найден и срезан: аквиферный surface-scan =
+  find_top_surface точечными пробами (49 полных обходов тяжёлого tectonic-дерева на
+  кварт-колонку) → КОЛОНОЧНЫЙ батч (1 volume-walk на колонну, 1×n×1, шаг 8) — 13.6 → 7.1
+  ms/ch, вывод БИТ-ИДЕНТИЧЕН точечному скану (exact-счётчики совпали 1:1). Гейт
+  CRUS_PACK263_FT_BATCH=1 (эксперимент), паритет-инструмент в probe.
+- **ИНТЕГРАЦИЯ (срезана, за гейтом)**: ctx_new_assets CRUS_PACK263=1 → гибридный ctx
+  (v263 = пак-точный Gen263 terrain-only; затем ЛЕГАСИ surface_tail + carve-хвост на пак-буфере;
+  биомы/deco/carver = легаси-состояние). ДЕФОЛТ OFF — парити-пайплайн и все CI-гейты не
+  затронуты по построению (fill-bytes hash a335ee8e — мостовой режим, пак-роутер туда не ходит).
+- **ИНСТРУМЕНТ**: native/src/bin/pack263probe.rs — загрузка пак-мерджа (tectonic оверлеи по
+  форматам + terralith), legacy ctx, pack263 Gen263, тайминги + поблочный диф + хэши + дампы +
+  per-kind prof. Команды в worklog.
+- **NEXT (до 5 ms/ch)**: (1) серверный гибридный лег + region_diff мира к легаси-якорю
+  (полный пайплайн с surface/carve); (2) МОДЕЛЬ ИСПОЛНЕНИЯ живого филла (cont-189: под
+  нагрузкой нативный филл деградирует до 33 ms/ch — выделенные лейны/idle-prefetch) —
+  главный оставшийся wall-рычаг; (3) deco пакетный уровень + C2-шторм кодовым фиксом;
+  (4) surface263 пак-правила (фаза 2 — нужно решение по pack chunk_surface_level).

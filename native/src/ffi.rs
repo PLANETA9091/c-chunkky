@@ -22,6 +22,11 @@ pub struct Ctx {
     /// the ctx runs the 26.3 fill path (overworld-signature ctxs); None =
     /// legacy 1.21.8 engine (pack worlds, probe harnesses).
     pub v263: Option<Gen263State>,
+    /// cont-192 pack-exact hybrid (CRUS_PACK263=1): v263 = the pack-exact
+    /// Gen263 (density+aquifer only, biomes/surface None); the fill dispatch
+    /// runs the v263 terrain and then the LEGACY surface + carve tails (the
+    /// pack anchor semantics). Default false = the v263 branch is untouched.
+    pub v263_hybrid: bool,
     /// Native multi_noise biome source (pack dimension override). None =
     /// keep the vanilla Java biome path (embedded-vanilla ctx has no
     /// data-driven dimension json).
@@ -456,6 +461,7 @@ pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
         Box::new(Ctx {
             gen,
             v263,
+            v263_hybrid: false,
             biomes: None,
             surface: None,
             deco,
@@ -469,6 +475,29 @@ pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
     id
 }
 
+/// cont-192: the winning noise_settings' (min_y, height) for the pack263
+/// geometry — falls back to the 26.3 overworld signature (-64, 384).
+fn pack263_geometry(assets: &crate::worldgen::Assets) -> (i32, i32) {
+    let ns_id = assets.resolve_noise_settings();
+    let (ns, short) = match ns_id.split_once(':') {
+        Some(x) => x,
+        None => return (-64, 384),
+    };
+    let path = format!("{ns}/worldgen/noise_settings/{short}.json");
+    if let Some(bytes) = assets.get(&path) {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            if let Ok(j) = crate::json::parse(text) {
+                if let Some(noise) = j.get("noise") {
+                    let min_y = noise.get("min_y").and_then(|v| v.as_i32()).unwrap_or(-64);
+                    let height = noise.get("height").and_then(|v| v.as_i32()).unwrap_or(384);
+                    return (min_y, height);
+                }
+            }
+        }
+    }
+    (-64, 384)
+}
+
 /// Create a context whose worldgen comes from world-datapack asset overrides.
 /// Parse failures are reported as Err (never panic across the FFI boundary);
 /// the plugin falls back to ctx_new (embedded vanilla) on Err/0.
@@ -478,6 +507,10 @@ pub fn ctx_new_assets(
     assets: crate::worldgen::Assets,
 ) -> Result<i64, String> {
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // cont-192: the pack-exact router build (CRUS_PACK263) needs the merged
+    // asset map AFTER the legacy parse moved it into the DEnv closure —
+    // snapshot a clone here (cheap: ~700 JSON blobs).
+    let assets_move_clone = assets.clone_for_pack263();
     let result = std::panic::catch_unwind(move || {
         // Pre-scan the winning surface_rule for noise ids outside the router
         // (pack surface rules reference their own noise defs) so the env
@@ -532,12 +565,50 @@ pub fn ctx_new_assets(
             return Err(msg);
         }
     };
+    // cont-192: CRUS_PACK263=1 arms the pack-exact hybrid fill — the v263
+    // engine with the PACK router (Tectonic final_density + pack aquifer,
+    // df263_pack) as the terrain core; biomes/surface stay on the legacy
+    // ctx state. Parity instrument: the probe measured 99.03-99.54% fill
+    // bytes vs the legacy anchor (f32 rounding flips at density boundaries).
+    let v263_pack = if std::env::var("CRUS_PACK263").as_deref() == Ok("1") {
+        // the geometry comes from the winning noise_settings (the same file
+        // the legacy engine used; the env moved into the DEnv).
+        let (min_y, height) = pack263_geometry(&assets_move_clone);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::fill263::Gen263::new_pack(seed, min_y, height, sea_level, &assets_move_clone)
+        })) {
+            Ok(Ok(g)) => {
+                log_warn(&format!(
+                    "pack263: pack-exact Gen263 built (df263 pack router, min_y {min_y} height {height}) — hybrid fill armed"
+                ));
+                Some(Gen263State {
+                    g,
+                    marks: Vec::new(),
+                    beard: Vec::new(),
+                    ops: Vec::new(),
+                    biomes: None,
+                    surface: None,
+                })
+            }
+            Ok(Err(e)) => {
+                log_warn(&format!("pack263: router build failed ({e}) — legacy fill stays"));
+                None
+            }
+            Err(_) => {
+                log_warn("pack263: router build panicked — legacy fill stays");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut map = sessions_lock();
     map.get_or_insert_with(HashMap::new).insert(
         id,
         Box::new(Ctx {
             gen,
-            v263: None,
+            v263_hybrid: v263_pack.is_some(),
+            v263: v263_pack,
             biomes,
             surface,
             deco,
@@ -821,6 +892,55 @@ pub fn fill(id: i64, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
     };
     // SAFETY: see the invariant above — exclusive per-ctx access, stable map.
     let ctx: &mut Ctx = unsafe { &mut *ctx_ptr };
+    // cont-192 pack-exact hybrid (CRUS_PACK263=1): the terrain comes from the
+    // pack-exact Gen263 (df263 pack router — Tectonic trees, f32 volume),
+    // then the LEGACY surface + carve tails run on the pack terrain buffer
+    // (the pack anchor semantics; the surface263 pack-rule swap = phase 2).
+    // The legacy ctx state (biomes grid, deco, carver registry) is untouched.
+    if ctx.v263_hybrid {
+        let mut hybrid_marks: Vec<i64> = Vec::new();
+        if let Some(st) = ctx.v263.as_mut() {
+            let beard_list = std::mem::take(&mut st.beard);
+            v263_fill_tail(
+                &mut st.g,
+                None,
+                None,
+                cx,
+                cz,
+                &beard_list,
+                out,
+                &mut hybrid_marks,
+            );
+            st.beard = beard_list;
+        }
+        surface_tail(ctx, cx, cz, out);
+        if ctx.carver.is_some() {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                legacy_carve_tail(ctx, cx, cz, out);
+            }));
+            if res.is_err() {
+                static HYBRID_CARVE_PANIC: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !HYBRID_CARVE_PANIC.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log_warn("pack263 hybrid carve tail panicked (fill stays uncarved)");
+                }
+            }
+        }
+        if ctx.bridge_deco.is_some() && crate::bridge_deco::enabled_env() {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::bridge_deco::deco_tail(ctx, cx, cz, out);
+            }));
+            if res.is_err() {
+                static DECO_TAIL_PANIC: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !DECO_TAIL_PANIC.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log_warn("bridge deco tail panicked (fill stays undecorated; further panics silenced)");
+                }
+            }
+        }
+        let _ = hybrid_marks;
+        return;
+    }
     if ctx.v263.is_some() {
         if let Some(st) = ctx.v263.as_mut() {
             let Gen263State {

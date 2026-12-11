@@ -10593,3 +10593,85 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - Паритет: fill-bytes hash a335ee8e (relfast+release, 2/2 каждый), 116/116 lib (release),
   features=26797/delegate=229/skip=124 идентичны во всех ногах; ops в плавающей полосе
   932.9-940.6k (документированный leg-разброс, base-ноги тоже ниже cont-190 полосы).
+
+## CONT-192 (2026-12-12): pack-exact fill ФАЗА 1 — df263_pack-компилятор, 3 новых узла, гибридный ctx (CRUS_PACK263), паритет 99.03-99.54%, FT-батч-скан
+
+### Контекст и вскрытие пайплайна
+- Пользователь: «продолжи до 5мс» — исполнение программы (a) pack-exact fill (df263-компилятор
+  + surface263 из assets), единственный fill-рычаг до 5.
+- RECYCLE #19: c-faster/ стёрт (клоном канон df3f7ae6 = cont-191); реестр cargo бит
+  («failed to find jni-sys in path source») — rm registry/src + fetch вылечили (RECOVERY #19);
+  plugin build сначала упал на системной Java 21 (class version 69 vs 65) — JDK25 на PATH.
+- **Вскрытие (决定 для всего фронта)**: latest.log = «Found non-pack entry ...dpz, ignoring» —
+  сервер НЕ грузит паки; парити-филл = ванильный JAVA 26.3 (vanilla delegate). Пулы ctx =
+  newCtxAssets = ЛЕГАСИ 1.21.8 pack-движок (нативный филл + пак-биомы/surface/deco).
+  Paper 26.3 не регистрирует flat_cache/cache_2d/cache_once/y_clamped_gradient/
+  weird_scaled_sampler (SimpleDensityFunction = только blend_alpha/blend_offset/beardifier;
+  манифест это подтверждает) — пак-граф через Paper-кодеки НЕВОЗМОЖЕН. NT-эксперименты
+  cont-186/189 (14.1% дивергенции) объяснены: fill263 имел ВАНИЛЬНЫЙ роутер против
+  легаси-пак-terrain.
+
+### Дизайн компилятора (df263_pack.rs)
+- Достижимый граф от 15 слотов роутера: 50 DF-файлов, 25 типов; Tectonic подменяет ВСЕ 15
+  minecraft:overworld/noise_router/*; terralith (последним) выигрывает noise_settings
+  (surface_rule + переопределения параметров шумов temperature/vegetation/erosion/cave_cheese/
+  aquifer_*). PACK_FORMAT=121: tectonic overlay.datapack + overlay.1_21_9 + overlay.26_2
+  АКТИВНЫ (все форматы покрывают 121), terralith 1-21-9-overlay [88,88] НЕ активен.
+- ДВЕ схемы в одном графе: ванильные 26.3-дерева (left/right, input, min/max, cell_size_*,
+  инлайн-shifted noise) + паковые 1.21.8 (argument1/argument2, argument, min_inclusive).
+  Ссылки без неймспейса = minecraft:; типы тоже нормализуются.
+- Сийдинг шумов = точное зеркало density.rs Env: XRS(seed) → fork_positional →
+  from_hash_of(<полный id>) → NormalNoise::create (два стека, octave_{j} форки).
+  Old-schema параметры → {base_amplitude:1.0, base_octave:firstOctave, octave_count:len,
+  modifiers:amplitudes, normalize:Legacy}: лестница build_octaves идентична легаси
+  (2^(k-1)/(2^k-1) × 0.5^i), parity-ветка compute_parity_normalization_factor даёт легаси
+  value_factor (0.1666/expected_deviation) при base=1.0. Проверено чтением обоих движков.
+- Мэппинги узлов: cache_2d→SliceY{y=0} (Cache2D = сэмпл на y=0); cache_once/cache→Cache{id}
+  (по-позиционное чистое мемо = тот же вывод); flat_cache→НОВЫЙ узел FlatCache (пре-образ =
+  УГОЛ клетки 4×4, y=0 — НЕ точка!); shifted_noise→НОВЫЙ узел Shifted (форма 1.21.8
+  (x+sx)*s — ShiftedXz 26.3 умножает координату и добавляет сырой сдвиг — разные числа при
+  xz_scale≠1); weird_scaled_sampler→НОВЫЙ узел WeirdScaled (таблицы маппера из density.rs);
+  y_clamped_gradient→Gradient{Y,clamp} (алгебраически идентично); blend_alpha/offset→Const
+  1.0/0.0 (преген-блендер пуст, как и в ванильном билдере); invert→Negate (26.3-имя).
+- Аквифер: exclusion (нет в old-schema) = легаси-инлайн-форма min(sub(-0.225, erosion),
+  max(sub(depth, 0.9), 0)) над ПАК-эрозией/глубиной (= алгебра ванильного 26.3 exclusion);
+  surface_level = find_top_surface(ConstAdd(initial_density, -0.390625), Const(min_y+height),
+  min_y, 8) = точная форма легаси prelim-скана (порог 0.390625 → переход через 0).
+
+### Реализация
+- df263.rs: +FlatCache/+Shifted/+WeirdScaled (volume+point, prof_kind), biome263 volume-гейт
+  рекурсирует детей (все три поточны). fill263.rs: Gen263::new_pack (pack-роутер + аквифер-
+  семантики + climate = пак-деревья). ffi.rs: Ctx.v263_hybrid + гибридный dispatch
+  (v263 terrain → легаси surface_tail → легаси carve-хвост → bridge_deco) + ctx_new_assets
+  под CRUS_PACK263=1 (pack263_geometry из победившего noise_settings). worldgen.rs:
+  Assets::clone_for_pack263 (снапшот до move в DEnv).
+- bin/pack263probe.rs: мердж пак-рутов (овереи по форматам — как parseOverlays плагина),
+  legacy ctx + pack263 Gen263, тайминги, поблочный диф (категории air/fluid/stone/other),
+  fill-bytes хэши (форма decoab), дампы, per-kind prof (PROF_KINDS).
+
+### Вердикты (probe, serial warm)
+- ПАРИТЕТ: 99.03% (3000..3011 12×12: air-flip 87102, fluid 23333, stone 26938, other 0);
+  99.46% (0,0); 99.54% (3010,3010). Критерий ≥99% выполнен на ядре; f32-флипы на границах
+  плотности — документированная миграция семантики (26.3 f32 против легаси f64).
+- ТАЙМИНГ: pack263 3.4 ms/ch (0,0) / 3.6 (3000,3000) / 13.6 (3010,3010 ДО фикса) vs
+  легаси 4.1-5.3 vs ваниль-26.3-embedded 2.4-3.6. Регион-зависимость = стоимость скана
+  аквиферной поверхности (глубина поверхности = число проб).
+- ФИКС FT-БАТЧ (CRUS_PACK263_FT_BATCH=1): колоночный volume-walk (1×n×1, шаг 8) вместо 49
+  точечных обходов дерева на кварт-колонку: 13.6 → 7.1 ms/ch; exact-счётчики 1:1 с точечным
+  сканом — ВЫВОД БИТ-ИДЕНТИЧЕН (двойственность колонки со шагом=cell_height эмпирически
+  подтверждена на 3 регионах). Остаток 7.1 vs 5.35 легаси = тяжёлые tectonic-деревья в f32
+  volume-walk без колоночных мемо (легаси имеет col_idx/yi_idx AVX2) — фаза 2.
+- CRUS_PACK263_AQSURF_CONST=1 (тайминг-проба, НЕ для прода): константная поверхность →
+  5.9 ms/ch — подтверждает, что скан был 7.7 ms/ch каньонной доли.
+
+### Интеграция и риски
+- Гибридный ctx за CRUS_PACK263 (ДЕФОЛТ OFF): парити-пайплайн и CI-гейты не затронуты по
+  построению. Мостовой fill-bytes hash a335ee8e не ходит через пак-роутер (мост = embedded).
+- ГЛАВНЫЙ оставшийся рычаг до 5 (данные cont-189): живой нативный филл под нагрузкой
+  деградирует (fill263 loaded 33+ ms/ch, NT-лег 16.27 — хуже базовой 16.42) — нужна МОДЕЛЬ
+  ИСПОЛНЕНИЯ (выделенные лейны/idle-span prefetch) — отдельный проект; pack263 даёт ядро
+  3.4-7.1 против ванильных ~7 JAVA — стеновой потенциал −1.5-2.5 s/окно ПРИ исправной
+  исполнительной модели.
+- Next: серверный гибридный лег + region_diff полного пайплайна к легаси-якорю; surface263
+  пак-правила (фаза 2, решение по chunk_surface_level — у победившего terralith-файла его
+  НЕТ, у tectonic-дерева prelim — есть в реестре DF, но не в ссылках noise_settings).

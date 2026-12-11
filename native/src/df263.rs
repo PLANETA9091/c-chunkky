@@ -1048,7 +1048,9 @@ impl DfSam263 {
             DfSam263::Noise { .. }
             | DfSam263::ShiftedXz { .. }
             | DfSam263::ShiftB { .. }
-            | DfSam263::Blended { .. } => 1,
+            | DfSam263::Blended { .. }
+            | DfSam263::Shifted { .. }
+            | DfSam263::WeirdScaled { .. } => 1,
             DfSam263::Spline { .. } => 3,
             DfSam263::Gradient { .. } => 4,
             DfSam263::Beard => 5,
@@ -1056,7 +1058,8 @@ impl DfSam263 {
             | DfSam263::SliceY { .. }
             | DfSam263::SliceZ { .. }
             | DfSam263::SliceXz { .. } => 6,
-            DfSam263::Cache { .. } => 7,
+            DfSam263::Cache { .. }
+            | DfSam263::FlatCache { .. } => 7,
             DfSam263::Interpolated { .. } => 8,
             _ => 0,
         }
@@ -1307,6 +1310,36 @@ pub enum DfSam263 {
         locations: Vec<f32>,
         derivatives: Vec<f32>,
         values: Vec<SplineRef>,
+    },
+    /// Pack-router additions (cont-192, 1.21.8 pack-tree semantics — the
+    /// df263 engine carries them beside the 26.3 vanilla nodes):
+    ///
+    /// 1.21.8 FlatCache: per 4x4 cell the value = input(cellCornerX, 0,
+    /// cellCornerZ) — a pure cache whose pre-image is the CELL CORNER, not
+    /// the point (unlike cache_2d -> SliceY{y=0}, whose subtree really is
+    /// y-independent point-2D).
+    FlatCache {
+        a: SamRef,
+    },
+    /// 1.21.8 ShiftedNoise full form (shift_y != 0 or the 1.21.8 coord form):
+    /// value = noise.get((x+sx)*xz_scale, (y+sy)*y_scale, (z+sz)*xz_scale).
+    /// The 26.3 ShiftedXz applies the scale to the coordinate and adds the
+    /// RAW shift — different math when xz_scale != 1, so the pack compiler
+    /// routes every pack shifted_noise through this node.
+    Shifted {
+        shift_x: SamRef,
+        shift_y: SamRef,
+        shift_z: SamRef,
+        noise: Arc<N263>,
+        xz_scale: f64,
+        y_scale: f64,
+    },
+    /// 1.21.8 WeirdScaledSampler: d = mapper(input);
+    /// value = d * |noise.get(x/d, y/d, z/d)| (mapper tables in eval).
+    WeirdScaled {
+        noise: Arc<N263>,
+        type_2: bool,
+        a: SamRef,
     },
 }
 
@@ -1922,6 +1955,102 @@ impl DfSam263 {
             DfSam263::Cache { id, a } => {
                 ctx.sample_volume_cached(*id, a, out, vol);
             }
+            DfSam263::FlatCache { a } => {
+                // 1.21.8 FlatCache volume walk: one corner eval per 4x4 cell,
+                // broadcast over the cell's whole y column (the value pre-image
+                // is the corner, y=0).
+                let mut index = 0usize;
+                for z in 0..vol.size_z {
+                    for x in 0..vol.size_x {
+                        let cx = vol.block_x(x).div_euclid(4) * 4;
+                        let cz = vol.block_z(z).div_euclid(4) * 4;
+                        let v = a.sample_value(ctx, cx, 0, cz);
+                        for _y in 0..vol.size_y {
+                            out[index] = v;
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            DfSam263::Shifted {
+                shift_x,
+                shift_y,
+                shift_z,
+                noise,
+                xz_scale,
+                y_scale,
+            } => {
+                // 1.21.8 ShiftedNoise full form over the volume. The shift
+                // children sample at the BLOCK point (they are cheap trees:
+                // constants or 2D noises), so scalar per-point evals keep the
+                // code simple and exact; the noise get is the hot term.
+                shift_x.sample_volume(ctx, out, vol);
+                let mut syb = ctx.scratch.acquire(vol.size());
+                shift_y.sample_volume(ctx, &mut syb, vol);
+                let mut szb = ctx.scratch.acquire(vol.size());
+                shift_z.sample_volume(ctx, &mut szb, vol);
+                let mut index = 0usize;
+                for z in 0..vol.size_z {
+                    for x in 0..vol.size_x {
+                        for y in 0..vol.size_y {
+                            let sx = out[index] as f64;
+                            let sy = syb[index] as f64;
+                            let sz = szb[index] as f64;
+                            out[index] = noise.get(
+                                (vol.block_x(x) as f64 + sx) * xz_scale,
+                                (vol.block_y(y) as f64 + sy) * y_scale,
+                                (vol.block_z(z) as f64 + sz) * xz_scale,
+                            );
+                            index += 1;
+                        }
+                    }
+                }
+                ctx.scratch.release(syb);
+                ctx.scratch.release(szb);
+            }
+            DfSam263::WeirdScaled { noise, type_2, a } => {
+                // input volume -> per-point mapper table -> noise at (p/d),
+                // value = d*|noise| (the legacy batch form, scalar here).
+                a.sample_volume(ctx, out, vol);
+                for index in 0..out.len() {
+                    let v = out[index] as f64;
+                    let d = if *type_2 {
+                        if v < -0.75 {
+                            0.5
+                        } else if v < -0.5 {
+                            0.75
+                        } else if v < 0.5 {
+                            1.0
+                        } else if v < 0.75 {
+                            2.0
+                        } else {
+                            3.0
+                        }
+                    } else {
+                        if v < -0.5 {
+                            0.75
+                        } else if v < 0.0 {
+                            1.0
+                        } else if v < 0.5 {
+                            1.5
+                        } else {
+                            2.0
+                        }
+                    };
+                    let sy = vol.size_y as usize;
+                    let sxz = vol.size_x as usize;
+                    let y = index % sy;
+                    let rest = index / sy;
+                    let x = rest % sxz;
+                    let z = rest / sxz;
+                    let nv = noise.get(
+                        vol.block_x(x as i32) as f64 / d,
+                        vol.block_y(y as i32) as f64 / d,
+                        vol.block_z(z as i32) as f64 / d,
+                    );
+                    out[index] = (d * (nv as f64).abs()) as f32;
+                }
+            }
             DfSam263::SliceX { a, x } => slice_volume_axis(a, ctx, out, vol, Axis::X, *x),
             DfSam263::SliceY { a, y } => slice_volume_axis(a, ctx, out, vol, Axis::Y, *y),
             DfSam263::SliceZ { a, z } => slice_volume_axis(a, ctx, out, vol, Axis::Z, *z),
@@ -2049,14 +2178,37 @@ impl DfSam263 {
                 };
                 let mut sb = ctx.scratch.acquire(slice.size());
                 upper_bound.sample_volume(ctx, &mut sb, &slice);
-                let mut index = 0usize;
-                for z in 0..slice.size_z {
-                    for x in 0..slice.size_x {
-                        let ub = sb[index];
-                        sb[index] = find_surface_from(
-                            density, ctx, slice.block_x(x), slice.block_z(z), ub, *lower_bound, *cell_height,
-                        ) as f32;
-                        index += 1;
+                if ft_batch_enabled() {
+                    // cont-192 pack-column batch: the per-column top-down probe
+                    // walk becomes ONE volume walk per column (1 x n x 1,
+                    // y-stride = cell_height). The 2D/y-invariant subtrees
+                    // broadcast along the probe column instead of re-walking
+                    // per probe (the pack initial_density scan was 49 full
+                    // point-walks per quart column — 7+ ms/ch on canyon
+                    // regions). Point semantics preserved: the probes are
+                    // cell-aligned (stride == cell_height), so interpolated
+                    // children resolve on their own lattice corners either way.
+                    let mut index = 0usize;
+                    for z in 0..slice.size_z {
+                        for x in 0..slice.size_x {
+                            let ub = sb[index];
+                            sb[index] = find_surface_from_batched(
+                                density, ctx, slice.block_x(x), slice.block_z(z), ub,
+                                *lower_bound, *cell_height,
+                            ) as f32;
+                            index += 1;
+                        }
+                    }
+                } else {
+                    let mut index = 0usize;
+                    for z in 0..slice.size_z {
+                        for x in 0..slice.size_x {
+                            let ub = sb[index];
+                            sb[index] = find_surface_from(
+                                density, ctx, slice.block_x(x), slice.block_z(z), ub, *lower_bound, *cell_height,
+                            ) as f32;
+                            index += 1;
+                        }
                     }
                 }
                 // broadcast rows (y fastest)
@@ -2395,6 +2547,64 @@ impl DfSam263 {
                 branches[idx].sample_value(ctx, x, y, z)
             }
             DfSam263::Cache { id, a } => ctx.sample_value_cached(*id, a, x, y, z),
+            DfSam263::FlatCache { a } => {
+                // 1.21.8 FlatCache: the value pre-image is the CELL CORNER
+                // (floorDiv(coord,4)*4, y=0) — identical for every point of
+                // the cell, so the per-call recompute is pure-function cheap.
+                let cx = x.div_euclid(4) * 4;
+                let cz = z.div_euclid(4) * 4;
+                a.sample_value(ctx, cx, 0, cz)
+            }
+            DfSam263::Shifted {
+                shift_x,
+                shift_y,
+                shift_z,
+                noise,
+                xz_scale,
+                y_scale,
+            } => {
+                // 1.21.8 ShiftedNoise full form.
+                let sx = shift_x.sample_value(ctx, x, y, z) as f64;
+                let sy = shift_y.sample_value(ctx, x, y, z) as f64;
+                let sz = shift_z.sample_value(ctx, x, y, z) as f64;
+                noise.get(
+                    (x as f64 + sx) * xz_scale,
+                    (y as f64 + sy) * y_scale,
+                    (z as f64 + sz) * xz_scale,
+                )
+            }
+            DfSam263::WeirdScaled { noise, type_2, a } => {
+                let v = a.sample_value(ctx, x, y, z) as f64;
+                let d = if *type_2 {
+                    if v < -0.75 {
+                        0.5
+                    } else if v < -0.5 {
+                        0.75
+                    } else if v < 0.5 {
+                        1.0
+                    } else if v < 0.75 {
+                        2.0
+                    } else {
+                        3.0
+                    }
+                } else {
+                    if v < -0.5 {
+                        0.75
+                    } else if v < 0.0 {
+                        1.0
+                    } else if v < 0.5 {
+                        1.5
+                    } else {
+                        2.0
+                    }
+                };
+                let nv = noise.get(
+                    x as f64 / d,
+                    y as f64 / d,
+                    z as f64 / d,
+                );
+                (d * (nv as f64).abs()) as f32
+            }
             DfSam263::SliceX { a, x: sx } => a.sample_value(ctx, *sx, y, z),
             DfSam263::SliceY { a, y: sy } => a.sample_value(ctx, x, *sy, z),
             DfSam263::SliceZ { a, z: sz } => a.sample_value(ctx, x, y, *sz),
@@ -3104,6 +3314,52 @@ fn interpolated_point(a: &DfSam263, ctx: &mut SamplerCtx263, x: i32, y: i32, z: 
         v011,
         v111,
     )
+}
+
+/// CRUS_PACK263_FT_BATCH=1 — the column-batched find_top_surface volume
+/// path (cont-192 experiment; parity-instrumented against the point walk).
+fn ft_batch_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_PACK263_FT_BATCH").as_deref() == Ok("1"))
+}
+
+fn find_surface_from_batched(
+    density: &DfSam263,
+    ctx: &mut SamplerCtx263,
+    x: i32,
+    z: i32,
+    upper_bound: f32,
+    lower_bound: i32,
+    cell_height: i32,
+) -> i32 {
+    let top_y = mth_floor_f32(upper_bound / cell_height as f32) * cell_height;
+    if top_y <= lower_bound {
+        return lower_bound;
+    }
+    let n = ((top_y - lower_bound) / cell_height + 1) as usize;
+    let probe = DensityVolume {
+        size_x: 1,
+        size_y: n as i32,
+        size_z: 1,
+        min_x: x,
+        min_y: lower_bound,
+        min_z: z,
+        step_x: 1,
+        step_y: cell_height,
+        step_z: 1,
+    };
+    let mut pb = ctx.scratch.acquire(probe.size());
+    density.sample_volume(ctx, &mut pb, &probe);
+    // top-down: first probe > 0 wins (index n-1 == top_y)
+    let mut result = lower_bound;
+    for k in (0..n).rev() {
+        if pb[k] > 0.0 {
+            result = lower_bound + (k as i32) * cell_height;
+            break;
+        }
+    }
+    ctx.scratch.release(pb);
+    result
 }
 
 fn find_surface_from(

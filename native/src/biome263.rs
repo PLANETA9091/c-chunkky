@@ -229,6 +229,21 @@ fn volume_duality_safe(a: &SamRef) -> bool {
             volume_duality_safe(coord)
                 && values.iter().all(|v| spline_duality_safe(v))
         }
+        // cont-192 pack nodes: all three are pointwise (FlatCache's corner
+        // pre-image is a pure function; Shifted/WeirdScaled eval per point
+        // identically in volume and point paths) — recurse for honesty.
+        D::FlatCache { a } => volume_duality_safe(a),
+        D::Shifted {
+            shift_x,
+            shift_y,
+            shift_z,
+            ..
+        } => {
+            volume_duality_safe(shift_x)
+                && volume_duality_safe(shift_y)
+                && volume_duality_safe(shift_z)
+        }
+        D::WeirdScaled { a, .. } => volume_duality_safe(a),
     }
 }
 
@@ -598,6 +613,13 @@ fn bisect_shape(
         D::Constant(_) | D::Gradient { .. } | D::ShiftB { .. } | D::Beard => Vec::new(),
         D::Noise { .. } | D::RangeChoiceConst { .. } => Vec::new(),
         D::ShiftedXz { shift_x, shift_z, .. } => vec![shift_x.clone(), shift_z.clone()],
+        D::Shifted {
+            shift_x,
+            shift_y,
+            shift_z,
+            ..
+        } => vec![shift_x.clone(), shift_y.clone(), shift_z.clone()],
+        D::FlatCache { a } | D::WeirdScaled { a, .. } => vec![a.clone()],
         D::Binary { l, r, .. } | D::Pow { a: l, b: r } => vec![l.clone(), r.clone()],
         D::ConstAdd { a, .. }
         | D::ConstSub { a, .. }
@@ -687,6 +709,13 @@ fn bisect_walk(
         D::Constant(_) | D::Gradient { .. } | D::ShiftB { .. } | D::Beard => Vec::new(),
         D::Noise { .. } | D::RangeChoiceConst { .. } => Vec::new(),
         D::ShiftedXz { shift_x, shift_z, .. } => vec![shift_x.clone(), shift_z.clone()],
+        D::Shifted {
+            shift_x,
+            shift_y,
+            shift_z,
+            ..
+        } => vec![shift_x.clone(), shift_y.clone(), shift_z.clone()],
+        D::FlatCache { a } | D::WeirdScaled { a, .. } => vec![a.clone()],
         D::Binary { l, r, .. } | D::Pow { a: l, b: r } => vec![l.clone(), r.clone()],
         D::ConstAdd { a, .. }
         | D::ConstSub { a, .. }

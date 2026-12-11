@@ -65,6 +65,14 @@ impl Assets {
         self.files.insert(path.into(), bytes);
     }
 
+    /// cont-192: a full snapshot for the pack-exact router build (the legacy
+    /// parse consumes the map by move; the pack263 ctx build needs it after).
+    pub fn clone_for_pack263(&self) -> Assets {
+        Assets {
+            files: self.files.clone(),
+        }
+    }
+
     pub fn get(&self, path: &str) -> Option<&[u8]> {
         if let Some(b) = self.files.get(path) {
             return Some(b.as_slice());
