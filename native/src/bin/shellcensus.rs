@@ -45,6 +45,9 @@ fn kind_of(n: &DfSam263) -> &'static str {
         DfSam263::Blended { .. } => "Blended",
         DfSam263::Beard => "Beard",
         DfSam263::Spline { .. } => "Spline",
+        DfSam263::FlatCache { .. } => "FlatCache",
+        DfSam263::Shifted { .. } => "Shifted",
+        DfSam263::WeirdScaled { .. } => "WeirdScaled",
     }
 }
 
@@ -63,6 +66,19 @@ fn children(n: &DfSam263) -> Vec<SamRef> {
         DfSam263::ShiftedXz { shift_x, shift_z, .. } => {
             v.push(shift_x.clone());
             v.push(shift_z.clone());
+        }
+        DfSam263::Shifted {
+            shift_x,
+            shift_y,
+            shift_z,
+            ..
+        } => {
+            v.push(shift_x.clone());
+            v.push(shift_y.clone());
+            v.push(shift_z.clone());
+        }
+        DfSam263::FlatCache { a } | DfSam263::WeirdScaled { a, .. } => {
+            v.push(a.clone());
         }
         DfSam263::Binary { l, r, .. } => {
             v.push(l.clone());
