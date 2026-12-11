@@ -305,6 +305,117 @@ fn push_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+/// Spec for the SKIP-GUARD rewrite (op 3): prepend a conditional guard to a
+/// method that either runs the original body (check returns false) or jumps
+/// to a bytecode offset INSIDE the original body (check returns true) — used
+/// by c-entities L2a to skip ItemEntity.tick's physics for resting items
+/// while the vanilla tail (merge gate, age/despawn events) still runs.
+///
+/// `target` is an offset in the ORIGINAL bytecode; the Java helper re-derives
+/// all frames with COMPUTE_FRAMES, but the caller MUST guarantee the skip
+/// path's local/stack types match the original flow at `target` (init_local
+/// sets one local from a no-arg virtual on `this`; end_push pushes one
+/// constant onto the operand stack).
+pub struct SkipGuard<'a> {
+    pub method_name: &'a str,
+    pub method_desc: &'a str,
+    pub check_class: &'a str,
+    pub check_name: &'a str,
+    pub check_desc: &'a str,
+    /// Bytecode offset in the ORIGINAL method the skip path jumps to.
+    pub target: u16,
+    /// (slot, method name, method desc): before jumping, `slot` is set from
+    /// `this.<name>()` (a no-arg virtual returning a reference type). Needed
+    /// when the original flow has a live local of a reference type at the
+    /// target that the skip path would otherwise leave untyped (TOP) — the
+    /// merged frame must stay verifiable.
+    pub init_local: Option<(u8, &'a str, &'a str)>,
+    /// Opcode pushed onto the operand stack before the jump (e.g. 0x04
+    /// iconst_0) when the target instruction consumes a value.
+    pub end_push: Option<u8>,
+}
+
+fn serialize_guard(spec: &SkipGuard) -> Vec<u8> {
+    let mut out = Vec::with_capacity(96);
+    out.push(1); // version
+    out.push(3); // op SKIP_GUARD
+    push_str(&mut out, spec.method_name);
+    push_str(&mut out, spec.method_desc);
+    push_str(&mut out, spec.check_class);
+    push_str(&mut out, spec.check_name);
+    push_str(&mut out, spec.check_desc);
+    out.extend_from_slice(&spec.target.to_be_bytes());
+    match spec.init_local {
+        Some((slot, n, d)) => {
+            out.push(1);
+            out.push(slot);
+            push_str(&mut out, n);
+            push_str(&mut out, d);
+        }
+        None => out.push(0),
+    }
+    match spec.end_push {
+        Some(op) => {
+            out.push(1);
+            out.push(op);
+        }
+        None => out.push(0),
+    }
+    out
+}
+
+/// Apply a SKIP-GUARD rewrite through the Java helper (see [`SkipGuard`]).
+pub fn insert_skip_guard(
+    env: &JniEnv,
+    loader: jni::jobject,
+    class_bytes: &[u8],
+    spec: &SkipGuard,
+) -> Option<Vec<u8>> {
+    let cls = ensure_defined(env, loader)?;
+    let mid = env.get_static_method_id(cls, "rewrite", "([B[B)[B")?;
+    let spec_bytes = serialize_guard(spec);
+    let src_arr = env.new_byte_array(class_bytes.len() as i32)?;
+    let src_signed: Vec<i8> = class_bytes.iter().map(|&b| b as i8).collect();
+    env.set_byte_array_region(src_arr, 0, class_bytes.len() as i32, &src_signed);
+    let spec_arr = env.new_byte_array(spec_bytes.len() as i32)?;
+    let spec_signed: Vec<i8> = spec_bytes.iter().map(|&b| b as i8).collect();
+    env.set_byte_array_region(spec_arr, 0, spec_bytes.len() as i32, &spec_signed);
+    let res = env.call_static_object_method(
+        cls,
+        mid,
+        &[
+            jni::jvalue { l: src_arr },
+            jni::jvalue { l: spec_arr },
+        ],
+    );
+    let had_exc = clear_exception(env);
+    env.delete_local_ref(spec_arr);
+    env.delete_local_ref(src_arr);
+    if res.is_null() {
+        if !had_exc {
+            let _ = with_attached(|env| {
+                if let Some(e) = env.get_static_method_id(cls, "lastError", "()Ljava/lang/String;") {
+                    let err = env.call_static_object_method(cls, e, &[]);
+                    if !err.is_null() {
+                        if let Some(msg) = env.get_string_utf(err as jni::jstring) {
+                            eprintln!("[cplug-sdk] asm::insert_skip_guard failed: {msg}");
+                        }
+                        env.delete_local_ref(err);
+                    }
+                }
+                Some(())
+            });
+        }
+        return None;
+    }
+    let arr = res as jni::jbyteArray;
+    let len = env.get_array_length(arr as jni::jarray);
+    let mut signed = vec![0i8; len as usize];
+    env.get_byte_array_region(arr, 0, len, &mut signed);
+    env.delete_local_ref(arr);
+    Some(signed.iter().map(|&b| b as u8).collect())
+}
+
 fn serialize(spec: &ReplaceBody) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + 8 * spec.args.len());
     out.push(1); // version
@@ -384,9 +495,169 @@ pub fn replace_body(
     Some(signed.iter().map(|&b| b as u8).collect())
 }
 
-// ---------------------------------------------------------------------------
-// tests
-// ---------------------------------------------------------------------------
+/// Spec for the EARLY-RETURN-GUARD rewrite (op 4): prepend a conditional
+/// guard to a VOID-or-value method that either returns immediately (check
+/// returns true — the fast path performed the method's whole job) or falls
+/// through to the original body (check returns false). Used by c-entities
+/// L3 for ItemEntity.mergeWithNeighbours: the Rust broad-phase resolves the
+/// whole neighbour merge and returns true; any uncertainty returns false and
+/// the vanilla body runs untouched.
+///
+/// The guard consumes only `this` and leaves the operand stack empty on both
+/// paths, so COMPUTE_FRAMES re-derives every frame with no caller contract
+/// beyond the check method's descriptor `(Lthis-type;)Z`.
+pub struct EarlyReturnGuard<'a> {
+    pub method_name: &'a str,
+    pub method_desc: &'a str,
+    pub check_class: &'a str,
+    pub check_name: &'a str,
+    pub check_desc: &'a str,
+}
+
+fn serialize_early_return(spec: &EarlyReturnGuard) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    out.push(1); // version
+    out.push(4); // op EARLY_RETURN_GUARD
+    push_str(&mut out, spec.method_name);
+    push_str(&mut out, spec.method_desc);
+    push_str(&mut out, spec.check_class);
+    push_str(&mut out, spec.check_name);
+    push_str(&mut out, spec.check_desc);
+    out
+}
+
+/// Apply an EARLY-RETURN-GUARD rewrite to `class_bytes` through the Java
+/// helper. Returns the rewritten class bytes, or None (lastError() printed
+/// on failure). The helper class must already be defined in `loader`.
+pub fn insert_early_return_guard(
+    env: &JniEnv,
+    loader: jni::jobject,
+    class_bytes: &[u8],
+    spec: &EarlyReturnGuard,
+) -> Option<Vec<u8>> {
+    let cls = ensure_defined(env, loader)?;
+    let mid = env.get_static_method_id(cls, "rewrite", "([B[B)[B")?;
+    let spec_bytes = serialize_early_return(spec);
+    let src_arr = env.new_byte_array(class_bytes.len() as i32)?;
+    let src_signed: Vec<i8> = class_bytes.iter().map(|&b| b as i8).collect();
+    env.set_byte_array_region(src_arr, 0, class_bytes.len() as i32, &src_signed);
+    let spec_arr = env.new_byte_array(spec_bytes.len() as i32)?;
+    let spec_signed: Vec<i8> = spec_bytes.iter().map(|&b| b as i8).collect();
+    env.set_byte_array_region(spec_arr, 0, spec_bytes.len() as i32, &spec_signed);
+    let res = env.call_static_object_method(
+        cls,
+        mid,
+        &[
+            jni::jvalue { l: src_arr },
+            jni::jvalue { l: spec_arr },
+        ],
+    );
+    let had_exc = clear_exception(env);
+    env.delete_local_ref(spec_arr);
+    env.delete_local_ref(src_arr);
+    if res.is_null() {
+        if !had_exc {
+            let _ = with_attached(|env| {
+                if let Some(e) = env.get_static_method_id(cls, "lastError", "()Ljava/lang/String;") {
+                    let err = env.call_static_object_method(cls, e, &[]);
+                    if !err.is_null() {
+                        if let Some(msg) = env.get_string_utf(err as jni::jstring) {
+                            eprintln!("[cplug-sdk] asm::insert_early_return_guard failed: {msg}");
+                        }
+                        env.delete_local_ref(err);
+                    }
+                }
+                Some(())
+            });
+        }
+        return None;
+    }
+    let arr = res as jni::jbyteArray;
+    let len = env.get_array_length(arr as jni::jarray);
+    let mut signed = vec![0i8; len as usize];
+    env.get_byte_array_region(arr, 0, len, &mut signed);
+    env.delete_local_ref(arr);
+    Some(signed.iter().map(|&b| b as u8).collect())
+}
+
+/// Op 5: the receiver+first-argument variant. The check receives
+/// `(receiver, firstArg)` — whatever the first argument's type — and must
+/// be a pure read; `true` skips the method body wholesale. COMPUTE_FRAMES
+/// rebuilds every StackMapTable frame (the branch merge at the original
+/// body start is always valid).
+pub struct EarlyReturnGuard2<'a> {
+    pub method_name: &'a str,
+    pub method_desc: &'a str,
+    pub check_class: &'a str,
+    pub check_name: &'a str,
+    pub check_desc: &'a str,
+}
+
+fn serialize_early_return2(spec: &EarlyReturnGuard2) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    out.push(1); // version
+    out.push(5); // op EARLY_RETURN_GUARD2
+    push_str(&mut out, spec.method_name);
+    push_str(&mut out, spec.method_desc);
+    push_str(&mut out, spec.check_class);
+    push_str(&mut out, spec.check_name);
+    push_str(&mut out, spec.check_desc);
+    out
+}
+
+/// Apply an EARLY-RETURN-GUARD2 rewrite through the Java helper. Same
+/// contract as insert_early_return_guard; the check signature must be
+/// `(Lreceiver;X)Z` with X = the method's first parameter type.
+pub fn insert_early_return_guard2(
+    env: &JniEnv,
+    loader: jni::jobject,
+    class_bytes: &[u8],
+    spec: &EarlyReturnGuard2,
+) -> Option<Vec<u8>> {
+    let cls = ensure_defined(env, loader)?;
+    let mid = env.get_static_method_id(cls, "rewrite", "([B[B)[B")?;
+    let spec_bytes = serialize_early_return2(spec);
+    let src_arr = env.new_byte_array(class_bytes.len() as i32)?;
+    let src_signed: Vec<i8> = class_bytes.iter().map(|&b| b as i8).collect();
+    env.set_byte_array_region(src_arr, 0, class_bytes.len() as i32, &src_signed);
+    let spec_arr = env.new_byte_array(spec_bytes.len() as i32)?;
+    let spec_signed: Vec<i8> = spec_bytes.iter().map(|&b| b as i8).collect();
+    env.set_byte_array_region(spec_arr, 0, spec_bytes.len() as i32, &spec_signed);
+    let res = env.call_static_object_method(
+        cls,
+        mid,
+        &[
+            jni::jvalue { l: src_arr },
+            jni::jvalue { l: spec_arr },
+        ],
+    );
+    let had_exc = clear_exception(env);
+    env.delete_local_ref(spec_arr);
+    env.delete_local_ref(src_arr);
+    if res.is_null() {
+        if !had_exc {
+            let _ = with_attached(|env| {
+                if let Some(e) = env.get_static_method_id(cls, "lastError", "()Ljava/lang/String;") {
+                    let err = env.call_static_object_method(cls, e, &[]);
+                    if !err.is_null() {
+                        if let Some(msg) = env.get_string_utf(err as jni::jstring) {
+                            eprintln!("[cplug-sdk] asm::insert_early_return_guard2 failed: {msg}");
+                        }
+                        env.delete_local_ref(err);
+                    }
+                }
+                Some(())
+            });
+        }
+        return None;
+    }
+    let arr = res as jni::jbyteArray;
+    let len = env.get_array_length(arr as jni::jarray);
+    let mut signed = vec![0i8; len as usize];
+    env.get_byte_array_region(arr, 0, len, &mut signed);
+    env.delete_local_ref(arr);
+    Some(signed.iter().map(|&b| b as u8).collect())
+}
 
 #[cfg(test)]
 mod tests {
