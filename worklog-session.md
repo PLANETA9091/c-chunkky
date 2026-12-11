@@ -10553,3 +10553,43 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - ПРОГРАММА ДО 5 (подтверждена floor-math): (a) pack-exact fill −2.5s (большой проект);
   (b) deco per-run cuts −1.5-2 CPU-s (ore-gate grid продолжение, canyon, freeze); (c) C2
   шторм первых tier-4 — PARKED. NEXT-сессия: (a) — единственный путь к 5.
+
+### cont-191 (2026-12-11, sandbox #18): программа до 5 подтверждена — (b) per-run cuts: полная stage-карта + 3 вердикт-нейтральных среза; (b)-остаток = пакетный уровень
+- RECOVERY #18: рецикл снёс клон c-chunkky, тулчейн, JDK, cmake-venv и restore-скрипт.
+  Восстановление: переклонён (HEAD 1c4428c5 = cont-190 final), rustup в tools/ (rustc требует
+  LD_LIBRARY_PATH=.../lib — без rpath после пере-установки), jdk25 tar.gz (внутри jdk-25.0.5+8)
+  → симлинк jdk-25.0.5.1+2 → jdk-25.0.5+8, paper 26.3 b222 sha256-pinned (f649...d488) +
+  patchonly, plugin/probe jar'ы пересобраны, rust_toolchain_restore.sh пересоздан в scripts/.
+- Хэш-гейт на живом HEAD: a335ee8e7d625638 (2/2 relfast + 2/2 release) — чётность cont-180
+  рефактора подтверждена локально (CI cont-187 уже держал её на раннере).
+- ИНСТРУМЕНТ: [ore-prof t2] — полная слот-карта drain_times (gateq/orebody/bplan/gridb/s9/
+  wgc/cverdb/bioft) под OT=1; [ore-prof t] печатал только 5 из 14 слотов.
+- Честная база (baseline0: SAVE=1 SG=4 WN=23 PW=0 WARM_ARM=1 CS=6 SETTLE=3 PROF=1 RP=1
+  CPUPROBE=1): **16.42 ms/ch** (баз-полоса подтверждена); parity counts features=26797/
+  delegate=229/skip=124 точны; run=12.24 ms/ch; acq=5436ms/484; CPU: workers 10.12, C2 2.01.
+- Карта стадий (OT=1 нога, с таймер-оверхедом): **orebody = 2.9-4.7 ms/ch (23-35% run-ядра)**
+  — главная идентифицированная глыба; bioft = 0.6-2.4; gateq+gridb = 0.08 ms/ch (гейт-grid
+  cont-184 работает); hm ≈ 1.3ms/тик.
+- 3 среза (parity-safe by construction):
+  (1) BiomeFilter uid-BITSET: линейный refs-скан → O(1) слово-тест (BIOME_UID_SETS,
+      epoch-гейт на handshake rewrite, fp-гейт (len,first/mid/last) против кросс-план индексации);
+  (2) freeze per-quart biome+climate мемо: 256 zoom-вызовов → ~30 (кей (qx,qy,qz) — y-кварт
+      в ключе, None кэшируется, bail-семантика идентична);
+  (3) ore air-scan секционный proof: SnapSection.air_state (lazy palette-флаг IS_AIR) +
+      DecoLevelExt::neighbors_air_free — если все 6 соседей в air-free секциях и вне
+      оверлея, точный скан вернул бы false → 6 unpack-чтений скипаются (rng-дро сохранён,
+      доказательство только на false-стороне скана).
+- ВЕРДИКТ (ABAB, тот же бокс): base1 16.42 / cut1 17.13 / cut1b 17.05 / base2 16.82 —
+  **стена НЕЙТРАЛЬНА в шуме бокса ±1.3** (TERRAIN-волна плавает ±400ms на untouched-коде
+  — 3621-4443ms); freeze-t 55.9→43µs/run (−0.01 ms/ch: pass был уже дешёвым, run-top
+  0.82ms/run = атрибуция dispatch+emit+batch, НЕ pass); biof-мемо cont-186 уже съело
+  линейный скан (miss'ов мало); ore-air prune сработал, но S_AIR-доля мала. Срезы ЛЕЖАТ
+  (big-O честные, parity цел) как гигиена + [ore-prof t2] — прецедент cont-190
+  (нейтральные фиксы оставлены).
+- ГИПОТЕЗА (b)-остатка пере-сформулирована с данными: per-run доли (ore-gate/freeze/canyon)
+  уже сняты cont-184/185/177; честный −1.5-2 CPU-s лежит в ПАКЕТНОМ уровне (клеточный
+  цикл/cverd/END-batch — направление cont-186) — отдельный проект. (a) pack-exact fill =
+  следующий большой фронт (единственный fill-рычаг, TERRAIN −2.5s).
+- Паритет: fill-bytes hash a335ee8e (relfast+release, 2/2 каждый), 116/116 lib (release),
+  features=26797/delegate=229/skip=124 идентичны во всех ногах; ops в плавающей полосе
+  932.9-940.6k (документированный leg-разброс, base-ноги тоже ниже cont-190 полосы).

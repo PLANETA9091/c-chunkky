@@ -248,6 +248,10 @@ pub fn build_deco_ctx_src(
                 let flat: Vec<String> = steps.iter().flatten().cloned().collect();
                 bf.insert(b.clone(), expand_biome_feature_closure(&flat, &reg));
             }
+            // cont-191: the uid-set cache derives from BIOME_FULL — any write
+            // invalidates the cached bitsets.
+            crate::features_snap::BIOME_EPOCH
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     Some(DecoCtx {

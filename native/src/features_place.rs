@@ -3186,7 +3186,18 @@ fn place_ore(
                             let skip = should_skip_air_check(rng, discard);
                             let w = skip || {
                                 let air = ore_prof::measure_t(ore_prof::S_AIR, || {
-                                    is_adjacent_to_air(ctx.level, pos)
+                                    // cont-191: section-proof prune — when every
+                                    // neighbor's section PROVABLY holds no air
+                                    // (palette flag) and none is in the overlay,
+                                    // the exact scan would return false; skip the
+                                    // 6 cell reads. Verdict-neutral by
+                                    // construction (the prune can only fire on
+                                    // the scan's false side).
+                                    if ctx.level.neighbors_air_free(pos) {
+                                        false
+                                    } else {
+                                        is_adjacent_to_air(ctx.level, pos)
+                                    }
                                 });
                                 !air
                             };
@@ -5076,6 +5087,7 @@ mod tests {
             bio_names: vec!["minecraft:plains".into()],
             bio_pal: vec![0],
             bio_raw: vec![],
+            air_state: std::cell::Cell::new(0),
         }
     }
 

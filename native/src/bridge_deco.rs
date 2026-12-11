@@ -2000,6 +2000,7 @@ pub fn build_snap_section(
         bio_names: biome_names.iter().map(|s| s.as_str().into()).collect(),
         bio_pal,
         bio_raw,
+        air_state: std::cell::Cell::new(0),
     }
 }
 

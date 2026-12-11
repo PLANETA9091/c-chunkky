@@ -1127,3 +1127,7 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   run 13 → 6-7 ms/ch = −1.5-2 CPU-s; (c) C2-шторм «первых tier-4» — конфиг/AOT-профили
   неhelpful (5 рычагов + JEP515), кодовый фикс = стабилизация сайтов, статус PARKED-документ.
   9.0s − 2.5 − 1.7 ≈ 4.8s ≈ 8.3 ms/ch → далее (b+) и fill-хвосты до 5.0.
+
+## CONT-191 (2026-12-11, sandbox #18): программа до 5 — (b) per-run cuts: stage-карта [ore-prof t2] + 3 вердикт-нейтральных среза (biof uid-bitset, freeze quart-мемо, ore air-proof); вердикт ABAB: стена НЕЙТРАЛЬНА — per-run доли уже сняты cont-184/185/177; (b)-остаток = пакетный уровень; (a) pack-exact fill = следующий большой фронт — подробности — worklog cont-191.
+- **РЕКОНСИЛИЯ (b)-целей с данными**: orebody 2.9-4.7 ms/ch — глыба, но её срезы (gate уже O(1), air-proof, бплан) не двигают стену: доли внутри orebody = клеточный цикл/cverd (пакетный уровень). freeze pass = 56µs (не 0.82ms — run-top атрибуция включает dispatch+emit+batch). biof = мемо уже съело скан.
+- **НОВОЕ В СТВОЛЕ** (паритет-нейтрально, hash a335ee8e 2/2): BIOME_UID_SETS O(1) BiomeFilter + SnapSection.air_state + neighbors_air_free + freeze quart-мемо + [ore-prof t2]; lib 116/116; features=26797/delegate=229/skip=124 точны во всех ногах.

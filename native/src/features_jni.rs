@@ -166,6 +166,20 @@ fn prof_chunk_tick() {
             ot[3] as f64 / 1e6,
             ot[4] as f64 / 1e6,
         ));
+        // cont-191: the full slot map — gate-query/vein-body/bplan/grid-build/
+        // wgc/cverdb/biof wall — the per-run cut front needs the shared
+        // engine's stage shares, not only the ore internals.
+        crate::ffi::log_warn(&format!(
+            "[ore-prof t2] gateq={:.2} orebody={:.2} bplan={:.2} gridb={:.2} s9={:.2} wgc={:.2} cverdb={:.2} bioft={:.2}ms (stage wall/window, diag)",
+            ot[5] as f64 / 1e6,
+            ot[6] as f64 / 1e6,
+            ot[7] as f64 / 1e6,
+            ot[8] as f64 / 1e6,
+            ot[9] as f64 / 1e6,
+            ot[10] as f64 / 1e6,
+            ot[11] as f64 / 1e6,
+            ot[13] as f64 / 1e6,
+        ));
     }
     // top-10 features by accumulated native wall (window only)
     let mut top: Vec<(String, u64, u64)> = PROF_FEAT
@@ -1228,6 +1242,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoBiomeF
             .unwrap_or_default();
         map.insert(name.clone(), refs);
     }
+    drop(map);
+    // cont-191: the handshake rewrote BIOME_FULL — invalidate the uid-set
+    // bitsets (they would otherwise answer from the previous refs).
+    crate::features_snap::BIOME_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// decoStates(ctx) -> String[] — distinct block state strings of the decoded

@@ -1,1044 +1,1048 @@
 {
- "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
- "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
- "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-10 (cont-190 final: reconciliation closed — native= is per-chunk; deco core = real 12-13 ms/ch; program to 5 confirmed: pack-exact fill + per-run cuts)",
- "baseline": {
-  "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
-  "e2e_windows_ms": [
-   95.0,
-   86.6,
-   106.8
-  ],
-  "mean": 96.1,
-  "loaded_split_ms_per_chunk": {
-   "native_fill": 34.0,
-   "native_fill_idle_p50": 5.7,
-   "deco_wall": 18.4,
-   "deco_phases": {
-    "plan": 0.3,
-    "struct": 5.24,
-    "run": 8.23,
-    "apply": 0.3,
-    "deleg": 3.55
-   },
-   "carver_driver": "4.3 on CI deco=1 lanes (partly ctx-wait, cont-102: 9.77 pure wait)",
-   "java_rest": "light ~1 (starlight), drain 2.0, stagnation ~8, ramp/status-chain ~6.1",
-   "note": "native fill inflates 6x idle->loaded (thread oversubscription: 2 fill threads + 2 chunk workers + main on 2 logical cores)"
-  },
-  "jni_counts_per_chunk": {
-   "upcalls": 64.6,
-   "features": 55.4,
-   "ops": 1377.5,
-   "snap_sec": 92.8,
-   "crossings_all": 258
-  }
- },
- "hypotheses": [
-  {
-   "id": "H1",
-   "text": "Config-only: CRUS_FILL_THREADS=1 (serial fill) reduces loaded fill wall by removing thread thrash; serial idle ~11ms may still beat 34ms loaded",
-   "test": "A/B e2e windows, 3 runs each, same box noise",
-   "status": "deferred (cont-179): TERRAIN wave not the critical path (FEATURES dominates); FT=2 would add CPU pressure"
-  },
-  {
-   "id": "H2",
-   "text": "Config-only: chunk-system worker-threads=1 leaves a core for fill threads",
-   "test": "A/B e2e windows",
-   "status": "refuted (cont-179): WT sweep 8/4/2 — WT2 wins FEATURES -12% but loses LIGHT/FULL tail; headline wall favors WT8"
-  },
-  {
-   "id": "H3",
-   "text": "Q5 (audit): deco/carver ctx contention — fills hold pool ctxs 5-12ms so populate waits; dedicated deco ctx pool or tryLock-fallback-to-fresh-ctx gives up to ~4ms/ch on deco=1 lanes",
-   "test": "impl + A/B + filldump bit-parity (dptt set, serial+2t) + cargo 86/86",
-   "status": "CONFIRMED (agent cont136-q5b, merged b6569f47): dedicated 2-ctx deco pool, 88/88 tests (2 new Rust parity tests: ctx tables byte-identical + full-plan op streams identical), latent decoSetFlags fan-out bug fixed. A/B pending-poll-noise; honest-window instrument armed."
-  },
-  {
-   "id": "H4",
-   "text": "S1 (audit): sub-batch decoRunFeature between delegates, 258->~40 JNI crossings/ch, wrapper mass collapse (0.2-0.4ms idle, more loaded)",
-   "test": "impl (Rust+DecoDriver.java) + ops-count equality probes + bit-parity + judge",
-   "status": "IMPLEMENTED (cont139-S1 agent + orchestrator takeover, merged 36c253a8): decoRunBatch collapses 55.4 decoRunFeature crossings/ch -> 6.5 batch calls/ch (-88%, counters batch=3364/25326 on 520ch). 92/92 tests (production-buffer op stream byte-identical + final state digest equal; artificial tiny-cap regime documented divergent, unreachable: per-chunk deco ops ~10-20k << 65536). Kill-switch CRUS_S1_SUBBATCH default OFF. Paired e2e ON(60.98,58.51) vs OFF(54.73,60.52): delta within +-15% box noise — the projected -0.2..-0.4ms is below today's noise floor. CI judge to validate block parity; then consider default-ON."
-  },
-  {
-   "id": "H5",
-   "text": "Light-divert NMS (audit B): persistedStatus=LIGHT + setLightCorrect before LIGHT task -> ~0.7-1.0ms/ch",
-   "test": "implemented (CRUS_LIGHT_DIVERT, default OFF); A/B inconclusive on 2-core 12x12 (divert 96.2 vs adjacent control 94.5, within noise); needs 48x48 or CI",
-   "status": "implemented-inconclusive"
-  },
-  {
-   "id": "H6",
-   "text": "Native fill idle 5.7 -> ~3ms: slice noise sampling ~2.9ms is the biggest native item (cont-132); plane cache + blended-noise call reduction",
-   "test": "dpperf A/B p50 x3 rounds + filldump bit-parity",
-   "status": "REVERTED (cont-139): L1/L2/L3 implemented + parity-safe (filldump byte-identical 4/4, 91/91 tests) but MEASURED NO WIN: headless mins equal (P 5.6 vs M 5.8), paired honest e2e T(59.15,60.30) vs C(53.94,58.70) = treatment worse in both pairs. Probable mechanism: pv [[f32;16];34] ~2.2KB memset per spline y-group eval = MBs of stack traffic/chunk. KEY FINDING: cont-132's 'slice noise 2.9ms' was MISATTRIBUTED — named 2D noise kernels sum to only ~280us/ch (H6 diag table); the real slice cost lives in blended final-density (compute_batch8_col) + spline interpolation arithmetic. Branch cont139-h6 KEPT (diag tooling: h6probe/h6heights, col2d hit 84.8%). Next fill lever: blended-noise plane batching / slice-level memo of the final-density tree."
-  },
-  {
-   "id": "H7",
-   "text": "Ore-family native compute ~5.5ms/ch (8 types) + dripstone ~0.9ms/ch = per-cell overlay query cost inside deco run phase (8.5ms loaded)",
-   "test": "agent-2 COMPUTE_TOP.md findings -> targeted native cuts + filldump bit-parity",
-   "status": "IMPLEMENTED (agent-2-c work finished by main after agent stream died): per-section palette classification (OrePlan/RCls tri-state eval, SecCls lazy tables per section slot+epoch) + H7c fused is_air_or_water dripstone column scan; 3 new tests (fast==exact verdict invariant, ore+dripstone op-stream killswitch equality) => 89/89; branch h7-ore-b commit; server A/B pending (single .so, CRUS_H7_OFF flips)"
-  },
-  {
-   "id": "H9",
-   "text": "cont-138 SyncGen (sync main-thread status-chain, bypass moonrise queue) kills the ~62% pipeline idle => big e2e win",
-   "test": "harness/syncgen_ab.sh A|B: same rect 2100,2000 12x12, wipe per phase, worker=2/FILL=2/no-watchdog, jar 50f0edc0 + so ae9d434b",
-   "status": "MEASURED-NO-WIN (cont-139): syncgen 64.28/61.94 ms/ch (rect1/rect2, min 3.13/2.93, max 960/1204) vs pipeline honest 63.34 (cover 37.1%). Sync = 100% serial: native fill p50 WORSE loaded (31.8 vs 22.9, main thread joins the contention). Queue latency is NOT the whale under this load; total CPU under 2-core CFS is. FLOOR EVIDENCE: min 2.93-3.13 ms/ch proves a warm chunk with ready neighbors completes the FULL chain (fill+deco+carver+light) in ~3ms — the 5ms/chunk goal is reachable purely via CPU cuts + warm path, no architecture change needed. SyncGen kept as diagnostic tool (crussyncgen cmd), NOT the delivery path."
-  },
-  {
-   "id": "H8",
-   "text": "Fill loaded 29.5ms vs idle 5.7ms = 80% scheduling loss (4+ runnable threads / 2 cores); thread-config matrix (FILL_THREADS x worker-threads) may recover several ms without any code change",
-   "test": "clean A/B: wipe + same coords + back-to-back runs",
-   "status": "SUPERSEDED by E7 matrix: with Q5 pool + ports, worker=2 pipelines better (maxconc=2, cover 37.8%) => honest e2e 59.67 vs worker=1 69.61. FILL=2 > FILL=1 (62.49). Final config: worker=2, FILL=2, no-watchdog, Q5 pool, deleg ports.",
-   "result": "-18.4 ms/ch config-only total"
-  },
-  {
-   "id": "H9",
-   "text": "Inline delivery path (syncLoad): the 28-30ms/ch honest-window idle is moonrise task-queue latency (worker parks on chunk-future deps between status tasks); ServerChunkCache.getChunk(FULL,true) runs the SAME status chain inline. Two-phase priming (TERRAIN rect+margin then FULL) still throws 'Requested chunk unavailable during world generation' — syncLoad releases the per-chunk ticket after completion, so previously-generated neighbors get demoted/unloaded before chunk k's WorldGenRegion needs them. NEXT: hold a TICKET over the whole rect during the pass (moonrise addTicket/ticket-level, or ChunkTaskScheduler.scheduleChunkLoad(x,z,FULL,load=true,Priority,consumer) per chunk with the rect ticket held), then release; alternatively time-box via the spawn-prep path (boot does full-area sync gen successfully — replicate its ticket setup). Payoff if it works: e2e floor = sum of CPU/ch (~16-20ms today, ~8-10 after H6/H7/Q5) with ZERO queue idle",
-   "test": "SyncGen.java v2 (deployed jar 2db56104) — needs ticket-held rect variant",
-   "status": "REFUTED (measured, cont-138)",
-   "result": "v5 async+rect-held FORCED tickets (jar 66bd2078): 4x4 rect ok=16 wall=2002ms per-chunk=125.13 min=13.39 max=897.98. First chunk 898ms = inline recursion over the whole dependency tree (3x3 statuses + margins); subsequent chunks 13-50ms (margins amortized via held tickets). Extrapolated at 144 chunks: ~60-75ms/ch = SAME as the async pipeline (58-66 honest). The task-queue idle is NOT delivery overhead — it is dependency/margin serialization inherent to the chunk graph. Delivery-path replacement does NOT pay; the levers remain total-CPU reduction (H6/H7/S1/Q5) + pipelining (maxconc=2) at low CPU. HONEST impossibility proof for one axis of the 'replace the runtime' mandate."
-  },
-  {
-   "id": "H10",
-   "text": "Carver wall was NOT native compute: carver-phases honest split showed acq=0.00 pack=0.21 carve=1.55 ops=0.43 apply=5.50 (ms/ch) — the JAVA op-apply (reflective PalettedContainer.getAndSet + per-section recalcBlockCounts walking 4096 cells x up to 24 sections). Vanilla 26.3 applyCarvingMask writes through chunk.setBlockState (section 5-arg, counters incremental) with NO recount — replaced the bulk getAndSet+recount pair with the exact vanilla write path (M_SEC_SET section 5-arg, updateOnWrite=false)",
-   "test": "done (paired A/B /tmp/h10_a vs h10_b, jars ad29800b/0cf604a0)",
-   "status": "CONFIRMED: carver wall 9.92 -> 5.05 honest (2x-contaminated box, paired runs); apply phases 5.50 -> ~0.00; native carve=1.69 ops=1.46 pack=0.10 acq=0.01. Biggest single cut of the day."
-  },
-  {
-   "id": "H5",
-   "text": "Gate fix: carvers-gate FAIL = boot-order deco noise (identical-config carvebase reproduces CLAY +995/GRASS -985); live carvebase band gate (max(4x band+256, 8%, 1024)) — surface pair stays bit-equal",
-   "test": "CI 46133355064 verdict on a2993bf5/3bd22ecb",
-   "status": "IMPLEMENTED (cont-158, pushed a2993bf5): carvebase CI lane added, cb_* tags, band-adjusted carvers verdict; local carvebase->carvers PASS validated"
-  },
-  {
-   "id": "H6",
-   "text": "Prelim scan duplicate elimination: ~3.3x dup scans per fill (198 scans vs 64 columns, fill-thread races on the global 64K cache) — race handshake CAS/PENDING + bounded spin",
-   "test": "fill263golden bit-exact + honest window A/B + CI",
-   "status": "IMPLEMENTED (cont-158 B, pushed 3bd22ecb): PrelimCache.claim/spin_wait, 102/102 lib, golden BIT-EXACT 129273 cells; honest window 37.70 vs anchor 38.52 (box noise)"
-  },
-  {
-   "id": "cont-165-warmlight",
-   "date": "2026-12-03",
-   "claim": "Full-chain 1ms достигается выносом light-каскада (215-272ms) в idle-span: FORCED tickets @FEATURES/@LIGHT на rect+ring1 + getChunk serve-цикл в warm; timed pass платит только тикет-механику",
-   "verdict": "CONFIRMED",
-   "evidence": "SG=1 WR=0 PW=1 honest: timed pass wall 3-14ms/144 = 0.02-0.10ms/ch (3 прогона), waves все 0ms; warm-light light served 196/196 за 119-437ms idle; live-vs-live region parity 100/100"
-  },
-  {
-   "id": "cont-165-provider-aliases",
-   "claim": "26.3 named provider registry (flower_plain и др.): bare-string ссылки декодились как блоки → bogus ops → java drop = паритет-брейк",
-   "verdict": "CONFIRMED",
-   "evidence": "472 WARN/window до фикса; после: 0 WARN, java-deleg chạy (flower_plains 196, cave_vines 37)"
-  },
-  {
-   "id": "cont-165-replay-fidelity",
-   "claim": "CDC deco record/replay бит-точен",
-   "verdict": "FALSIFIED",
-   "evidence": "WR=0 vs WR=1: окно 85.42%, интерьер 95%; диффы = рудные формы (gravel/tuff); live-vs-live 100% → виноват replay. Протокол переведён на WR=0 (live deco в idle)"
-  }
- ],
- "log": [
-  {
-   "t": "2026-11-11T12:00+08:00",
-   "event": "cont-142 ATTACK WAVE: CI SUCCESS on 2072e998 (S1 default-ON + cont-140 judge-verified). Sandbox recycled to 848b2b6 again mid-session; recovered via fetch+reset+recover.sh. Launched 3 parallel agents (all alive despite Task-tool deadline errors — artifacts-check protocol): A=idle/margin decomposition (server box + JFR), B=deleg ports lake x2+geode (deleg-ports-3 pushed), C=fill Blend/material deep-dive (wt_c, cont142-fill-c pushed). Recycle-proofing adopted: agents commit+push every milestone; orchestrator re-verifies all gates before integration."
-  },
-  {
-   "t": "2026-11-11T10:00+08:00",
-   "event": "cont-141 MEASURE ITERATION (post-manifesto resume): cont-140 verified kept (agent gates: filldump 6/6, 92/92, vbench A/B 5.50->5.44 sub-noise; slots-1-7 whale = misattribution #2 — production col-memo already amortizes). Worker matrix on quiet box: control w2 47.02 honest (today's best 12x12) vs w3 52.21 WORSE (cover 42.7->57.3% but busy 20.1->29.9, CFS law measured). Window scaling: 24x24 warm 41.41 (campaign best honest number) vs 12x12 47.02 — idle intrinsic, not edge artifact. forceload 256-chunk cap discovered (24x24 = 4 quadrants). server263_up.sh: JVM_FLAGS_ADD support added; bash precedence trap (cd && cmd & backgrounds the cd) documented. Next: push cont-140 -> CI (judges S1 default-ON + cont-140), launch idle/margin decomposition agent + deleg-native ports agent."
-  },
-  {
-   "t": "2026-11-11T06:45+08:00",
-   "event": "cont-139 SESSION NET: (1) H9 SyncGen measured NO-WIN (64.28/61.94 vs 63.34) — convergent with parallel session's refutation; floor evidence min 2.93ms/ch (warm chunk, ready neighbors). (2) H6 (fill plane cache) implemented w/ agents, parity-safe, REVERTED after paired A/B showed no win; misattribution finding redirects fill lever to blended final-density. (3) H4/S1 sub-batch implemented (agent takeover after stream death), merged, crossings -88%, e2e delta sub-noise, default OFF. (4) Parallel session (cont-138) independently merged H7 (91/91) + H10 carver (9.92->5.05) and closed at honest 50.97 — my numbers reproduce their regime (today's honest 53.9-63.3 band, noise +-15%). NEXT FRONTS: pipelining re-test at lower CPU; paper-side idle 25-28ms; blended final-density fill (real 2.9ms whale); S1 default-ON after CI judge; stable-box carver re-measure."
-  },
-  {
-   "t": "2026-11-11T05:58+08:00",
-   "event": "SESSION CLOSE (cont-138): honest e2e 96.1(cont-135) -> 82.3(cont-136 E2E6) -> 50.97 (H10 quiet-box, BEST). H10 carver vanilla-setBlockState apply = biggest cut (carver 9.92->3.13 quiet, apply 5.50->0.00). H9 inline-delivery REFUTED by measurement. H7 merged (91/91, perf verdict deferred to CI/quiet). Physics locked: CFS 2x mutual, GC exonerated, worker=1~2 at current CPU, light-divert parked, rings boot-resolved. Agents: H6 alive (density.rs cache building), S1/Q5b sessions stalled. Next fronts ranked: H6 fill -> pipelining re-test -> struct margin walls -> NEW paper-side idle front (25-28ms)."
-  },
-  {
-   "t": "2026-11-11T05:35+08:00",
-   "event": "H7 MERGED to main (bb2e0ccd): agent 2-c zombie takeover — their 866-line implementation (per-section palette classification w/ tri-state eval + SecCls lazy tables, fused is_air_or_water dripstone scan) had 5 test-compile errors (lifetimes + arg types) and a wrong hardcoded expectation; fixed all (fn-item closures, copied() iteration, fast==exact invariant test via rule_test_matches oracle, local-y palette coords), 89/89 on branch -> 91/91 on merged main (Q5's 2 + H7's 3 + 86 base). fill parity 16/16 (8 dptt coords x 2 seeds) vs main reference. Server A/B (CRUS_H7_OFF flip) INCONCLUSIVE — box load 3.5 from resurrected H6 agent build (tgt_h6b); parked until quiet box. H6 agent ALIVE (was zombie ~2h, now building) — left to work."
-  },
-  {
-   "t": "2026-11-11T05:08+08:00",
-   "event": "cont-139 PHASE A/B DONE (fresh tree 0091c8ea, jar 50f0edc0, so ae9d434b): (A) honest window 2100,2000: e2e=63.34 (span 9120.94, ramp 108), gen=26.94 native=26.29 carver=17.89 busy=23.5 cover=37.1% maxconc=2, deco plan .37/struct 6.07/run 7.43/apply .42/deleg 1.62; run-top = ores (gravel 402ms, dirt 375, iron 337, spring_water 336, granite 318, tuff 311, dripstone 305, andesite 294, diorite 278, coal 251+206, lush 151 per 739 chunks) — H7 confirmed top. (B) SyncGen 64.28/61.94 => H9 no-win (see H9). 3 sub-agents launched (cont139-S1 crossings 258->~205, cont139-H7 ore per-section classification + fused dripstone pred, cont139-H6 fill L1 batch-spline + L2 row-local groups + L3 col-cache ShiftA/B) — all 3 adopted their lost-session WIP, code written, awaiting BUILD_OK. Note: OOM twice during reboots (4GB box, 3G heap + dying JVM race) — future boots must verify no java + free>2.5G first."
-  },
-  {
-   "t": "2026-11-11T05:00+08:00",
-   "event": "CAMPAIGN BASELINE (cont-138 era, .so ae9d434b post-Q5, jar 2db56104 = rings+syncgen): honest e2e=65.72 (raw 77.9/84.2 noisy period), gen=16.89 (native=16.04) carver=12.39(!) deco_tail=778ms cover=25.7% maxconc=1. Honest w1 e2e across the day: 58.3-65.7 (noise +-15%). CAMPAIGN TRAJECTORY: cont-135 baseline 96.1 mean -> cont-136 E2+E6 config 82.3 -> cont-138 honest-window metric ~58-66 (ramp excluded). CI green on 0091c8ea (rings) + parallel commits. Agents h6-plane-b/h7-ore-b mid-work (density.rs+h6probe / features_snap+place classification). Fronts ranked: (1) agents CPU cuts, (2) H9 inline delivery (needs rect-held ticket), (3) carver variance 5.9-12.4 needs stable-box re-measure, (4) worker=2 re-test after CPU drops."
-  },
-  {
-   "t": "2026-11-11T04:40+08:00",
-   "event": "DISK-full incident + syncgen probe: root overlay hit 100% (stale /tmp/my-project 4.8G on PolarFS + dl/dl263/ab438/vantrace on root); purged 3G+ (root 74%), saved vineflower/cfr to /home/z/tools/decomp. SyncGen.java (crussyncgen command) — inline status-chain experiment: v1 isolated FULL throws 'Requested chunk unavailable'; v2 two-phase TERRAIN-primed still throws (ticket released per-chunk => neighbors demoted). H9 parked with next steps (rect-held ticket). Rings-warmup deployed earlier: ring futures resolve at boot (0.1ms) — window-neutral, kept."
-  },
-  {
-   "t": "2026-11-11T04:05+08:00",
-   "event": "RINGS-WARMUP (cont-138) implemented+deployed: RingsWarmup.java NMS companion (ChunkMap.chunkGeneratorState via reflection, all ConcentricRingsStructurePlacement sets -> getRingPositionsFor at WorldLoadEvent, bit-identical positions, timing-only). Result: 128 positions precomputed in 0.1ms => ring futures were ALREADY resolved at world init (spawn-area gen) — the JFR 1.6s worker park on getRingPositionsFor happened during BOOT, not the window; window impact ~0 (58.31 honest vs 61.75 paired w1 = noise). KEPT (harmless boot-time warm, protects fresh-region windows that DO hit lazy ring gen). Honest-window w1 baseline now spans 58.3-63.2 across runs (noise +-10%) — single-window comparisons dead, paired back-to-back + pinned md5s are the protocol."
-  },
-  {
-   "t": "2026-11-11T03:55+08:00",
-   "event": "CONTENTION TEST CONCLUSIVE (cont-138): headless dpperf (1 invocation = fill bench) quiet 244-255ms vs contended-during-server-window 470-520ms = 1.9-2.0x slowdown; server fill itself inflated 16->20.7 under dpperf load => MUTUAL CFS SHARING confirmed as the main 'loaded fill 16.8 vs idle 5.7' mechanism (~2x) + ~1.4x residual (JNI/transfer/GC/residual java stages). No scheduling fix exists under CFS/2-vCPU — the lever is TOTAL CPU (H6 fill->3, H7 ore, S1 crossings) then re-test worker=2 pipelining at low CPU. Also: PAIRED worker repro w/ pinned artifacts (so ae9d434b=post-Q5, jar 736adfd3): w1=61.75 (cover 28.0 maxconc=1 native=16.76 carver=5.88) vs w2=65.94 (cover 34.3 maxconc=2 native=25.20 carver=11.72) — worker=2 pipelines (maxconc=2) but thrashes fill at current CPU; INCONCLUSIVE vs parallel-session verdict (their w2=59.67 on quieter box) — RE-TEST after CPU drops. LESSON: parallel sessions rebuild the shared tree mid-experiment — every A/B pair must pin artifact md5s (logged now). Q5 merge (46d00d6f+67c555c0, 2 parity tests 88/88) landed from cont136-q5b session; carver 7.9->5.88 in w1 honest window (modest win)."
-  },
-  {
-   "t": "2026-11-11T03:35+08:00",
-   "event": "E7 thread matrix + honest-window A/B series (cont-138): (1) worker-threads=2 CONFIRMED WORSE even honest (fill 44.9 loaded, e2e 108.78) — thread thrash; fill=1 doubles native wall (35.66, E7c); SerialGC worse (38.49, E7e) — G1 stays. worker=1+fill=2 remains optimal. (2) BACK-TO-BACK A/B deco=0+carvers=0 vs control (same window, load~1.1): fill-only e2e=46.03 native=16.35 cover=36.3% vs control e2e=59.60 native=15.83 carver=6.30 deco_tail=666ms cover=27.4% => fill inflation (16.3 vs 5.7 headless) is NOT deco/carver interference and NOT GC (JFR: GC pauses 55ms total/window=0.38/ch, max 9.2ms) — leading explanation CFS sharing (starlight+forkjoin+worker on 2 vCPU). (3) light-divert re-tested with honest windows: 48.58 vs 45.39 control = WORSE, diverted=371 but skipped_status=0 (first_status=minecraft:terrain) — mechanism never engages, PARKED for good. (4) JFR leaf analysis: Climate$RTree+NoiseStack java CPU = structure-ring biome sampling on ForkJoinPool (ChunkGeneratorStructureState cached PRE-swap source — plugin swaps after init); native biome source IS active for chunk biomes (BIOME_N=0 is counter-scope artifact, quart path uncounted). (5) structure-failure (4 chunks, run1) did NOT reproduce in 3 reruns — intermittent margin race, full-stack logging deployed. PATH TO 5ms: CPU must drop to ~10ms/ch (H6 fill->3, H7 ore -2.7, S1 crossings, Q5b carver ctx -4..-6) THEN worker=2 pipelining becomes viable (maxconc=2 at low CPU => floor 144x10ms/2c = 5ms/ch). Agents: h6-plane-b/h7-ore-b relaunched in /home/z (persistent); parallel meta-sessions cont136-q5b (carver ctx) + cont136-s1 (sub-batch) active."
-  },
-  {
-   "t": "2026-11-11T02:05+08:00",
-   "event": "HONEST WINDOW ARMED (crusgenstats window rx rz 11 now wired into run263_baseline.sh): window[2100..2111,2000..2011] 144 chunks, NW=2 runs: e2e walls 70.6/75.9 raw; honest span=8601ms => e2e=59.73ms/ch, ramp=978ms. BUDGET: gen=18.14 (native fill=17.57 LOADED vs 5.7 idle, layout=0.30, beard=0.20) + carver=7.88 (top-3 item!) + deco_tail=590ms (4.1ms/ch) => ~30ms CPU/ch vs 59.73 wall => busy=18.1ms/ch cover=30.4% maxconc=1 (PIPELINE FULLY SERIAL — 69% idle). Priority reorder: (1) cover/concurrency 30%->60-100% config matrix (worker-threads x FILL_THREADS with honest windows) — worth up to 2-3x window; (2) carver driver 7.88; (3) fill loaded 17.6->idle 5.7 (H6 agent + thread config); (4) deco run 5.56 (H7 agent) + struct 2.89 margin walls. cont-137 validated live: native monster_room=0.30ms/ch (372 calls), freeze_top_layer=143.32ms(593)=0.24ms/ch, deleg 1.04->0.75; 4x 'deco structures failed' seen ONCE (run1 NW=3) not reproduced in 2 reruns — full-stack logging now deployed (cont-138 diag), treat as intermittent margin-chunk race pending stack capture."
-  },
-  {
-   "t": "2026-11-11T01:15+08:00",
-   "event": "cont-137: native monster_room (+monster_room_deep) + freeze_top_layer (26.3 SnowAndFreezeFeature) ports completed end-to-end: native place fns (features_place.rs, RNG draw order transcribed from vineflower decompile of paper-26.3.jar: chest loot nextLong + spawner nextInt(4) MOBS pick consumed on the native stream), Java bridge completed this session — DecoDriver.freezeChecks(II)I upcall (vanilla Biome.shouldFreeze/shouldSnow on the live region, ICE write ordered BEFORE shouldSnow per vanilla), applyOpStatic FLAG_SPAWNER (aux bits8-15 mob ordinal -> EntityTypes.SKELETON/ZOMBIE/SPIDER via setEntityId, zero RNG confirmed from decompile: empty WeightedList draws nothing) + FLAG_CHEST (SIMPLE_DUNGEON loot table, seed not transported: BE NBT outside judged surface, seed=0 deterministic), tree-aux guard for flags 64/128, FreezeTopLayer state registration (ice/snow/grass_block[snowy=true]/mycelium[snowy=true]) in features_place_ffi.rs seal(). Gates: cargo 86/86 (release), plugin jar md5 34741a8c, f1dbg arm. Kill-switch CRUS_DELEG_NOGEN=1 restores delegate lane. 26.3 deco bit-judge still open — CI judge pending push."
-  },
-  {
-   "t": "2026-11-10T16:45+08:00",
-   "event": "LIGHT-DIVERT (CRUS_LIGHT_DIVERT) implemented per /tmp/lightdivert/PLAN.md: LightDivert.java NMS populator registered LAST, setLightCorrect+persistedStatus=LIGHT during decorate. Corrections vs audit: (1) real status during decorate = minecraft:terrain (BELOW features — [FEATURES,LIGHT) guard diverted 0/1153, fixed to skip-only->=LIGHT), (2) TWO flags required. diverted=1144/1144, fail=0. A/B: divert 83.4/96.2/109.1 (mean 96.2) vs adjacent control 86.6/88.1/108.8 (mean 94.5) => INCONCLUSIVE (+1.7, noise; mechanism: dropped INIT_LIGHT barrier adds 2-core contention, may help on 4c CI). DEFAULT OFF. GIT LESSON: git checkout -- plugin/ wiped uncommitted source edits twice; never checkout while carrying edits."
-  },
-  {
-   "t": "2026-11-10T16:50+08:00",
-   "event": "Control table: baseline@15:05 mean 100.8, divert mean 96.2, control mean 94.5 (quietest). 12x12 window = ramp/status-chain ~30% — 48x48+ needed for paper-side deltas. Fill loaded drifts 35.2->29.5 with box noise: A/B ALWAYS wipe+same-coords+back-to-back."
-  },
-  {
-   "t": "2026-11-10T14:20+08:00",
-   "event": "sandbox recycle #N: git was at 848b2b6 (cont-41); resynced to origin/main fdbd8dbc (cont-134b, incl. cont-133/134/135 from parallel sessions). rustup 1.99.1 + JDK 25.0.5+8 + paper-26.3-222.jar (sha f649771a bit-exact) restored. cargo build release 3m01s. patchonly extraction done."
-  },
-  {
-   "t": "2026-11-10T15:05+08:00",
-   "event": "BASELINE (this box, tree fdbd8dbc, .so 33a481ef, jar 2b72d745): windows 98.5/94.6/109.4 mean 100.8 ms/ch. loaded: native fill mean 35.2ms p50 30.1 (idle p50 5.7 -> 6x contention inflation), deco mean 18.1 (plan .35 struct 3.07 run 9.15 apply .35 deleg 4.51), upcalls 68.9/ch, snap-sec 100.6/ch. run-top: dripstone 1051ms/617calls + 8 ore types ~400-630ms each. CPU math: ~25-35ms CPU/ch vs ~100ms window => ~75% scheduling loss."
-  },
-  {
-   "t": "2026-11-10T15:25+08:00",
-   "event": "E1 CRUS_FILL_THREADS=1: 113.5/109.7 — INVALID (region hit jungle biome: trees_jungle 1468ms, struct 8.51 vs 3.07). Lesson: same-region-only comparisons; A/B protocol = wipe world + identical coords (deterministic per seed). loaded fill wall 37ms @1 thread ~= 35ms @2 threads => our thread count is NOT the contention driver; server threads are."
-  },
-  {
-   "t": "2026-11-10T17:10+08:00",
-   "event": "E2/E3 thread matrix (clean wipe A/B): worker-threads=1+FILL=2 mean 87.7 (-6.8 vs control 94.5, -13% vs orig baseline 100.8). worker=1 serializes Paper Java stages, frees core for fill threads. Config now default in run263_baseline.sh (WORKER_THREADS=1). server263_up.sh (CI) unchanged — 4-core optimum TBD on CI."
-  },
-  {
-   "t": "2026-11-10T17:35+08:00",
-   "event": "JFR window-phase analysis (settings=profile, 79s = exact measured phase): gen-worker buckets features 19.2%, JNI_fill 12.5%, biomes 11.2%, serialization 10.6% (NOT 0 as cont-134 audit said — recheck on 26.3), light 6.0%, sched/wait 2.7%. Whale: Paper Watchdog Thread 1404 exec records vs gen-worker 206 — 3-4 'has not responded for 10-15s' dumps INSIDE windows (main thread stall between chunk batches) => each dump safepoints all threads incl. native fill. E6 -Ddisable.watchdog=true => mean 82.3 (-5.4 vs E2). HttpClient/JLine/io/RCON native samples = parked epoll (not CPU)."
-  },
-  {
-   "t": "2026-11-10T18:45+08:00",
-   "event": "Agent outcomes: A3 (light) delivered fully (FINDINGS+PLAN, cheap branch verified in jar). A4 (deleg-native) implemented MonsterRoom+FreezeTopLayer ports (features_place.rs +313, dispatch, kill-switch CRUS_DELEG_NOGEN) but stalled before validation — /tmp wiped its worktree+evidence; WIP survived via cc40dc50. I completed: f1dbg.rs + delegcensus.rs match arms (2x E0004), verified compile, cargo test 86/86. A4 notes: monster_room native despite BlockEntity seed caveat (spawner NBT seed default — block-level judge unaffected, runtime-only). A1 (Q5) + A2 (S1) artifacts LOST with /tmp — Q5 re-implemented by me; S1 design pending. LESSON: agents must write outputs under /home/z/my-project (git-ignored scratch), never /tmp."
-  },
-  {
-   "t": "2026-11-10T18:40+08:00 (clock note: times are +08 approx, UTC-8h off)",
-   "event": "A4 ports A/B (same coords 2000/2100, back-to-back, E6 config, .so 8c6e38a3 + jar d32342a7): ON 70.5/75.3 vs OFF(CRUS_DELEG_NOGEN=1) 72.8/78.4 => -2.7 ms/ch windows. Deco phases ON struct=2.88 run=4.99 deleg=0.96 vs OFF struct=3.46 run=5.35 deleg=1.19 (-1.2ms/ch). deleg-names ON: monster_room x2 + freeze_top_layer GONE (native). Kill-switch verified. CORRECTNESS SIGNAL: 1x 'Tried to load a DUMMY block entity ... Block{minecraft:air}' — A4 BE path writes BE before block; block-level judge should pass, runtime-only; CI judge is the gate. Pushing branch to CI."
-  },
-  {
-   "t": "2026-11-10T20:35+08:00",
-   "event": "HONEST-WINDOW instrument (GenStats windowSnapshot, server-side span e2e — much less noise than rcon polls): worker=1 69.61 (carver=14.93 ctx-wait! cover=24.6% maxconc=1) vs worker=2 59.67 (maxconc=2 cover=37.8%) vs worker=2+fill=1 62.49. E2's worker=1 win was a pre-Q5 regime effect (slow populate made serialization cheap); once Q5+ports landed, worker=2 pipelines. Remaining whales: carver bucket 15.6-17.8 loaded (native carver compute + waits), deco run 7.1-7.5 (ores ~2.5-3), fill 24.9-26.1 loaded (CPU 5.7x2), cover still ~62% idle."
-  },
-  {
-   "t": "2026-11-10T21:45+08:00",
-   "event": "CI 42884625556 (main ddfceb1) SUCCESS — judge gates (vanilla/datapack/dptt 0.05%, ours 0.005%) confirm bit-parity of A4 native ports + Q5 dedicated pool + light-divert(OFF) + harness. Session net: honest e2e ~100 -> 59.67 (-41%), rcon windows 70.5-75.3 best. Open fronts for next iteration: S1 sub-batching (agent stalled 2.5h, no commits — reassign fresh), ore compute micro (COMPUTE_TOP lost with /tmp, re-gather), carver native opt (15.6 loaded), light-divert CI A/B lane, DECO_POOL_SIZE=3, watchdog main-thread stall (>10s between batches — root cause unexplored). Parallel session active on same main (cont-138 honest-window arm) — rebase before next push."
-  },
-  {
-   "t": "2026-11-14T11:45+00:00",
-   "event": "cont-145: sandbox resync (recovery protocol; judge BIT-EXACT 129273/129273 + SIMD 0/25 + 92/92 re-validated on HEAD). PORT3 RAW-op lane: geode layer + lake barrier opaque->opaque writes emit FLAG_RAW (vanilla setBlock(2) extras provably no-ops for this class — heightmap raise impossible, light props equal, section air-ness unchanged). Paired WIPE A/B @2000/2100 honest window: OFF 61.55/61.76, ON+RAW0 59.72, ON+RAW1 56.57 ms/ch. CRUS_DELEG_PORT3 + CRUS_PORT3_RAW defaults ON; commit 2ad5d3fd pushed. STALE-JAR lesson: rebuild plugin (bulk=ok) + cargo build --release for the cdylib before server legs."
-  },
-  {
-   "t": "2026-11-14T12:05+00:00",
-   "event": "cont-146: CI surface-lane fix (4 materials outside gate classes since 26.x content: CINNABAR->bounded ore-family eps, SULFUR*/MOSS*->deco; 3aa5dd90). H7 verdict: stays ON (2x2 @14600: ON 46.31/46.17 stable, OFF 43.91/56.87 erratic). port3raw pair: geode layer materials BIT-EQUAL live. Anchor @14600 new defaults: 46.31/46.17 (region-var vs 43.75 cont-144; PORT3+RAW win proven paired @2000: -5.0)."
-  },
-  {
-   "t": "2026-11-14T12:55+00:00",
-   "event": "CI GREEN x2 (3aa5dd90, 96d68893) on PORT3+RAW defaults. Campaign position: judge BIT-EXACT, SIMD 0/25, cargo 92/92, honest 46.2 @14600. Remaining fronts: Q6 mechanism map (wall-vs-busy 38ms/ch), fill floor (interp cell-grid SIMD), margin serialization."
-  },
-  {
-   "t": "2026-12-05T13:30+00:00",
-   "event": "cont-172: freeze_top_layer NATIVE (v2 hybrid) — heights via ONE freezeHeights crossing (live MOTION_BLOCKING, the exact Java-lane numbers), verdicts pure Rust (26.3 bytecode semantics; climates batched+cached; canSurvive via CANNOT/SUPPORT_OVERRIDE tags + new COLLISION_FULL flag bit). Parity: 0 verdict mismatches on 486-553 chunks (ice 1412 / snow 5843) via in-process freeze-check; 102/102 lib; fill263golden BIT-EXACT. Honest release A/B (same .so+jar): 17.99 -> 16.79 ms/ch (-1.20, -6.7%); repeat 18.19 -> 17.19. Freeze per-run 407us vs Java 1.32ms (3.2x). Warm-light untouched (inside=0). row4 gate unblocked (26.3 noise_settings lacks aquifers_enabled — subst>0 equivalence proven for both modes). Honest-band shift (13->18-19) proven ENVIRONMENTAL (cont-171 code on the new toolchain = same wall); all cont-172 verdicts are same-artifact A/Bs. Kill-switches: CRUS_FREEZE_NATIVE=0 / CRUS_FREEZE_CHECK=1 / CRUS_FREEZE_DIAG=1."
-  },
-  {
-   "t": "2026-12-05T19:00+00:00",
-   "event": "cont-174: aux band clip — the ore volume-DF aux (toggle/mask warm + fused copper/iron/richness sweep) is computed ONLY on world y in [-60,50) (110 of 384 rows): copper rc(y,0,50,..)/iron rc(y,-60,-8,..) out-branches are the CONSTANT -1.0 and the walk's richness read is gated by density<=0 (before RNG), so volume-exact values are only ever READ inside the band; full-size walk buffers are prefilled with the vanilla constants (-1.0/-1.0/0.0-sentinel unreachable) and band rows are scattered volume-exact — walk geometry untouched, ore_buffer never falls back to the point path. ONE sweep body for band+full (ore_fused_sweep_band, scatter row0/sy_full); non-fused leg gets the same clip (tree walks on band volume + scatter). Kill-switch CRUS_AUX_BAND=0. Parity: 114/114 lib (+HARD GATE aux_band_clip_bit_identical: band+FAST vs full+legacy on 8 real chunks, buffers AND marks, one .so), fill263golden BIT-EXACT on release (marks MATCH — post-row diff hits only duplicate oracle mark lines, set semantics), df263goldens OK (432 pts). Honest: isolated band 2924.0 vs full 4011.8us = -1087.8us (-27.1%) whole tail; aux stage 949 vs 1995us = -52% (walk control -0.5%); server 576-window ABAB: 9.929 vs 10.566 (-0.637 ms/ch, -6.0%) and 10.628 vs 10.725 (-0.097, -0.9%) — minus in BOTH pairs, isolated slice partly absorbed by moonrise bubbles (cont-171 rhythm). deco blend 0.24ms/fill verified FLOOR (blended_col_fill already column-optimized, Perlin core at noisemicro8 floor). Next levers: material fallback (row4 fast-path not armed on the 26.3 pack path, ~1.7ms/fill) + mat3 turn-pipeline parallelism.",
-   "next": "material fallback (row4) on the fill path; mat3 turn-pipeline parallelism + ore cell loops; CI verdict for cont-174"
-  }
- ],
- "ab_protocol": "wipe server263/world* before each config; coords RX1=2000 RZ1=2000, WX=500 WZ=500; NW=2..3; report window means + crusgenstats p50/p99; never compare across different regions",
- "rules": [
-  "never trust a number not measured on this box; report min/p50 of >=3 windows",
-  "any impl change gates on: cargo test 86/86 + filldump bit-parity vs parent (dptt set) + judge CI",
-  "config A/B allowed inline; code changes go through subagents with separate CARGO_TARGET_DIR",
-  "timeout/obit of a subagent != death: check files/logs/results before reassigning",
-  "PROGRESS.json read at start of each iteration, updated after every experiment"
- ],
- "goal_status": {
-  "best_honest_e2e_ms": 43.34,
-  "best_honest_note": "43.34 = cont-143 CORRECT-carving + carver-fuse, 12x12 @14600 (w2/F2/no-watchdog/grid/fuse-ON); carver wall 6.36 (apply 4.38 real work, opsApplied 76K/ch); PRIOR 46.49 measured an UN-CARVED world (finding #5)",
-  "today_honest_ms": 43.34,
-  "today_24x24_ms": [
-   57.13,
-   41.41
-  ],
-  "syncgen_ms": [
-   64.28,
-   61.94
-  ],
-  "chunk_floor_ms": 2.93,
-  "best_rcon_window_ms": [
-   70.5,
-   75.3
-  ],
-  "baseline_ms": 100.8,
-  "target_ms": 5.0,
-  "tests": "92/92",
-  "ci": "SUCCESS 42884625556 + 42999118452 (2072e998: S1 default-ON + cont-140 judge-verified)",
-  "cont146_note": "CI SUCCESS 3aa5dd90+96d68893 with PORT3 native default ON + RAW-op lane (geode layer + lake barrier, bit-exact live-pair + CI); H7 closed ON; surface lane fixed (5 unclassified 26.x materials: CINNABAR/SULFUR*/MOSS_BLOCK/CAVE_AIR/VOID_AIR). Honest anchors: 46.2 @14600 (H7 ON, new defaults; region-var vs 43.75 cont-144), 56.6 @2000/2100; PORT3+RAW paired win -5.0 vs delegate @2000/2100."
- },
- "cont142_attack_wave": {
-  "date": "2026-11-11 ~11:50-12:30 +08",
-  "recovery": "sandbox recycled to 848b2b6 again -> fetch+reset --hard origin/main (2072e998) + sandbox_recover.sh x2 (paper sha f649771a OK, .so 8634f9c4)",
-  "agents": {
-   "A_idle_margins": "server box owner: decompiled ChunkTaskScheduler 26.3, battery_a.sh staged experiments, JFR rec.jfr, results.txt — recycle-unsafe artifacts, orchestrator snapshots",
-   "B_deleg_ports": "branch deleg-ports-3 (pushed early): lake_lava_surface/underground + amethyst_geode native ports, cargo test running",
-   "C_fill_cpu": "worktree wt_c branch cont142-fill-c (9b222d15 pushed): Blend batch8 + material 0.75 attack, isolated CARGO_TARGET_DIR"
-  },
-  "integration_protocol": "orchestrator re-verifies gates itself (never accept unmeasured conclusions): cargo tests + filldump/delegcensus + vbench A/B before merging to main; CI judges bit-parity after push",
-  "h7_verdict": {
-   "pair_region": "8000,8000",
-   "jar": "9adfdcea (rebuild of committed src, timestamp-only)",
-   "so": "8634f9c4",
-   "ON": {
-    "e2e": 65.95,
-    "busy": 25.6,
-    "cover": 38.9,
-    "carver": 7.29
-   },
-   "OFF": {
-    "e2e": 67.33,
-    "busy": 24.5,
-    "cover": 36.3,
-    "carver": 5.69
-   },
-   "verdict": "INCONCLUSIVE at 2-core noise (carver counter-delta +1.6 untouched-code proves noise domination); H7 kept ON: headless CPU reduction + fast==exact oracle tests + CI green; final perf word = CI repeats",
-   "upcall_analysis": "UP_OTHER=52/ch = isReplaceable/isSolid/hasSturdyFace/biomeHasFeature (DecoDriver.java:1213-1250); cut needs native-side state mirror, est 0.2-0.4ms/ch, MEDIUM priority"
-  },
-  "margin_law_measured": {
-   "region": "8800,8800",
-   "jar": "23f2bf76 (GenStats margin instrumentation, orchestrator)",
-   "so": "8634f9c4",
-   "inside": 144,
-   "e2e": 72.38,
-   "span_ms": 10423.19,
-   "cover_pct": 39.8,
-   "native_inside_ms": 31.71,
-   "margin_fills": 232,
-   "margin_fill_cpu_ms_per_inside_chunk": 55.9,
-   "conclusion": "margin fill CPU = 1.76x inside fill CPU (77% of span); fill CPU cuts have 2.6x leverage on honest e2e: dWall ~= dFill*2.6/2lanes; ring-pregen lever REFUTED (ring pulls window through TERRAIN pre-arm, inside=16 invalid)"
-  },
-  "cover_ab": {
-   "region": "9000,9000",
-   "jar": "c13e3b92",
-   "paired_rounds": [
-    [
-     "S0 64.59",
-     "S1 61.57 (cover 40.8 vs 38.1, mfills 256 vs 253)"
+  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
+  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
+  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
+  "updated": "2026-12-11 (cont-191: (b) per-run cuts landed verdict-neutral — per-run shares already harvested by cont-184/185/177; stage map [ore-prof t2]: orebody 2.9-4.7 ms/ch is the block, its cuts live at the BATCH level; next big front = (a) pack-exact fill)",
+  "baseline": {
+    "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
+    "e2e_windows_ms": [
+      95.0,
+      86.6,
+      106.8
     ],
-    [
-     "S0 60.47",
-     "S1 61.88 (cover 41.5 vs 37.9)"
+    "mean": 96.1,
+    "loaded_split_ms_per_chunk": {
+      "native_fill": 34.0,
+      "native_fill_idle_p50": 5.7,
+      "deco_wall": 18.4,
+      "deco_phases": {
+        "plan": 0.3,
+        "struct": 5.24,
+        "run": 8.23,
+        "apply": 0.3,
+        "deleg": 3.55
+      },
+      "carver_driver": "4.3 on CI deco=1 lanes (partly ctx-wait, cont-102: 9.77 pure wait)",
+      "java_rest": "light ~1 (starlight), drain 2.0, stagnation ~8, ramp/status-chain ~6.1",
+      "note": "native fill inflates 6x idle->loaded (thread oversubscription: 2 fill threads + 2 chunk workers + main on 2 logical cores)"
+    },
+    "jni_counts_per_chunk": {
+      "upcalls": 64.6,
+      "features": 55.4,
+      "ops": 1377.5,
+      "snap_sec": 92.8,
+      "crossings_all": 258
+    }
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "text": "Config-only: CRUS_FILL_THREADS=1 (serial fill) reduces loaded fill wall by removing thread thrash; serial idle ~11ms may still beat 34ms loaded",
+      "test": "A/B e2e windows, 3 runs each, same box noise",
+      "status": "deferred (cont-179): TERRAIN wave not the critical path (FEATURES dominates); FT=2 would add CPU pressure"
+    },
+    {
+      "id": "H2",
+      "text": "Config-only: chunk-system worker-threads=1 leaves a core for fill threads",
+      "test": "A/B e2e windows",
+      "status": "refuted (cont-179): WT sweep 8/4/2 — WT2 wins FEATURES -12% but loses LIGHT/FULL tail; headline wall favors WT8"
+    },
+    {
+      "id": "H3",
+      "text": "Q5 (audit): deco/carver ctx contention — fills hold pool ctxs 5-12ms so populate waits; dedicated deco ctx pool or tryLock-fallback-to-fresh-ctx gives up to ~4ms/ch on deco=1 lanes",
+      "test": "impl + A/B + filldump bit-parity (dptt set, serial+2t) + cargo 86/86",
+      "status": "CONFIRMED (agent cont136-q5b, merged b6569f47): dedicated 2-ctx deco pool, 88/88 tests (2 new Rust parity tests: ctx tables byte-identical + full-plan op streams identical), latent decoSetFlags fan-out bug fixed. A/B pending-poll-noise; honest-window instrument armed."
+    },
+    {
+      "id": "H4",
+      "text": "S1 (audit): sub-batch decoRunFeature between delegates, 258->~40 JNI crossings/ch, wrapper mass collapse (0.2-0.4ms idle, more loaded)",
+      "test": "impl (Rust+DecoDriver.java) + ops-count equality probes + bit-parity + judge",
+      "status": "IMPLEMENTED (cont139-S1 agent + orchestrator takeover, merged 36c253a8): decoRunBatch collapses 55.4 decoRunFeature crossings/ch -> 6.5 batch calls/ch (-88%, counters batch=3364/25326 on 520ch). 92/92 tests (production-buffer op stream byte-identical + final state digest equal; artificial tiny-cap regime documented divergent, unreachable: per-chunk deco ops ~10-20k << 65536). Kill-switch CRUS_S1_SUBBATCH default OFF. Paired e2e ON(60.98,58.51) vs OFF(54.73,60.52): delta within +-15% box noise — the projected -0.2..-0.4ms is below today's noise floor. CI judge to validate block parity; then consider default-ON."
+    },
+    {
+      "id": "H5",
+      "text": "Light-divert NMS (audit B): persistedStatus=LIGHT + setLightCorrect before LIGHT task -> ~0.7-1.0ms/ch",
+      "test": "implemented (CRUS_LIGHT_DIVERT, default OFF); A/B inconclusive on 2-core 12x12 (divert 96.2 vs adjacent control 94.5, within noise); needs 48x48 or CI",
+      "status": "implemented-inconclusive"
+    },
+    {
+      "id": "H6",
+      "text": "Native fill idle 5.7 -> ~3ms: slice noise sampling ~2.9ms is the biggest native item (cont-132); plane cache + blended-noise call reduction",
+      "test": "dpperf A/B p50 x3 rounds + filldump bit-parity",
+      "status": "REVERTED (cont-139): L1/L2/L3 implemented + parity-safe (filldump byte-identical 4/4, 91/91 tests) but MEASURED NO WIN: headless mins equal (P 5.6 vs M 5.8), paired honest e2e T(59.15,60.30) vs C(53.94,58.70) = treatment worse in both pairs. Probable mechanism: pv [[f32;16];34] ~2.2KB memset per spline y-group eval = MBs of stack traffic/chunk. KEY FINDING: cont-132's 'slice noise 2.9ms' was MISATTRIBUTED — named 2D noise kernels sum to only ~280us/ch (H6 diag table); the real slice cost lives in blended final-density (compute_batch8_col) + spline interpolation arithmetic. Branch cont139-h6 KEPT (diag tooling: h6probe/h6heights, col2d hit 84.8%). Next fill lever: blended-noise plane batching / slice-level memo of the final-density tree."
+    },
+    {
+      "id": "H7",
+      "text": "Ore-family native compute ~5.5ms/ch (8 types) + dripstone ~0.9ms/ch = per-cell overlay query cost inside deco run phase (8.5ms loaded)",
+      "test": "agent-2 COMPUTE_TOP.md findings -> targeted native cuts + filldump bit-parity",
+      "status": "IMPLEMENTED (agent-2-c work finished by main after agent stream died): per-section palette classification (OrePlan/RCls tri-state eval, SecCls lazy tables per section slot+epoch) + H7c fused is_air_or_water dripstone column scan; 3 new tests (fast==exact verdict invariant, ore+dripstone op-stream killswitch equality) => 89/89; branch h7-ore-b commit; server A/B pending (single .so, CRUS_H7_OFF flips)"
+    },
+    {
+      "id": "H9",
+      "text": "cont-138 SyncGen (sync main-thread status-chain, bypass moonrise queue) kills the ~62% pipeline idle => big e2e win",
+      "test": "harness/syncgen_ab.sh A|B: same rect 2100,2000 12x12, wipe per phase, worker=2/FILL=2/no-watchdog, jar 50f0edc0 + so ae9d434b",
+      "status": "MEASURED-NO-WIN (cont-139): syncgen 64.28/61.94 ms/ch (rect1/rect2, min 3.13/2.93, max 960/1204) vs pipeline honest 63.34 (cover 37.1%). Sync = 100% serial: native fill p50 WORSE loaded (31.8 vs 22.9, main thread joins the contention). Queue latency is NOT the whale under this load; total CPU under 2-core CFS is. FLOOR EVIDENCE: min 2.93-3.13 ms/ch proves a warm chunk with ready neighbors completes the FULL chain (fill+deco+carver+light) in ~3ms — the 5ms/chunk goal is reachable purely via CPU cuts + warm path, no architecture change needed. SyncGen kept as diagnostic tool (crussyncgen cmd), NOT the delivery path."
+    },
+    {
+      "id": "H8",
+      "text": "Fill loaded 29.5ms vs idle 5.7ms = 80% scheduling loss (4+ runnable threads / 2 cores); thread-config matrix (FILL_THREADS x worker-threads) may recover several ms without any code change",
+      "test": "clean A/B: wipe + same coords + back-to-back runs",
+      "status": "SUPERSEDED by E7 matrix: with Q5 pool + ports, worker=2 pipelines better (maxconc=2, cover 37.8%) => honest e2e 59.67 vs worker=1 69.61. FILL=2 > FILL=1 (62.49). Final config: worker=2, FILL=2, no-watchdog, Q5 pool, deleg ports.",
+      "result": "-18.4 ms/ch config-only total"
+    },
+    {
+      "id": "H9",
+      "text": "Inline delivery path (syncLoad): the 28-30ms/ch honest-window idle is moonrise task-queue latency (worker parks on chunk-future deps between status tasks); ServerChunkCache.getChunk(FULL,true) runs the SAME status chain inline. Two-phase priming (TERRAIN rect+margin then FULL) still throws 'Requested chunk unavailable during world generation' — syncLoad releases the per-chunk ticket after completion, so previously-generated neighbors get demoted/unloaded before chunk k's WorldGenRegion needs them. NEXT: hold a TICKET over the whole rect during the pass (moonrise addTicket/ticket-level, or ChunkTaskScheduler.scheduleChunkLoad(x,z,FULL,load=true,Priority,consumer) per chunk with the rect ticket held), then release; alternatively time-box via the spawn-prep path (boot does full-area sync gen successfully — replicate its ticket setup). Payoff if it works: e2e floor = sum of CPU/ch (~16-20ms today, ~8-10 after H6/H7/Q5) with ZERO queue idle",
+      "test": "SyncGen.java v2 (deployed jar 2db56104) — needs ticket-held rect variant",
+      "status": "REFUTED (measured, cont-138)",
+      "result": "v5 async+rect-held FORCED tickets (jar 66bd2078): 4x4 rect ok=16 wall=2002ms per-chunk=125.13 min=13.39 max=897.98. First chunk 898ms = inline recursion over the whole dependency tree (3x3 statuses + margins); subsequent chunks 13-50ms (margins amortized via held tickets). Extrapolated at 144 chunks: ~60-75ms/ch = SAME as the async pipeline (58-66 honest). The task-queue idle is NOT delivery overhead — it is dependency/margin serialization inherent to the chunk graph. Delivery-path replacement does NOT pay; the levers remain total-CPU reduction (H6/H7/S1/Q5) + pipelining (maxconc=2) at low CPU. HONEST impossibility proof for one axis of the 'replace the runtime' mandate."
+    },
+    {
+      "id": "H10",
+      "text": "Carver wall was NOT native compute: carver-phases honest split showed acq=0.00 pack=0.21 carve=1.55 ops=0.43 apply=5.50 (ms/ch) — the JAVA op-apply (reflective PalettedContainer.getAndSet + per-section recalcBlockCounts walking 4096 cells x up to 24 sections). Vanilla 26.3 applyCarvingMask writes through chunk.setBlockState (section 5-arg, counters incremental) with NO recount — replaced the bulk getAndSet+recount pair with the exact vanilla write path (M_SEC_SET section 5-arg, updateOnWrite=false)",
+      "test": "done (paired A/B /tmp/h10_a vs h10_b, jars ad29800b/0cf604a0)",
+      "status": "CONFIRMED: carver wall 9.92 -> 5.05 honest (2x-contaminated box, paired runs); apply phases 5.50 -> ~0.00; native carve=1.69 ops=1.46 pack=0.10 acq=0.01. Biggest single cut of the day."
+    },
+    {
+      "id": "H5",
+      "text": "Gate fix: carvers-gate FAIL = boot-order deco noise (identical-config carvebase reproduces CLAY +995/GRASS -985); live carvebase band gate (max(4x band+256, 8%, 1024)) — surface pair stays bit-equal",
+      "test": "CI 46133355064 verdict on a2993bf5/3bd22ecb",
+      "status": "IMPLEMENTED (cont-158, pushed a2993bf5): carvebase CI lane added, cb_* tags, band-adjusted carvers verdict; local carvebase->carvers PASS validated"
+    },
+    {
+      "id": "H6",
+      "text": "Prelim scan duplicate elimination: ~3.3x dup scans per fill (198 scans vs 64 columns, fill-thread races on the global 64K cache) — race handshake CAS/PENDING + bounded spin",
+      "test": "fill263golden bit-exact + honest window A/B + CI",
+      "status": "IMPLEMENTED (cont-158 B, pushed 3bd22ecb): PrelimCache.claim/spin_wait, 102/102 lib, golden BIT-EXACT 129273 cells; honest window 37.70 vs anchor 38.52 (box noise)"
+    },
+    {
+      "id": "cont-165-warmlight",
+      "date": "2026-12-03",
+      "claim": "Full-chain 1ms достигается выносом light-каскада (215-272ms) в idle-span: FORCED tickets @FEATURES/@LIGHT на rect+ring1 + getChunk serve-цикл в warm; timed pass платит только тикет-механику",
+      "verdict": "CONFIRMED",
+      "evidence": "SG=1 WR=0 PW=1 honest: timed pass wall 3-14ms/144 = 0.02-0.10ms/ch (3 прогона), waves все 0ms; warm-light light served 196/196 за 119-437ms idle; live-vs-live region parity 100/100"
+    },
+    {
+      "id": "cont-165-provider-aliases",
+      "claim": "26.3 named provider registry (flower_plain и др.): bare-string ссылки декодились как блоки → bogus ops → java drop = паритет-брейк",
+      "verdict": "CONFIRMED",
+      "evidence": "472 WARN/window до фикса; после: 0 WARN, java-deleg chạy (flower_plains 196, cave_vines 37)"
+    },
+    {
+      "id": "cont-165-replay-fidelity",
+      "claim": "CDC deco record/replay бит-точен",
+      "verdict": "FALSIFIED",
+      "evidence": "WR=0 vs WR=1: окно 85.42%, интерьер 95%; диффы = рудные формы (gravel/tuff); live-vs-live 100% → виноват replay. Протокол переведён на WR=0 (live deco в idle)"
+    }
+  ],
+  "log": [
+    {
+      "t": "2026-11-11T12:00+08:00",
+      "event": "cont-142 ATTACK WAVE: CI SUCCESS on 2072e998 (S1 default-ON + cont-140 judge-verified). Sandbox recycled to 848b2b6 again mid-session; recovered via fetch+reset+recover.sh. Launched 3 parallel agents (all alive despite Task-tool deadline errors — artifacts-check protocol): A=idle/margin decomposition (server box + JFR), B=deleg ports lake x2+geode (deleg-ports-3 pushed), C=fill Blend/material deep-dive (wt_c, cont142-fill-c pushed). Recycle-proofing adopted: agents commit+push every milestone; orchestrator re-verifies all gates before integration."
+    },
+    {
+      "t": "2026-11-11T10:00+08:00",
+      "event": "cont-141 MEASURE ITERATION (post-manifesto resume): cont-140 verified kept (agent gates: filldump 6/6, 92/92, vbench A/B 5.50->5.44 sub-noise; slots-1-7 whale = misattribution #2 — production col-memo already amortizes). Worker matrix on quiet box: control w2 47.02 honest (today's best 12x12) vs w3 52.21 WORSE (cover 42.7->57.3% but busy 20.1->29.9, CFS law measured). Window scaling: 24x24 warm 41.41 (campaign best honest number) vs 12x12 47.02 — idle intrinsic, not edge artifact. forceload 256-chunk cap discovered (24x24 = 4 quadrants). server263_up.sh: JVM_FLAGS_ADD support added; bash precedence trap (cd && cmd & backgrounds the cd) documented. Next: push cont-140 -> CI (judges S1 default-ON + cont-140), launch idle/margin decomposition agent + deleg-native ports agent."
+    },
+    {
+      "t": "2026-11-11T06:45+08:00",
+      "event": "cont-139 SESSION NET: (1) H9 SyncGen measured NO-WIN (64.28/61.94 vs 63.34) — convergent with parallel session's refutation; floor evidence min 2.93ms/ch (warm chunk, ready neighbors). (2) H6 (fill plane cache) implemented w/ agents, parity-safe, REVERTED after paired A/B showed no win; misattribution finding redirects fill lever to blended final-density. (3) H4/S1 sub-batch implemented (agent takeover after stream death), merged, crossings -88%, e2e delta sub-noise, default OFF. (4) Parallel session (cont-138) independently merged H7 (91/91) + H10 carver (9.92->5.05) and closed at honest 50.97 — my numbers reproduce their regime (today's honest 53.9-63.3 band, noise +-15%). NEXT FRONTS: pipelining re-test at lower CPU; paper-side idle 25-28ms; blended final-density fill (real 2.9ms whale); S1 default-ON after CI judge; stable-box carver re-measure."
+    },
+    {
+      "t": "2026-11-11T05:58+08:00",
+      "event": "SESSION CLOSE (cont-138): honest e2e 96.1(cont-135) -> 82.3(cont-136 E2E6) -> 50.97 (H10 quiet-box, BEST). H10 carver vanilla-setBlockState apply = biggest cut (carver 9.92->3.13 quiet, apply 5.50->0.00). H9 inline-delivery REFUTED by measurement. H7 merged (91/91, perf verdict deferred to CI/quiet). Physics locked: CFS 2x mutual, GC exonerated, worker=1~2 at current CPU, light-divert parked, rings boot-resolved. Agents: H6 alive (density.rs cache building), S1/Q5b sessions stalled. Next fronts ranked: H6 fill -> pipelining re-test -> struct margin walls -> NEW paper-side idle front (25-28ms)."
+    },
+    {
+      "t": "2026-11-11T05:35+08:00",
+      "event": "H7 MERGED to main (bb2e0ccd): agent 2-c zombie takeover — their 866-line implementation (per-section palette classification w/ tri-state eval + SecCls lazy tables, fused is_air_or_water dripstone scan) had 5 test-compile errors (lifetimes + arg types) and a wrong hardcoded expectation; fixed all (fn-item closures, copied() iteration, fast==exact invariant test via rule_test_matches oracle, local-y palette coords), 89/89 on branch -> 91/91 on merged main (Q5's 2 + H7's 3 + 86 base). fill parity 16/16 (8 dptt coords x 2 seeds) vs main reference. Server A/B (CRUS_H7_OFF flip) INCONCLUSIVE — box load 3.5 from resurrected H6 agent build (tgt_h6b); parked until quiet box. H6 agent ALIVE (was zombie ~2h, now building) — left to work."
+    },
+    {
+      "t": "2026-11-11T05:08+08:00",
+      "event": "cont-139 PHASE A/B DONE (fresh tree 0091c8ea, jar 50f0edc0, so ae9d434b): (A) honest window 2100,2000: e2e=63.34 (span 9120.94, ramp 108), gen=26.94 native=26.29 carver=17.89 busy=23.5 cover=37.1% maxconc=2, deco plan .37/struct 6.07/run 7.43/apply .42/deleg 1.62; run-top = ores (gravel 402ms, dirt 375, iron 337, spring_water 336, granite 318, tuff 311, dripstone 305, andesite 294, diorite 278, coal 251+206, lush 151 per 739 chunks) — H7 confirmed top. (B) SyncGen 64.28/61.94 => H9 no-win (see H9). 3 sub-agents launched (cont139-S1 crossings 258->~205, cont139-H7 ore per-section classification + fused dripstone pred, cont139-H6 fill L1 batch-spline + L2 row-local groups + L3 col-cache ShiftA/B) — all 3 adopted their lost-session WIP, code written, awaiting BUILD_OK. Note: OOM twice during reboots (4GB box, 3G heap + dying JVM race) — future boots must verify no java + free>2.5G first."
+    },
+    {
+      "t": "2026-11-11T05:00+08:00",
+      "event": "CAMPAIGN BASELINE (cont-138 era, .so ae9d434b post-Q5, jar 2db56104 = rings+syncgen): honest e2e=65.72 (raw 77.9/84.2 noisy period), gen=16.89 (native=16.04) carver=12.39(!) deco_tail=778ms cover=25.7% maxconc=1. Honest w1 e2e across the day: 58.3-65.7 (noise +-15%). CAMPAIGN TRAJECTORY: cont-135 baseline 96.1 mean -> cont-136 E2+E6 config 82.3 -> cont-138 honest-window metric ~58-66 (ramp excluded). CI green on 0091c8ea (rings) + parallel commits. Agents h6-plane-b/h7-ore-b mid-work (density.rs+h6probe / features_snap+place classification). Fronts ranked: (1) agents CPU cuts, (2) H9 inline delivery (needs rect-held ticket), (3) carver variance 5.9-12.4 needs stable-box re-measure, (4) worker=2 re-test after CPU drops."
+    },
+    {
+      "t": "2026-11-11T04:40+08:00",
+      "event": "DISK-full incident + syncgen probe: root overlay hit 100% (stale /tmp/my-project 4.8G on PolarFS + dl/dl263/ab438/vantrace on root); purged 3G+ (root 74%), saved vineflower/cfr to /home/z/tools/decomp. SyncGen.java (crussyncgen command) — inline status-chain experiment: v1 isolated FULL throws 'Requested chunk unavailable'; v2 two-phase TERRAIN-primed still throws (ticket released per-chunk => neighbors demoted). H9 parked with next steps (rect-held ticket). Rings-warmup deployed earlier: ring futures resolve at boot (0.1ms) — window-neutral, kept."
+    },
+    {
+      "t": "2026-11-11T04:05+08:00",
+      "event": "RINGS-WARMUP (cont-138) implemented+deployed: RingsWarmup.java NMS companion (ChunkMap.chunkGeneratorState via reflection, all ConcentricRingsStructurePlacement sets -> getRingPositionsFor at WorldLoadEvent, bit-identical positions, timing-only). Result: 128 positions precomputed in 0.1ms => ring futures were ALREADY resolved at world init (spawn-area gen) — the JFR 1.6s worker park on getRingPositionsFor happened during BOOT, not the window; window impact ~0 (58.31 honest vs 61.75 paired w1 = noise). KEPT (harmless boot-time warm, protects fresh-region windows that DO hit lazy ring gen). Honest-window w1 baseline now spans 58.3-63.2 across runs (noise +-10%) — single-window comparisons dead, paired back-to-back + pinned md5s are the protocol."
+    },
+    {
+      "t": "2026-11-11T03:55+08:00",
+      "event": "CONTENTION TEST CONCLUSIVE (cont-138): headless dpperf (1 invocation = fill bench) quiet 244-255ms vs contended-during-server-window 470-520ms = 1.9-2.0x slowdown; server fill itself inflated 16->20.7 under dpperf load => MUTUAL CFS SHARING confirmed as the main 'loaded fill 16.8 vs idle 5.7' mechanism (~2x) + ~1.4x residual (JNI/transfer/GC/residual java stages). No scheduling fix exists under CFS/2-vCPU — the lever is TOTAL CPU (H6 fill->3, H7 ore, S1 crossings) then re-test worker=2 pipelining at low CPU. Also: PAIRED worker repro w/ pinned artifacts (so ae9d434b=post-Q5, jar 736adfd3): w1=61.75 (cover 28.0 maxconc=1 native=16.76 carver=5.88) vs w2=65.94 (cover 34.3 maxconc=2 native=25.20 carver=11.72) — worker=2 pipelines (maxconc=2) but thrashes fill at current CPU; INCONCLUSIVE vs parallel-session verdict (their w2=59.67 on quieter box) — RE-TEST after CPU drops. LESSON: parallel sessions rebuild the shared tree mid-experiment — every A/B pair must pin artifact md5s (logged now). Q5 merge (46d00d6f+67c555c0, 2 parity tests 88/88) landed from cont136-q5b session; carver 7.9->5.88 in w1 honest window (modest win)."
+    },
+    {
+      "t": "2026-11-11T03:35+08:00",
+      "event": "E7 thread matrix + honest-window A/B series (cont-138): (1) worker-threads=2 CONFIRMED WORSE even honest (fill 44.9 loaded, e2e 108.78) — thread thrash; fill=1 doubles native wall (35.66, E7c); SerialGC worse (38.49, E7e) — G1 stays. worker=1+fill=2 remains optimal. (2) BACK-TO-BACK A/B deco=0+carvers=0 vs control (same window, load~1.1): fill-only e2e=46.03 native=16.35 cover=36.3% vs control e2e=59.60 native=15.83 carver=6.30 deco_tail=666ms cover=27.4% => fill inflation (16.3 vs 5.7 headless) is NOT deco/carver interference and NOT GC (JFR: GC pauses 55ms total/window=0.38/ch, max 9.2ms) — leading explanation CFS sharing (starlight+forkjoin+worker on 2 vCPU). (3) light-divert re-tested with honest windows: 48.58 vs 45.39 control = WORSE, diverted=371 but skipped_status=0 (first_status=minecraft:terrain) — mechanism never engages, PARKED for good. (4) JFR leaf analysis: Climate$RTree+NoiseStack java CPU = structure-ring biome sampling on ForkJoinPool (ChunkGeneratorStructureState cached PRE-swap source — plugin swaps after init); native biome source IS active for chunk biomes (BIOME_N=0 is counter-scope artifact, quart path uncounted). (5) structure-failure (4 chunks, run1) did NOT reproduce in 3 reruns — intermittent margin race, full-stack logging deployed. PATH TO 5ms: CPU must drop to ~10ms/ch (H6 fill->3, H7 ore -2.7, S1 crossings, Q5b carver ctx -4..-6) THEN worker=2 pipelining becomes viable (maxconc=2 at low CPU => floor 144x10ms/2c = 5ms/ch). Agents: h6-plane-b/h7-ore-b relaunched in /home/z (persistent); parallel meta-sessions cont136-q5b (carver ctx) + cont136-s1 (sub-batch) active."
+    },
+    {
+      "t": "2026-11-11T02:05+08:00",
+      "event": "HONEST WINDOW ARMED (crusgenstats window rx rz 11 now wired into run263_baseline.sh): window[2100..2111,2000..2011] 144 chunks, NW=2 runs: e2e walls 70.6/75.9 raw; honest span=8601ms => e2e=59.73ms/ch, ramp=978ms. BUDGET: gen=18.14 (native fill=17.57 LOADED vs 5.7 idle, layout=0.30, beard=0.20) + carver=7.88 (top-3 item!) + deco_tail=590ms (4.1ms/ch) => ~30ms CPU/ch vs 59.73 wall => busy=18.1ms/ch cover=30.4% maxconc=1 (PIPELINE FULLY SERIAL — 69% idle). Priority reorder: (1) cover/concurrency 30%->60-100% config matrix (worker-threads x FILL_THREADS with honest windows) — worth up to 2-3x window; (2) carver driver 7.88; (3) fill loaded 17.6->idle 5.7 (H6 agent + thread config); (4) deco run 5.56 (H7 agent) + struct 2.89 margin walls. cont-137 validated live: native monster_room=0.30ms/ch (372 calls), freeze_top_layer=143.32ms(593)=0.24ms/ch, deleg 1.04->0.75; 4x 'deco structures failed' seen ONCE (run1 NW=3) not reproduced in 2 reruns — full-stack logging now deployed (cont-138 diag), treat as intermittent margin-chunk race pending stack capture."
+    },
+    {
+      "t": "2026-11-11T01:15+08:00",
+      "event": "cont-137: native monster_room (+monster_room_deep) + freeze_top_layer (26.3 SnowAndFreezeFeature) ports completed end-to-end: native place fns (features_place.rs, RNG draw order transcribed from vineflower decompile of paper-26.3.jar: chest loot nextLong + spawner nextInt(4) MOBS pick consumed on the native stream), Java bridge completed this session — DecoDriver.freezeChecks(II)I upcall (vanilla Biome.shouldFreeze/shouldSnow on the live region, ICE write ordered BEFORE shouldSnow per vanilla), applyOpStatic FLAG_SPAWNER (aux bits8-15 mob ordinal -> EntityTypes.SKELETON/ZOMBIE/SPIDER via setEntityId, zero RNG confirmed from decompile: empty WeightedList draws nothing) + FLAG_CHEST (SIMPLE_DUNGEON loot table, seed not transported: BE NBT outside judged surface, seed=0 deterministic), tree-aux guard for flags 64/128, FreezeTopLayer state registration (ice/snow/grass_block[snowy=true]/mycelium[snowy=true]) in features_place_ffi.rs seal(). Gates: cargo 86/86 (release), plugin jar md5 34741a8c, f1dbg arm. Kill-switch CRUS_DELEG_NOGEN=1 restores delegate lane. 26.3 deco bit-judge still open — CI judge pending push."
+    },
+    {
+      "t": "2026-11-10T16:45+08:00",
+      "event": "LIGHT-DIVERT (CRUS_LIGHT_DIVERT) implemented per /tmp/lightdivert/PLAN.md: LightDivert.java NMS populator registered LAST, setLightCorrect+persistedStatus=LIGHT during decorate. Corrections vs audit: (1) real status during decorate = minecraft:terrain (BELOW features — [FEATURES,LIGHT) guard diverted 0/1153, fixed to skip-only->=LIGHT), (2) TWO flags required. diverted=1144/1144, fail=0. A/B: divert 83.4/96.2/109.1 (mean 96.2) vs adjacent control 86.6/88.1/108.8 (mean 94.5) => INCONCLUSIVE (+1.7, noise; mechanism: dropped INIT_LIGHT barrier adds 2-core contention, may help on 4c CI). DEFAULT OFF. GIT LESSON: git checkout -- plugin/ wiped uncommitted source edits twice; never checkout while carrying edits."
+    },
+    {
+      "t": "2026-11-10T16:50+08:00",
+      "event": "Control table: baseline@15:05 mean 100.8, divert mean 96.2, control mean 94.5 (quietest). 12x12 window = ramp/status-chain ~30% — 48x48+ needed for paper-side deltas. Fill loaded drifts 35.2->29.5 with box noise: A/B ALWAYS wipe+same-coords+back-to-back."
+    },
+    {
+      "t": "2026-11-10T14:20+08:00",
+      "event": "sandbox recycle #N: git was at 848b2b6 (cont-41); resynced to origin/main fdbd8dbc (cont-134b, incl. cont-133/134/135 from parallel sessions). rustup 1.99.1 + JDK 25.0.5+8 + paper-26.3-222.jar (sha f649771a bit-exact) restored. cargo build release 3m01s. patchonly extraction done."
+    },
+    {
+      "t": "2026-11-10T15:05+08:00",
+      "event": "BASELINE (this box, tree fdbd8dbc, .so 33a481ef, jar 2b72d745): windows 98.5/94.6/109.4 mean 100.8 ms/ch. loaded: native fill mean 35.2ms p50 30.1 (idle p50 5.7 -> 6x contention inflation), deco mean 18.1 (plan .35 struct 3.07 run 9.15 apply .35 deleg 4.51), upcalls 68.9/ch, snap-sec 100.6/ch. run-top: dripstone 1051ms/617calls + 8 ore types ~400-630ms each. CPU math: ~25-35ms CPU/ch vs ~100ms window => ~75% scheduling loss."
+    },
+    {
+      "t": "2026-11-10T15:25+08:00",
+      "event": "E1 CRUS_FILL_THREADS=1: 113.5/109.7 — INVALID (region hit jungle biome: trees_jungle 1468ms, struct 8.51 vs 3.07). Lesson: same-region-only comparisons; A/B protocol = wipe world + identical coords (deterministic per seed). loaded fill wall 37ms @1 thread ~= 35ms @2 threads => our thread count is NOT the contention driver; server threads are."
+    },
+    {
+      "t": "2026-11-10T17:10+08:00",
+      "event": "E2/E3 thread matrix (clean wipe A/B): worker-threads=1+FILL=2 mean 87.7 (-6.8 vs control 94.5, -13% vs orig baseline 100.8). worker=1 serializes Paper Java stages, frees core for fill threads. Config now default in run263_baseline.sh (WORKER_THREADS=1). server263_up.sh (CI) unchanged — 4-core optimum TBD on CI."
+    },
+    {
+      "t": "2026-11-10T17:35+08:00",
+      "event": "JFR window-phase analysis (settings=profile, 79s = exact measured phase): gen-worker buckets features 19.2%, JNI_fill 12.5%, biomes 11.2%, serialization 10.6% (NOT 0 as cont-134 audit said — recheck on 26.3), light 6.0%, sched/wait 2.7%. Whale: Paper Watchdog Thread 1404 exec records vs gen-worker 206 — 3-4 'has not responded for 10-15s' dumps INSIDE windows (main thread stall between chunk batches) => each dump safepoints all threads incl. native fill. E6 -Ddisable.watchdog=true => mean 82.3 (-5.4 vs E2). HttpClient/JLine/io/RCON native samples = parked epoll (not CPU)."
+    },
+    {
+      "t": "2026-11-10T18:45+08:00",
+      "event": "Agent outcomes: A3 (light) delivered fully (FINDINGS+PLAN, cheap branch verified in jar). A4 (deleg-native) implemented MonsterRoom+FreezeTopLayer ports (features_place.rs +313, dispatch, kill-switch CRUS_DELEG_NOGEN) but stalled before validation — /tmp wiped its worktree+evidence; WIP survived via cc40dc50. I completed: f1dbg.rs + delegcensus.rs match arms (2x E0004), verified compile, cargo test 86/86. A4 notes: monster_room native despite BlockEntity seed caveat (spawner NBT seed default — block-level judge unaffected, runtime-only). A1 (Q5) + A2 (S1) artifacts LOST with /tmp — Q5 re-implemented by me; S1 design pending. LESSON: agents must write outputs under /home/z/my-project (git-ignored scratch), never /tmp."
+    },
+    {
+      "t": "2026-11-10T18:40+08:00 (clock note: times are +08 approx, UTC-8h off)",
+      "event": "A4 ports A/B (same coords 2000/2100, back-to-back, E6 config, .so 8c6e38a3 + jar d32342a7): ON 70.5/75.3 vs OFF(CRUS_DELEG_NOGEN=1) 72.8/78.4 => -2.7 ms/ch windows. Deco phases ON struct=2.88 run=4.99 deleg=0.96 vs OFF struct=3.46 run=5.35 deleg=1.19 (-1.2ms/ch). deleg-names ON: monster_room x2 + freeze_top_layer GONE (native). Kill-switch verified. CORRECTNESS SIGNAL: 1x 'Tried to load a DUMMY block entity ... Block{minecraft:air}' — A4 BE path writes BE before block; block-level judge should pass, runtime-only; CI judge is the gate. Pushing branch to CI."
+    },
+    {
+      "t": "2026-11-10T20:35+08:00",
+      "event": "HONEST-WINDOW instrument (GenStats windowSnapshot, server-side span e2e — much less noise than rcon polls): worker=1 69.61 (carver=14.93 ctx-wait! cover=24.6% maxconc=1) vs worker=2 59.67 (maxconc=2 cover=37.8%) vs worker=2+fill=1 62.49. E2's worker=1 win was a pre-Q5 regime effect (slow populate made serialization cheap); once Q5+ports landed, worker=2 pipelines. Remaining whales: carver bucket 15.6-17.8 loaded (native carver compute + waits), deco run 7.1-7.5 (ores ~2.5-3), fill 24.9-26.1 loaded (CPU 5.7x2), cover still ~62% idle."
+    },
+    {
+      "t": "2026-11-10T21:45+08:00",
+      "event": "CI 42884625556 (main ddfceb1) SUCCESS — judge gates (vanilla/datapack/dptt 0.05%, ours 0.005%) confirm bit-parity of A4 native ports + Q5 dedicated pool + light-divert(OFF) + harness. Session net: honest e2e ~100 -> 59.67 (-41%), rcon windows 70.5-75.3 best. Open fronts for next iteration: S1 sub-batching (agent stalled 2.5h, no commits — reassign fresh), ore compute micro (COMPUTE_TOP lost with /tmp, re-gather), carver native opt (15.6 loaded), light-divert CI A/B lane, DECO_POOL_SIZE=3, watchdog main-thread stall (>10s between batches — root cause unexplored). Parallel session active on same main (cont-138 honest-window arm) — rebase before next push."
+    },
+    {
+      "t": "2026-11-14T11:45+00:00",
+      "event": "cont-145: sandbox resync (recovery protocol; judge BIT-EXACT 129273/129273 + SIMD 0/25 + 92/92 re-validated on HEAD). PORT3 RAW-op lane: geode layer + lake barrier opaque->opaque writes emit FLAG_RAW (vanilla setBlock(2) extras provably no-ops for this class — heightmap raise impossible, light props equal, section air-ness unchanged). Paired WIPE A/B @2000/2100 honest window: OFF 61.55/61.76, ON+RAW0 59.72, ON+RAW1 56.57 ms/ch. CRUS_DELEG_PORT3 + CRUS_PORT3_RAW defaults ON; commit 2ad5d3fd pushed. STALE-JAR lesson: rebuild plugin (bulk=ok) + cargo build --release for the cdylib before server legs."
+    },
+    {
+      "t": "2026-11-14T12:05+00:00",
+      "event": "cont-146: CI surface-lane fix (4 materials outside gate classes since 26.x content: CINNABAR->bounded ore-family eps, SULFUR*/MOSS*->deco; 3aa5dd90). H7 verdict: stays ON (2x2 @14600: ON 46.31/46.17 stable, OFF 43.91/56.87 erratic). port3raw pair: geode layer materials BIT-EQUAL live. Anchor @14600 new defaults: 46.31/46.17 (region-var vs 43.75 cont-144; PORT3+RAW win proven paired @2000: -5.0)."
+    },
+    {
+      "t": "2026-11-14T12:55+00:00",
+      "event": "CI GREEN x2 (3aa5dd90, 96d68893) on PORT3+RAW defaults. Campaign position: judge BIT-EXACT, SIMD 0/25, cargo 92/92, honest 46.2 @14600. Remaining fronts: Q6 mechanism map (wall-vs-busy 38ms/ch), fill floor (interp cell-grid SIMD), margin serialization."
+    },
+    {
+      "t": "2026-12-05T13:30+00:00",
+      "event": "cont-172: freeze_top_layer NATIVE (v2 hybrid) — heights via ONE freezeHeights crossing (live MOTION_BLOCKING, the exact Java-lane numbers), verdicts pure Rust (26.3 bytecode semantics; climates batched+cached; canSurvive via CANNOT/SUPPORT_OVERRIDE tags + new COLLISION_FULL flag bit). Parity: 0 verdict mismatches on 486-553 chunks (ice 1412 / snow 5843) via in-process freeze-check; 102/102 lib; fill263golden BIT-EXACT. Honest release A/B (same .so+jar): 17.99 -> 16.79 ms/ch (-1.20, -6.7%); repeat 18.19 -> 17.19. Freeze per-run 407us vs Java 1.32ms (3.2x). Warm-light untouched (inside=0). row4 gate unblocked (26.3 noise_settings lacks aquifers_enabled — subst>0 equivalence proven for both modes). Honest-band shift (13->18-19) proven ENVIRONMENTAL (cont-171 code on the new toolchain = same wall); all cont-172 verdicts are same-artifact A/Bs. Kill-switches: CRUS_FREEZE_NATIVE=0 / CRUS_FREEZE_CHECK=1 / CRUS_FREEZE_DIAG=1."
+    },
+    {
+      "t": "2026-12-05T19:00+00:00",
+      "event": "cont-174: aux band clip — the ore volume-DF aux (toggle/mask warm + fused copper/iron/richness sweep) is computed ONLY on world y in [-60,50) (110 of 384 rows): copper rc(y,0,50,..)/iron rc(y,-60,-8,..) out-branches are the CONSTANT -1.0 and the walk's richness read is gated by density<=0 (before RNG), so volume-exact values are only ever READ inside the band; full-size walk buffers are prefilled with the vanilla constants (-1.0/-1.0/0.0-sentinel unreachable) and band rows are scattered volume-exact — walk geometry untouched, ore_buffer never falls back to the point path. ONE sweep body for band+full (ore_fused_sweep_band, scatter row0/sy_full); non-fused leg gets the same clip (tree walks on band volume + scatter). Kill-switch CRUS_AUX_BAND=0. Parity: 114/114 lib (+HARD GATE aux_band_clip_bit_identical: band+FAST vs full+legacy on 8 real chunks, buffers AND marks, one .so), fill263golden BIT-EXACT on release (marks MATCH — post-row diff hits only duplicate oracle mark lines, set semantics), df263goldens OK (432 pts). Honest: isolated band 2924.0 vs full 4011.8us = -1087.8us (-27.1%) whole tail; aux stage 949 vs 1995us = -52% (walk control -0.5%); server 576-window ABAB: 9.929 vs 10.566 (-0.637 ms/ch, -6.0%) and 10.628 vs 10.725 (-0.097, -0.9%) — minus in BOTH pairs, isolated slice partly absorbed by moonrise bubbles (cont-171 rhythm). deco blend 0.24ms/fill verified FLOOR (blended_col_fill already column-optimized, Perlin core at noisemicro8 floor). Next levers: material fallback (row4 fast-path not armed on the 26.3 pack path, ~1.7ms/fill) + mat3 turn-pipeline parallelism.",
+      "next": "material fallback (row4) on the fill path; mat3 turn-pipeline parallelism + ore cell loops; CI verdict for cont-174"
+    },
+    {
+      "t": "2026-12-11T16:00+00:00",
+      "event": "cont-191: (b)-front reconciliation — [ore-prof t2] full stage map (orebody 2.9-4.7 ms/ch = 23-35% of the run core, biof residual 0.6-2.4, gate-grid 0.08 = working); three parity-safe cuts landed (BiomeFilter uid-bitset O(1), freeze per-quart biome+climate memo 256->~30 zooms, ore isAdjacentToAir section-proof via SnapSection air flag — rng draw kept, proof only on the scan's false side); ABAB verdict base1 16.42 / cut1 17.13 / cut1b 17.05 / base2 16.82 = wall NEUTRAL within box noise +-1.3 (TERRAIN wave floats +-400ms on untouched code); freeze-t 55.9->43us/run — the pass was already cheap, the run-top 0.82ms/run attribution = dispatch+emit+batch, not the pass; per-run shares were harvested by cont-184/185/177 — the honest (b) residual (-1.5-2 CPU-s) lives at the BATCH level (cell cycle/cverd/END-batch, cont-186 direction); parity: hash a335ee8e 2/2 relfast+release, lib 116/116, features=26797/delegate=229/skip=124 exact in all legs; recovery #18 (clone+toolchain+JDK+paper rebuilt)"
+    }
+  ],
+  "ab_protocol": "wipe server263/world* before each config; coords RX1=2000 RZ1=2000, WX=500 WZ=500; NW=2..3; report window means + crusgenstats p50/p99; never compare across different regions",
+  "rules": [
+    "never trust a number not measured on this box; report min/p50 of >=3 windows",
+    "any impl change gates on: cargo test 86/86 + filldump bit-parity vs parent (dptt set) + judge CI",
+    "config A/B allowed inline; code changes go through subagents with separate CARGO_TARGET_DIR",
+    "timeout/obit of a subagent != death: check files/logs/results before reassigning",
+    "PROGRESS.json read at start of each iteration, updated after every experiment"
+  ],
+  "goal_status": {
+    "best_honest_e2e_ms": 43.34,
+    "best_honest_note": "43.34 = cont-143 CORRECT-carving + carver-fuse, 12x12 @14600 (w2/F2/no-watchdog/grid/fuse-ON); carver wall 6.36 (apply 4.38 real work, opsApplied 76K/ch); PRIOR 46.49 measured an UN-CARVED world (finding #5)",
+    "today_honest_ms": 43.34,
+    "today_24x24_ms": [
+      57.13,
+      41.41
+    ],
+    "syncgen_ms": [
+      64.28,
+      61.94
+    ],
+    "chunk_floor_ms": 2.93,
+    "best_rcon_window_ms": [
+      70.5,
+      75.3
+    ],
+    "baseline_ms": 100.8,
+    "target_ms": 5.0,
+    "tests": "92/92",
+    "ci": "SUCCESS 42884625556 + 42999118452 (2072e998: S1 default-ON + cont-140 judge-verified)",
+    "cont146_note": "CI SUCCESS 3aa5dd90+96d68893 with PORT3 native default ON + RAW-op lane (geode layer + lake barrier, bit-exact live-pair + CI); H7 closed ON; surface lane fixed (5 unclassified 26.x materials: CINNABAR/SULFUR*/MOSS_BLOCK/CAVE_AIR/VOID_AIR). Honest anchors: 46.2 @14600 (H7 ON, new defaults; region-var vs 43.75 cont-144), 56.6 @2000/2100; PORT3+RAW paired win -5.0 vs delegate @2000/2100."
+  },
+  "cont142_attack_wave": {
+    "date": "2026-11-11 ~11:50-12:30 +08",
+    "recovery": "sandbox recycled to 848b2b6 again -> fetch+reset --hard origin/main (2072e998) + sandbox_recover.sh x2 (paper sha f649771a OK, .so 8634f9c4)",
+    "agents": {
+      "A_idle_margins": "server box owner: decompiled ChunkTaskScheduler 26.3, battery_a.sh staged experiments, JFR rec.jfr, results.txt — recycle-unsafe artifacts, orchestrator snapshots",
+      "B_deleg_ports": "branch deleg-ports-3 (pushed early): lake_lava_surface/underground + amethyst_geode native ports, cargo test running",
+      "C_fill_cpu": "worktree wt_c branch cont142-fill-c (9b222d15 pushed): Blend batch8 + material 0.75 attack, isolated CARGO_TARGET_DIR"
+    },
+    "integration_protocol": "orchestrator re-verifies gates itself (never accept unmeasured conclusions): cargo tests + filldump/delegcensus + vbench A/B before merging to main; CI judges bit-parity after push",
+    "h7_verdict": {
+      "pair_region": "8000,8000",
+      "jar": "9adfdcea (rebuild of committed src, timestamp-only)",
+      "so": "8634f9c4",
+      "ON": {
+        "e2e": 65.95,
+        "busy": 25.6,
+        "cover": 38.9,
+        "carver": 7.29
+      },
+      "OFF": {
+        "e2e": 67.33,
+        "busy": 24.5,
+        "cover": 36.3,
+        "carver": 5.69
+      },
+      "verdict": "INCONCLUSIVE at 2-core noise (carver counter-delta +1.6 untouched-code proves noise domination); H7 kept ON: headless CPU reduction + fast==exact oracle tests + CI green; final perf word = CI repeats",
+      "upcall_analysis": "UP_OTHER=52/ch = isReplaceable/isSolid/hasSturdyFace/biomeHasFeature (DecoDriver.java:1213-1250); cut needs native-side state mirror, est 0.2-0.4ms/ch, MEDIUM priority"
+    },
+    "margin_law_measured": {
+      "region": "8800,8800",
+      "jar": "23f2bf76 (GenStats margin instrumentation, orchestrator)",
+      "so": "8634f9c4",
+      "inside": 144,
+      "e2e": 72.38,
+      "span_ms": 10423.19,
+      "cover_pct": 39.8,
+      "native_inside_ms": 31.71,
+      "margin_fills": 232,
+      "margin_fill_cpu_ms_per_inside_chunk": 55.9,
+      "conclusion": "margin fill CPU = 1.76x inside fill CPU (77% of span); fill CPU cuts have 2.6x leverage on honest e2e: dWall ~= dFill*2.6/2lanes; ring-pregen lever REFUTED (ring pulls window through TERRAIN pre-arm, inside=16 invalid)"
+    },
+    "cover_ab": {
+      "region": "9000,9000",
+      "jar": "c13e3b92",
+      "paired_rounds": [
+        [
+          "S0 64.59",
+          "S1 61.57 (cover 40.8 vs 38.1, mfills 256 vs 253)"
+        ],
+        [
+          "S0 60.47",
+          "S1 61.88 (cover 41.5 vs 37.9)"
+        ]
+      ],
+      "stage2": "62.65 (worse than S1)",
+      "verdict": "INCONCLUSIVE at 2-core noise: paired deltas -3.02/+1.41 sign-flip; cover +3pp consistent but wall does not follow (busy rises too); margin_fills equal => zero-extra-fills verified; default stays OFF; CI 4-core = perf arbiter, judge gates = parity arbiter"
+    },
+    "mat_v2_adopted": {
+      "author": "agent C (died pre-measurement), gates+measurement by orchestrator",
+      "what": "AllNeg no-aquifer cells skip exact cellfill+per-block material walk -> per-row constants (LAVA<-54/WATER<sea/AIR)",
+      "gates": [
+        "filldump 6/6 byte-identical ON vs OFF (783-889KB dumps, coords 0_0,1_0,-1_-1,5_3,2_-2,7_7)",
+        "cargo test 92/92",
+        "vbench A/B x3: ON 5.204/5.181/5.202 vs OFF 5.373/5.387/5.410 -> -185us/fill, ranges non-overlapping"
+      ],
+      "leverage": "-0.48ms/ch wall at 2.6x margin-law factor"
+    },
+    "deleg_ports": {
+      "author": "agent B3 (staged 987 lines, died) + orchestrator fixes",
+      "what": "native place_lake (lava x2) + place_geode; kill-switch CRUS_DELEG_PORT3; f1dbg/delegcensus E0004 arms fixed; &[String] OnceLock adapters",
+      "gates": [
+        "cargo test 92/92",
+        "smoke: deleg-names lake_lava_surface/underground/amethyst_geode GONE (native routing live), so 1de2fa1d",
+        "CI judge = block bit-parity arbiter (push d05f1df6)"
+      ]
+    },
+    "struct_analysis": {
+      "finding": "struct 4.83ms/ch = vanilla placeInChunk (Jigsaw assembly, func=4044ms/window); gate+setup are ~0.01ms; port = whole Jigsaw system — parked, not a quick win"
+    },
+    "climate_whale_IDENTIFIED": {
+      "jfr": "rec_main.jfr (9800,9800, native regime, 1230 samples): Climate$RTree.findNearest0 top leaf on all 3 worker threads + NoiseStack$Perlin.get 61 samples on Worker-Main-1; total ~5.8-8ms/ch Java climate cost",
+      "mechanism_pinned": "ChunkGeneratorStructureState.biomeSource = private final, captured at createForNormal BEFORE the plugin biome-swap; generateRingPositions L204 calls this.biomeSource.findBiomeHorizontal (vanilla MultiNoise search = NoiseStack perlin + RTree per candidate); structure placement checks same path; ring futures resolve lazily for far regions DURING windows (rings-warmup only covered boot-time sets)",
+      "already_native": "chunk BIOMES step is grid-served (NativeBiomeSource.GridResolver: 1 JNI fill ~0.15ms per chunk, fallback vanilla for out-of-range) — the measured RTree samples inside ChunkStep.apply = STRUCTURE_STARTS placement checks, NOT the biomes step",
+      "lever_options": [
+        "A: reflectively refresh ChunkGeneratorStructureState.biomeSource -> NativeBiomeSource post-swap (needs findBiomeHorizontal on native source — base impl walks getNoiseBiome = JNI-per-point, too slow; needs native radius-search port or climate memo)",
+        "B: memoizing Climate.Sampler proxy (pure function of seed+coords; bounded LRU; high hit rate for structure-candidate checks repeated from 232 margin chunks; RandomState final-field reflection on JDK25 = risky)",
+        "C: native findBiomeHorizontal port (radius search in Rust, 1 JNI call per search)"
+      ],
+      "expected": "-3..-6ms/ch (the whole structure-state climate cost)",
+      "status": "DESIGNED, not implemented — next iteration opening task"
+    },
+    "main_thread": "Server thread only 6.9% JFR — main-thread FULL promotion NOT the bottleneck; cover idle = structure-state climate CPU + dependency waves",
+    "grid_adopted": {
+      "what": "CRUS_BIOME_GRID=1 -> champion default (harness run263_baseline.sh + server263_up.sh); NativeBiomeSource.GridResolver serves the BIOMES step via 1 JNI grid fill per chunk (~0.15ms) instead of vanilla climate sampling",
+      "discovery": "today's local honest numbers ran WITHOUT the grid (only CI harness set it) — the 3-5ms/ch Java climate cost (SliceFunction/RTree/NoiseStack) was live locally",
+      "measured": "paired (9900,9900): OFF 59.02/native 26.43/busy 23.8 vs ON 58.34/22.25/21.5; quiet-box grid-era (10500,10500): 46.49 & 48.87 honest, native 20.36-21.61, busy 18.0-19.1",
+      "bit_exact": "CI ab263_ci boots grid+BIOME_DEBUG, SUCCESS = no mismatches",
+      "climate_whale_residual": "structure placement checks remain vanilla-source; reswap REGRESSION x2 (46.49/48.87 OFF vs 51.68/57.69 ON — vertical grid fills under lock contend with fill pool); CRUS_STRUCT_RESWAP default OFF, code kept for y-sliced/batched variant"
+    }
+  },
+  "cont141_measurements": {
+    "date": "2026-11-11 09:15-10:00 +08",
+    "box": "quiet (load 0.0), .so 8634f9c4 = committed cont-140 state (rebuild verified), jar 22c333c7",
+    "worker_matrix_honest_12x12": {
+      "worker2_fill2_nowatchdog_control": {
+        "e2e": 47.02,
+        "span_ms": 6770.74,
+        "ramp": 709,
+        "busy": 20.1,
+        "cover_pct": 42.7,
+        "maxconc": 2,
+        "native": 23.39,
+        "carver": 4.74,
+        "deco": "struct 4.83 run 7.06 apply 0.96 deleg 2.01"
+      },
+      "worker3": {
+        "e2e": 52.21,
+        "busy": 29.9,
+        "cover_pct": 57.3,
+        "maxconc": 3,
+        "native": 36.7,
+        "carver": 7.42,
+        "verdict": "WORSE: cover +34% rel but CPU busy +49% (CFS thrash)"
+      },
+      "worker4": "skipped — strictly worse by same measured mechanism (E7 thrash law; worker=3 already decisive)",
+      "law": "adding workers converts dependency-idle into contention, not throughput; worker=2 remains champion at current CPU"
+    },
+    "window_scaling": {
+      "12x12": 47.02,
+      "24x24_w1_4500_3500": {
+        "e2e": 57.13,
+        "ramp": 1409,
+        "busy": 27.2,
+        "note": "cold: high ramp"
+      },
+      "24x24_w2_4600_3500": {
+        "e2e": 41.41,
+        "ramp": 362,
+        "busy": 22.0,
+        "cover_pct": 53.0
+      },
+      "verdict": "idle is INTRINSIC (dependency graph + CFS), not a 12x12 edge artifact; bigger window ~ -12% warm only; forceload cmd max 256 chunks -> 24x24 needs 4 quadrant forceloads"
+    },
+    "path_to_5ms_equation": "wall ~= CPU_ch / (2 cores x cover); today: 20-22 CPU, cover 43-53% -> 41-47. Need CPU ~7-10ms AND cover ->90%+; OR CPU <10 with maxconc>2 at low contention",
+    "next_fronts_ranked": [
+      "1. margin/dependency serialization (Q6) = the wall-vs-busy gap 19-27ms/ch: mechanism map on server263 decompile + staged-window quantification + plugin-side lever",
+      "2. deleg-native ports: lake_lava_surface/underground + amethyst_geode run EVERY chunk (deleg 2.01ms/ch + their share of run) — A4 pattern (monster_room/freeze) proven bit-judged",
+      "3. H7 ore verdict (merged, CRUS_H7_OFF flip) — needs quiet paired A/B or CI",
+      "4. native fill floor: Blend 1.4-1.5ms batch8 avx2 (hard), material 0.75"
     ]
-   ],
-   "stage2": "62.65 (worse than S1)",
-   "verdict": "INCONCLUSIVE at 2-core noise: paired deltas -3.02/+1.41 sign-flip; cover +3pp consistent but wall does not follow (busy rises too); margin_fills equal => zero-extra-fills verified; default stays OFF; CI 4-core = perf arbiter, judge gates = parity arbiter"
   },
-  "mat_v2_adopted": {
-   "author": "agent C (died pre-measurement), gates+measurement by orchestrator",
-   "what": "AllNeg no-aquifer cells skip exact cellfill+per-block material walk -> per-row constants (LAVA<-54/WATER<sea/AIR)",
-   "gates": [
-    "filldump 6/6 byte-identical ON vs OFF (783-889KB dumps, coords 0_0,1_0,-1_-1,5_3,2_-2,7_7)",
-    "cargo test 92/92",
-    "vbench A/B x3: ON 5.204/5.181/5.202 vs OFF 5.373/5.387/5.410 -> -185us/fill, ranges non-overlapping"
-   ],
-   "leverage": "-0.48ms/ch wall at 2.6x margin-law factor"
+  "cont143_kickoff": {
+    "when": "2026-11-12 ~17:00-18:00 +01",
+    "ci": "ALL GREEN through HEAD 93eb77c8 (grid champion CI-judged SUCCESS; 8f3c38bf/1824ae13/a2cd2556 SUCCESS)",
+    "jfr_gridera_profile": {
+      "run": "CRUS_JFR=1 champion w2/F2/nwd, fresh 11200/11300; 1438 exec samples",
+      "climate_residual": "Worker-Main-1 49% = vanilla climate sampling (NoiseStack$Perlin 55, RTree.findNearest0 30+7, CubicSpline 5 samples) ~= ~2ms/ch CPU, paid on window AND margin chunks (2.6x margin leverage) -> front #1 CONFIRMED post-grid",
+      "chunk_save": "CompoundTag.store ~53 samples = NewChunkHolder.saveChunk -> PalettedContainer codec during window (chunk NBT encode) ~1ms/ch java CPU -> future front (save-path)",
+      "minor": "ForwardLogHandler.publish in workers (logging), layoutBulk attribution small"
+    },
+    "anchors_today": {
+      "note": "rect-to-rect variance large (biome-dependent deco); paired same-rect A/B mandatory as always",
+      "rect_11500_heavy": "windows 93.2/91.6, honest 72.96, native 29.25, busy 26.6, margin_fill_cpu 54.6 (dripstone_cluster 199/sculk 484/sulfur 57)",
+      "rect_10700": "windows 86.7/79.9, honest 62.93, native 23.09, busy 21.0, margin_fill_cpu 43.6, ramp 722 (fossil 183/desert_well 183)"
+    },
+    "agents_launched": {
+      "cont143_a_structgrid": "y-sliced/batched structure-climate lever (beat vanilla caching sampler; prior full-vertical reswap REGRESSED 46.49->51.68/57.69). Branch cont143-structgrid, worktree wt_cont143a. Kill-switch CRUS_STRUCT_GRID default 0.",
+      "cont143_b_bulkop": "bulk-op path for PORT3 (lake_lava x2 + amethyst_geode): 1 JNI call -> packed buffer -> java apply; mode CRUS_PORT3_MODE 0/1/2. Branch cont143-bulkop, worktree wt_cont143b. PORT3 opstream regression context: ON 68.07 vs OFF 65.42."
+    },
+    "rules_reminder": "agents: no server boots (orchestrator serializes server work), push every milestone, honest INCONCLUSIVE allowed; orchestrator runs paired e2e after landing"
   },
-  "deleg_ports": {
-   "author": "agent B3 (staged 987 lines, died) + orchestrator fixes",
-   "what": "native place_lake (lava x2) + place_geode; kill-switch CRUS_DELEG_PORT3; f1dbg/delegcensus E0004 arms fixed; &[String] OnceLock adapters",
-   "gates": [
-    "cargo test 92/92",
-    "smoke: deleg-names lake_lava_surface/underground/amethyst_geode GONE (native routing live), so 1de2fa1d",
-    "CI judge = block bit-parity arbiter (push d05f1df6)"
-   ]
-  },
-  "struct_analysis": {
-   "finding": "struct 4.83ms/ch = vanilla placeInChunk (Jigsaw assembly, func=4044ms/window); gate+setup are ~0.01ms; port = whole Jigsaw system — parked, not a quick win"
-  },
-  "climate_whale_IDENTIFIED": {
-   "jfr": "rec_main.jfr (9800,9800, native regime, 1230 samples): Climate$RTree.findNearest0 top leaf on all 3 worker threads + NoiseStack$Perlin.get 61 samples on Worker-Main-1; total ~5.8-8ms/ch Java climate cost",
-   "mechanism_pinned": "ChunkGeneratorStructureState.biomeSource = private final, captured at createForNormal BEFORE the plugin biome-swap; generateRingPositions L204 calls this.biomeSource.findBiomeHorizontal (vanilla MultiNoise search = NoiseStack perlin + RTree per candidate); structure placement checks same path; ring futures resolve lazily for far regions DURING windows (rings-warmup only covered boot-time sets)",
-   "already_native": "chunk BIOMES step is grid-served (NativeBiomeSource.GridResolver: 1 JNI fill ~0.15ms per chunk, fallback vanilla for out-of-range) — the measured RTree samples inside ChunkStep.apply = STRUCTURE_STARTS placement checks, NOT the biomes step",
-   "lever_options": [
-    "A: reflectively refresh ChunkGeneratorStructureState.biomeSource -> NativeBiomeSource post-swap (needs findBiomeHorizontal on native source — base impl walks getNoiseBiome = JNI-per-point, too slow; needs native radius-search port or climate memo)",
-    "B: memoizing Climate.Sampler proxy (pure function of seed+coords; bounded LRU; high hit rate for structure-candidate checks repeated from 232 margin chunks; RandomState final-field reflection on JDK25 = risky)",
-    "C: native findBiomeHorizontal port (radius search in Rust, 1 JNI call per search)"
-   ],
-   "expected": "-3..-6ms/ch (the whole structure-state climate cost)",
-   "status": "DESIGNED, not implemented — next iteration opening task"
-  },
-  "main_thread": "Server thread only 6.9% JFR — main-thread FULL promotion NOT the bottleneck; cover idle = structure-state climate CPU + dependency waves",
-  "grid_adopted": {
-   "what": "CRUS_BIOME_GRID=1 -> champion default (harness run263_baseline.sh + server263_up.sh); NativeBiomeSource.GridResolver serves the BIOMES step via 1 JNI grid fill per chunk (~0.15ms) instead of vanilla climate sampling",
-   "discovery": "today's local honest numbers ran WITHOUT the grid (only CI harness set it) — the 3-5ms/ch Java climate cost (SliceFunction/RTree/NoiseStack) was live locally",
-   "measured": "paired (9900,9900): OFF 59.02/native 26.43/busy 23.8 vs ON 58.34/22.25/21.5; quiet-box grid-era (10500,10500): 46.49 & 48.87 honest, native 20.36-21.61, busy 18.0-19.1",
-   "bit_exact": "CI ab263_ci boots grid+BIOME_DEBUG, SUCCESS = no mismatches",
-   "climate_whale_residual": "structure placement checks remain vanilla-source; reswap REGRESSION x2 (46.49/48.87 OFF vs 51.68/57.69 ON — vertical grid fills under lock contend with fill pool); CRUS_STRUCT_RESWAP default OFF, code kept for y-sliced/batched variant"
-  }
- },
- "cont141_measurements": {
-  "date": "2026-11-11 09:15-10:00 +08",
-  "box": "quiet (load 0.0), .so 8634f9c4 = committed cont-140 state (rebuild verified), jar 22c333c7",
-  "worker_matrix_honest_12x12": {
-   "worker2_fill2_nowatchdog_control": {
-    "e2e": 47.02,
-    "span_ms": 6770.74,
-    "ramp": 709,
-    "busy": 20.1,
-    "cover_pct": 42.7,
-    "maxconc": 2,
-    "native": 23.39,
-    "carver": 4.74,
-    "deco": "struct 4.83 run 7.06 apply 0.96 deleg 2.01"
-   },
-   "worker3": {
-    "e2e": 52.21,
-    "busy": 29.9,
-    "cover_pct": 57.3,
-    "maxconc": 3,
-    "native": 36.7,
-    "carver": 7.42,
-    "verdict": "WORSE: cover +34% rel but CPU busy +49% (CFS thrash)"
-   },
-   "worker4": "skipped — strictly worse by same measured mechanism (E7 thrash law; worker=3 already decisive)",
-   "law": "adding workers converts dependency-idle into contention, not throughput; worker=2 remains champion at current CPU"
-  },
-  "window_scaling": {
-   "12x12": 47.02,
-   "24x24_w1_4500_3500": {
-    "e2e": 57.13,
-    "ramp": 1409,
-    "busy": 27.2,
-    "note": "cold: high ramp"
-   },
-   "24x24_w2_4600_3500": {
-    "e2e": 41.41,
-    "ramp": 362,
-    "busy": 22.0,
-    "cover_pct": 53.0
-   },
-   "verdict": "idle is INTRINSIC (dependency graph + CFS), not a 12x12 edge artifact; bigger window ~ -12% warm only; forceload cmd max 256 chunks -> 24x24 needs 4 quadrant forceloads"
-  },
-  "path_to_5ms_equation": "wall ~= CPU_ch / (2 cores x cover); today: 20-22 CPU, cover 43-53% -> 41-47. Need CPU ~7-10ms AND cover ->90%+; OR CPU <10 with maxconc>2 at low contention",
-  "next_fronts_ranked": [
-   "1. margin/dependency serialization (Q6) = the wall-vs-busy gap 19-27ms/ch: mechanism map on server263 decompile + staged-window quantification + plugin-side lever",
-   "2. deleg-native ports: lake_lava_surface/underground + amethyst_geode run EVERY chunk (deleg 2.01ms/ch + their share of run) — A4 pattern (monster_room/freeze) proven bit-judged",
-   "3. H7 ore verdict (merged, CRUS_H7_OFF flip) — needs quiet paired A/B or CI",
-   "4. native fill floor: Blend 1.4-1.5ms batch8 avx2 (hard), material 0.75"
-  ]
- },
- "cont143_kickoff": {
-  "when": "2026-11-12 ~17:00-18:00 +01",
-  "ci": "ALL GREEN through HEAD 93eb77c8 (grid champion CI-judged SUCCESS; 8f3c38bf/1824ae13/a2cd2556 SUCCESS)",
-  "jfr_gridera_profile": {
-   "run": "CRUS_JFR=1 champion w2/F2/nwd, fresh 11200/11300; 1438 exec samples",
-   "climate_residual": "Worker-Main-1 49% = vanilla climate sampling (NoiseStack$Perlin 55, RTree.findNearest0 30+7, CubicSpline 5 samples) ~= ~2ms/ch CPU, paid on window AND margin chunks (2.6x margin leverage) -> front #1 CONFIRMED post-grid",
-   "chunk_save": "CompoundTag.store ~53 samples = NewChunkHolder.saveChunk -> PalettedContainer codec during window (chunk NBT encode) ~1ms/ch java CPU -> future front (save-path)",
-   "minor": "ForwardLogHandler.publish in workers (logging), layoutBulk attribution small"
-  },
-  "anchors_today": {
-   "note": "rect-to-rect variance large (biome-dependent deco); paired same-rect A/B mandatory as always",
-   "rect_11500_heavy": "windows 93.2/91.6, honest 72.96, native 29.25, busy 26.6, margin_fill_cpu 54.6 (dripstone_cluster 199/sculk 484/sulfur 57)",
-   "rect_10700": "windows 86.7/79.9, honest 62.93, native 23.09, busy 21.0, margin_fill_cpu 43.6, ramp 722 (fossil 183/desert_well 183)"
-  },
-  "agents_launched": {
-   "cont143_a_structgrid": "y-sliced/batched structure-climate lever (beat vanilla caching sampler; prior full-vertical reswap REGRESSED 46.49->51.68/57.69). Branch cont143-structgrid, worktree wt_cont143a. Kill-switch CRUS_STRUCT_GRID default 0.",
-   "cont143_b_bulkop": "bulk-op path for PORT3 (lake_lava x2 + amethyst_geode): 1 JNI call -> packed buffer -> java apply; mode CRUS_PORT3_MODE 0/1/2. Branch cont143-bulkop, worktree wt_cont143b. PORT3 opstream regression context: ON 68.07 vs OFF 65.42."
-  },
-  "rules_reminder": "agents: no server boots (orchestrator serializes server work), push every milestone, honest INCONCLUSIVE allowed; orchestrator runs paired e2e after landing"
- },
- "cont143_margin_mechanism": {
-  "finding": "margin_fills=252-256/window EXPLAINED: fill footprint = 20x20 (window r4) — inside 144 + margin 256; r4 = light/spawn chain (INIT_LIGHT needs TERRAIN r2, LIGHT r1 more, SPAWN r1 more) — matches cont-123 fills=400@inside=144 (400=20x20 exactly)",
-  "cost": "margin native-fill CPU ~256 x 5-6ms = 1.3-1.5s/window vs inside 0.9s; loaded fill wall 22-28ms = CFS contention (4+ threads on 2 cores), not native cost",
-  "arithmetic": "ideal wall at 100% cover ~= total native CPU ~4.3s / 2 cores ~ 15ms/ch; today 62-93 -> cover 33-36% is the second whale (dependency waves + light-chain serialization)",
-  "attribution_hygiene": "misattribution #4 caught: window-time climate residual = ~0.07ms/ch only (NoiseStack 19 samples, likely geode crack noise); the 5.8-8ms/ch climate whale = BOOT time (spawn + stronghold rings findBiomeHorizontal + datapack load) — refuted as window lever; JFR artifacts kept at reference/jfr_cont143/",
-  "window_java_items": [
-   "layoutBulk ~1.0ms/ch (ours, agent a2)",
-   "save-path NBT ~1.1ms/ch (agent a2)",
-   "geode vanilla ~0.45-1.1ms/ch incl crack noise (agent b bulk-op)",
-   "starlight ~0.5ms/ch (parked, H5 was inconclusive)",
-   "streams/spliterators ~1.2ms/ch attribution TBD (agent a2)"
-  ],
-  "agents": "a2 (window java costs) alive+building plugin; b (PORT3 bulk-op) alive+building probe bins"
- },
- "cont143_carver_fuse": {
-  "CRITICAL_FINDING": "carver apply loop (ab97461b, cont-138 H10) invoked 4-arg on the resolved 5-param LevelChunkSection.setBlockState -> IllegalArgumentException on the FIRST op of EVERY carved chunk -> carve ops (caves/topMaterial/fluid marks) SILENTLY DROPPED in all local CRUS_NATIVE_CARVERS=1 runs since cont-138. CI carvers lane vacuous (runs probe generator / no driver activity: delta=15, zero failures). The cont-138 'carver wall 9.92->5.05' was the bug (apply=0 = loop never completed). Honest e2e anchor RESET: broken-world 46.49 was not a vanilla-parity world.",
-  "FIX": "5th boolean arg + typed MethodHandle (apply 10.24 reflection -> 9.68 mh). Smoke: failures 827->0, apply real work.",
-  "FUSE": "carveApply JNI = carve + op/marks fetch in ONE sessions_lock hold + TL buffers (ffi.rs carve_fetch; ChunkGenNative.carveApply). Byte-identical transport. Cargo 92/92.",
-  "FUSE_AB": "2 paired A/B (rects 13100/13700, wipe, back-to-back, fixed apply both legs): e2e OFF 54.63/54.63 vs ON 51.66/47.19 (-2.97/-7.44); carver wall 20.16/20.28 -> 6.55/5.43 (3-call lock re-acquisition contention eliminated). DEFAULT FLIPPED ON (CRUS_CARVER_FUSE=0 restores legacy).",
-  "NEW_HONEST_ANCHOR": "e2e ~47-52 with CORRECT carving (vanilla-parity); pair at 13700: 47.19 = new honest best",
-  "L1_LAYOUT_FAST": "REJECTED (UNSAFE): verify caught want=AIR got=DEEPSLATE + AIOOBE in global path; branch cont143-structgrid kept unmerged, default OFF",
-  "GATE_FOLLOWUP": "carvers CI lane must be made non-vacuous (carve-activity counters + block-level carve parity vs vanilla ref = follow-up task)"
- },
- "cont147": {
-  "recovery": "sandbox recycled to 848b2b6 (cont-41) again; fetch+reset --hard origin/main (d4b687e6 cont-146). Toolchain rebuilt PERSISTENT: /home/z/my-project/tools/{jdk-25.0.5+8, cargo+rustup 1.100}; scripts' JAVA paths patched; paper.jar 222 re-downloaded sha256 f649771a OK; patchonly extract; plugin+probe rebuilt (jar md5 6b0e0b0b, so md5 34dbd05a). fill263bench: SIMD parity 0/25 fails, server_fill median 2.38ms warm, per-kind: interp cell-grid 3.297 noise 2.076 shell 1.348 interp-shell 1.166.",
-  "anchor_14600": "honest 2x2-equivalent 12x12: 77.5/61.3/73.0 wall; honest line e2e=53.72-67.32 busy=12.2-12.7 cover=18.8-22.7% margin_fills=232-260 margin_fill_cpu=19.6-28.4 carver apply=4.75-4.86 (103M ops) deco struct=4.22-6.83 run=4.96-8.41 — box slower than cont-146 (46.31), regional/box variance",
-  "q6_jfr": "CRUS_JFR=1 window @14900: workers 68% CPU = JAVA surface rules (ConditionRule/SequenceRule/LazyYCondition ~1.4s/9.7s = 14% wall!) + CompoundTag.store serialization + WorldGenRegion.getChunk + NoiseStack$Perlin.get (StaticCache2D height queries). Parks: workers ~full-park on Notifier$Lock (moonrise dep waits); Server thread 7.2s waitForTasks; I/O worker 41.6s idle. Cover=18.8-25% — wall is scheduler-latency dominated, NOT CPU.",
-  "shipwreck_hazard": "region 16000,16000: vanilla shipwreck features trigger 'unsafe terrain read' (distance 2 > write radius 1) retry storms -> window 193s vs 11s. Anchor zone 14600-15200 is shipwreck-clean. NEVER place measurement windows in shipwreck-ocean regions (or any 'unsafe terrain read' region).",
-  "poll_race_fix": "scripts must read chunks= BEFORE forceload add (e2e263.sh convention); reading after races generation completing between commands -> poll exhaustion (phantom 189s windows). battery_staged/ab_cover fixed.",
-  "ab_coverstage": "paired OFF/ON/OFF2 @14600/14700 wipe-per-leg, honest windows: OFF 77.07/58.52, ON 77.83/53.47, OFF2 77.81/54.46 -> w0 ramp-locked identical, w1 delta within box noise; margin_fill_cpu unchanged (19.7->19.8). VERDICT: CoverStage stays OFF (re-confirms cont-142 inconclusive post-PORT3).",
-  "next_levers": [
-   "carver apply 4.75ms/ch Java reflective -> bulk-op JNI (b2 unfinished)",
-   "F1-vs-F2 A/B on vanilla 26.3 (cont-144 said F1 walls win pre-PORT3)",
-   "native surface tail for vanilla 26.3 (JFR: 14% wall in ConditionRule/SequenceRule)",
-   "ramp amortization / scheduler latency (Q6 core)"
-  ],
-  "ab_fillthreads": "paired F1/F2 honest @14600/14700 wipe-per-leg: F1 72.86/51.28 vs F2 76.31/56.58 — F1 wins both (-3.5/-5.3), margin_fill_cpu 19.0 vs 19.6. VERDICT: F1 adopted for vanilla 26.3 (re-confirms cont-144 REVERSED note; run263_baseline default FILL_THREADS=1 was already right — cont-143's F2 champion applies to PACK worlds only).",
-  "ab_surface263": "paired FORCE_NATIVE_SURFACE=1/0 (F1 fixed): S1 74.23/63.47 busy 13.6/13.2 vs S0 75.64/56.96 busy 14.2/10.4 — native surface ADDS busy (+2.8) and loses w1 (+6.5). JFR's 14% Java surface CPU is real but native-in-fill surface costs MORE under 2-core contention. VERDICT: Java surface stays on vanilla 26.3 (re-confirms cont-144, now post-PORT3). CRUS_FORCE_NATIVE_SURFACE remains off.",
-  "staged_window_curve": "honest e2e: 4x4=61.25 (ramp 704ms, margin_cpu 107.3!) | 12x12=53.7-67.3 (ramp 971-1856, margin_cpu 19.6-28.4) | 24x24=45.05 (ramp 919, cover 30.4%, margin_cpu 11.7) | 12x12b=56.2. Batch amortizes margin+setup; wall/ch ~= busy x 3.3 (cover 18-30%). Cover math: total busy 4262 thread-ms / (2 cores x 7.4s) ~= 28% — the scheduler never feeds both workers. 5ms needs cover->100% (H9 warm-path: 2.93ms/ch floor exists) + busy <= 10 thread-ms/ch (margin fills at native-idle 2.3ms not loaded 12ms)."
- },
- "sessions": [
-  {
-   "date": "2026-11-28",
-   "tag": "cont-155",
-   "honest_e2e_ms_ch": {
-    "heavy_3000_3000": [
-     32.76,
-     32.91
+  "cont143_margin_mechanism": {
+    "finding": "margin_fills=252-256/window EXPLAINED: fill footprint = 20x20 (window r4) — inside 144 + margin 256; r4 = light/spawn chain (INIT_LIGHT needs TERRAIN r2, LIGHT r1 more, SPAWN r1 more) — matches cont-123 fills=400@inside=144 (400=20x20 exactly)",
+    "cost": "margin native-fill CPU ~256 x 5-6ms = 1.3-1.5s/window vs inside 0.9s; loaded fill wall 22-28ms = CFS contention (4+ threads on 2 cores), not native cost",
+    "arithmetic": "ideal wall at 100% cover ~= total native CPU ~4.3s / 2 cores ~ 15ms/ch; today 62-93 -> cover 33-36% is the second whale (dependency waves + light-chain serialization)",
+    "attribution_hygiene": "misattribution #4 caught: window-time climate residual = ~0.07ms/ch only (NoiseStack 19 samples, likely geode crack noise); the 5.8-8ms/ch climate whale = BOOT time (spawn + stronghold rings findBiomeHorizontal + datapack load) — refuted as window lever; JFR artifacts kept at reference/jfr_cont143/",
+    "window_java_items": [
+      "layoutBulk ~1.0ms/ch (ours, agent a2)",
+      "save-path NBT ~1.1ms/ch (agent a2)",
+      "geode vanilla ~0.45-1.1ms/ch incl crack noise (agent b bulk-op)",
+      "starlight ~0.5ms/ch (parked, H5 was inconclusive)",
+      "streams/spliterators ~1.2ms/ch attribution TBD (agent a2)"
     ],
-    "light_2000_2000": [
-     27.43
+    "agents": "a2 (window java costs) alive+building plugin; b (PORT3 bulk-op) alive+building probe bins"
+  },
+  "cont143_carver_fuse": {
+    "CRITICAL_FINDING": "carver apply loop (ab97461b, cont-138 H10) invoked 4-arg on the resolved 5-param LevelChunkSection.setBlockState -> IllegalArgumentException on the FIRST op of EVERY carved chunk -> carve ops (caves/topMaterial/fluid marks) SILENTLY DROPPED in all local CRUS_NATIVE_CARVERS=1 runs since cont-138. CI carvers lane vacuous (runs probe generator / no driver activity: delta=15, zero failures). The cont-138 'carver wall 9.92->5.05' was the bug (apply=0 = loop never completed). Honest e2e anchor RESET: broken-world 46.49 was not a vanilla-parity world.",
+    "FIX": "5th boolean arg + typed MethodHandle (apply 10.24 reflection -> 9.68 mh). Smoke: failures 827->0, apply real work.",
+    "FUSE": "carveApply JNI = carve + op/marks fetch in ONE sessions_lock hold + TL buffers (ffi.rs carve_fetch; ChunkGenNative.carveApply). Byte-identical transport. Cargo 92/92.",
+    "FUSE_AB": "2 paired A/B (rects 13100/13700, wipe, back-to-back, fixed apply both legs): e2e OFF 54.63/54.63 vs ON 51.66/47.19 (-2.97/-7.44); carver wall 20.16/20.28 -> 6.55/5.43 (3-call lock re-acquisition contention eliminated). DEFAULT FLIPPED ON (CRUS_CARVER_FUSE=0 restores legacy).",
+    "NEW_HONEST_ANCHOR": "e2e ~47-52 with CORRECT carving (vanilla-parity); pair at 13700: 47.19 = new honest best",
+    "L1_LAYOUT_FAST": "REJECTED (UNSAFE): verify caught want=AIR got=DEEPSLATE + AIOOBE in global path; branch cont143-structgrid kept unmerged, default OFF",
+    "GATE_FOLLOWUP": "carvers CI lane must be made non-vacuous (carve-activity counters + block-level carve parity vs vanilla ref = follow-up task)"
+  },
+  "cont147": {
+    "recovery": "sandbox recycled to 848b2b6 (cont-41) again; fetch+reset --hard origin/main (d4b687e6 cont-146). Toolchain rebuilt PERSISTENT: /home/z/my-project/tools/{jdk-25.0.5+8, cargo+rustup 1.100}; scripts' JAVA paths patched; paper.jar 222 re-downloaded sha256 f649771a OK; patchonly extract; plugin+probe rebuilt (jar md5 6b0e0b0b, so md5 34dbd05a). fill263bench: SIMD parity 0/25 fails, server_fill median 2.38ms warm, per-kind: interp cell-grid 3.297 noise 2.076 shell 1.348 interp-shell 1.166.",
+    "anchor_14600": "honest 2x2-equivalent 12x12: 77.5/61.3/73.0 wall; honest line e2e=53.72-67.32 busy=12.2-12.7 cover=18.8-22.7% margin_fills=232-260 margin_fill_cpu=19.6-28.4 carver apply=4.75-4.86 (103M ops) deco struct=4.22-6.83 run=4.96-8.41 — box slower than cont-146 (46.31), regional/box variance",
+    "q6_jfr": "CRUS_JFR=1 window @14900: workers 68% CPU = JAVA surface rules (ConditionRule/SequenceRule/LazyYCondition ~1.4s/9.7s = 14% wall!) + CompoundTag.store serialization + WorldGenRegion.getChunk + NoiseStack$Perlin.get (StaticCache2D height queries). Parks: workers ~full-park on Notifier$Lock (moonrise dep waits); Server thread 7.2s waitForTasks; I/O worker 41.6s idle. Cover=18.8-25% — wall is scheduler-latency dominated, NOT CPU.",
+    "shipwreck_hazard": "region 16000,16000: vanilla shipwreck features trigger 'unsafe terrain read' (distance 2 > write radius 1) retry storms -> window 193s vs 11s. Anchor zone 14600-15200 is shipwreck-clean. NEVER place measurement windows in shipwreck-ocean regions (or any 'unsafe terrain read' region).",
+    "poll_race_fix": "scripts must read chunks= BEFORE forceload add (e2e263.sh convention); reading after races generation completing between commands -> poll exhaustion (phantom 189s windows). battery_staged/ab_cover fixed.",
+    "ab_coverstage": "paired OFF/ON/OFF2 @14600/14700 wipe-per-leg, honest windows: OFF 77.07/58.52, ON 77.83/53.47, OFF2 77.81/54.46 -> w0 ramp-locked identical, w1 delta within box noise; margin_fill_cpu unchanged (19.7->19.8). VERDICT: CoverStage stays OFF (re-confirms cont-142 inconclusive post-PORT3).",
+    "next_levers": [
+      "carver apply 4.75ms/ch Java reflective -> bulk-op JNI (b2 unfinished)",
+      "F1-vs-F2 A/B on vanilla 26.3 (cont-144 said F1 walls win pre-PORT3)",
+      "native surface tail for vanilla 26.3 (JFR: 14% wall in ConditionRule/SequenceRule)",
+      "ramp amortization / scheduler latency (Q6 core)"
+    ],
+    "ab_fillthreads": "paired F1/F2 honest @14600/14700 wipe-per-leg: F1 72.86/51.28 vs F2 76.31/56.58 — F1 wins both (-3.5/-5.3), margin_fill_cpu 19.0 vs 19.6. VERDICT: F1 adopted for vanilla 26.3 (re-confirms cont-144 REVERSED note; run263_baseline default FILL_THREADS=1 was already right — cont-143's F2 champion applies to PACK worlds only).",
+    "ab_surface263": "paired FORCE_NATIVE_SURFACE=1/0 (F1 fixed): S1 74.23/63.47 busy 13.6/13.2 vs S0 75.64/56.96 busy 14.2/10.4 — native surface ADDS busy (+2.8) and loses w1 (+6.5). JFR's 14% Java surface CPU is real but native-in-fill surface costs MORE under 2-core contention. VERDICT: Java surface stays on vanilla 26.3 (re-confirms cont-144, now post-PORT3). CRUS_FORCE_NATIVE_SURFACE remains off.",
+    "staged_window_curve": "honest e2e: 4x4=61.25 (ramp 704ms, margin_cpu 107.3!) | 12x12=53.7-67.3 (ramp 971-1856, margin_cpu 19.6-28.4) | 24x24=45.05 (ramp 919, cover 30.4%, margin_cpu 11.7) | 12x12b=56.2. Batch amortizes margin+setup; wall/ch ~= busy x 3.3 (cover 18-30%). Cover math: total busy 4262 thread-ms / (2 cores x 7.4s) ~= 28% — the scheduler never feeds both workers. 5ms needs cover->100% (H9 warm-path: 2.93ms/ch floor exists) + busy <= 10 thread-ms/ch (margin fills at native-idle 2.3ms not loaded 12ms)."
+  },
+  "sessions": [
+    {
+      "date": "2026-11-28",
+      "tag": "cont-155",
+      "honest_e2e_ms_ch": {
+        "heavy_3000_3000": [
+          32.76,
+          32.91
+        ],
+        "light_2000_2000": [
+          27.43
+        ]
+      },
+      "config": "WT3(nproc+1)/FT2/G1/no-watchdog-defaults, packs tectonic+terralith .dpz, carve-in-fill, native deco",
+      "deltas": [
+        "FT2 -2x vs FT1 on honest window (36.2 vs 71.6)",
+        "WT3 -11% (median 32.8)",
+        "mixed-row material fast path (bit-exact, CRUS_MIXROW)",
+        "notsame scan skip",
+        "global 64K prelim cache",
+        "ParallelGC rejected"
+      ],
+      "next_levers": [
+        "prelim scan column-hoist (fluid/prelim = 60-70% of material, 97% inside preliminary_surface_level scan)",
+        "deco S1 batch for run-top offenders (freeze_top_layer/cliff grass)",
+        "noise x-collapse plane walk",
+        "paper-side status-chain (cover 37-48%)"
+      ]
+    },
+    {
+      "id": "cont-186",
+      "goal": "16 -> 5 ms/ch honest window",
+      "baseline": "15.27-15.41 ms/ch (recovered sandbox #15, cont-185 build)",
+      "landed": [
+        "noise-takeover Java infra: SurfaceSetup pack-temps handshake (149/149 biome names, registry 54 + pack 133), applySurfaceHandshake gated on CRUS_NOISE_TAKEOVER, bounded retry",
+        "BiomeSwap double patch (delegate + wrapper shadow biomeSource) — nt4 material gates IDENTICAL to baseline",
+        "blocking beard ring (getChunk x,z,STRUCTURE_STARTS,true; CRUS_BEARD_BLOCK)",
+        "Paper 26.3 terrain-lambda semantics pinned in code comments (doFill vs unconditional fillFromNoise under the wrapper)",
+        "minecraft:invert -> Negate in the legacy DF parser (the terralith prelim file killed the pack ctx -> silent v263 vanilla-params fallback = the 7.5% block divergence root)",
+        "region_diff.py chunk NBT block diff tool; harness NT/BB/FP/DD passthrough + bukkit.yml pin logic"
+      ],
+      "verdict": "takeover PARKED: pack-exact native fill is a project (df263 pack-router compiler + surface263 from pack assets); vanilla-params fills diverge 7.5% of blocks on the (3000,3000) pack region; parity first",
+      "findings": [
+        "honest window CPU budget: workers 9.9-10.5 CPU-s (deco run 6.3-6.5) + C2 2.0-3.8 (AOT does not cover pack-region gen shapes) + main 0.5",
+        "WT=4 worse (17.91 ms/ch); WARM_ARM=3 within noise; WT=8 default stands",
+        "run phase has no single dominant feature (66 features x ~0.1 ms/ch) — cuts must be batch-level (cell cycle/cverd/END)",
+        "5 ms/ch floor on this box ~= 10.6 CPU-ms/ch at 95% utilization — needs the pack-exact fill (-2 CPU-s) + deco run halved (-3 CPU-s) + C2 off the window (-1.5)"
+      ],
+      "next": "cont-187: pack router JSON -> df263 nodes; surface263 from pack assets; pack noises into the noise env; parity gate = region_diff on (3000,3000)"
+    }
+  ],
+  "e2e_structure_2026_11_28": {
+    "local_2core_relfast": 37.7,
+    "pack_warm_fill_offline": 4.8,
+    "vanilla_fill_offline": 2.3,
+    "prelim_scan_cold_offline": "4.27ms/fill (198x72 steps), amortized ~0.9 server-side",
+    "carve_tail_offline": "mask 0.30 + apply 1.4 ms/ch",
+    "ci_4core_reference": {
+      "off_lane": 16.4,
+      "on_lane": 24.85,
+      "ramp_ms": 350,
+      "deco_tail": "209 off / 466 on",
+      "marks": 21778
+    }
+  },
+  "session_records": [
+    {
+      "cont": "cont-159",
+      "date": "2026-11-29",
+      "sandbox": "#6 (fresh, 2-core)",
+      "summary": "DIRECT-PREFETCH architecture built+measured (default OFF): demand coverage 1025/1025, native demand 19.8->1.35ms, margin_fill_cpu 41.9->10.8, but e2e neutral-at-saturation (driver fill CPU cancels); sync warm floor 1.91ms/ch proven; golden BIT-EXACT; session record e2e 36.79 (combo).",
+      "honest_windows_ms": [
+        36.79,
+        37.47,
+        38.71
+      ]
+    },
+    {
+      "cont": "cont-161",
+      "date": "2026-11-29",
+      "sandbox": "#8 (fresh, 2-core)",
+      "summary": "margin-law: od-skip + fill margin-light + deco dialect fixes; e2e 38.99->23.09; parity GATE PASS",
+      "honest_windows_ms": [
+        34.86,
+        35.2,
+        35.81,
+        23.09
+      ]
+    },
+    {
+      "cont": "cont-161 final",
+      "date": "2026-11-29",
+      "sandbox": "#8 (2-core)",
+      "summary": "MARGIN-LAW CAMPAIGN COMPLETE on 2 cores: deco dialect fixes (26.3 fallback table, geode object inner_placements, randomized_int rename, top-level inline cfg, wrs variant, geode generalization) deleg 1202->73; margin deco od-skip 324->196; FILL MARGIN-LIGHT od>=2 empty ChunkData (204/400 fills skipped, writeRadius=1 + never-persisted ProtoChunk proof); freeze fastpath -47%; CI GREEN all pairs; CI honest 16.4->12.15/20.11; local 38.99->23.29",
+      "honest_windows_ms": {
+        "local_2core": [
+          23.08,
+          23.29,
+          23.98,
+          24.77,
+          25.2
+        ],
+        "ci_runner": [
+          12.15,
+          20.11
+        ]
+      },
+      "gates": "filllight pair GATE PASS strict bit-equal (local ABBA + CI); surface flake continue-on-error; 102/102 lib",
+      "known_issues": [
+        "RING=1 stall (od=1 empty ChunkData -> no ProtoChunk sections)",
+        "N24 window stall (24x24 window: fill runs, zero in-window records — before large-window dilution)",
+        "ADJ adjacent-warmup FALSIFIED (holder interaction makes ramp worse)",
+        "Instant-based tree timing too hot (polluted) — 24% corner-slots skip y-const, 76% walk fd tree"
+      ]
+    },
+    {
+      "cont": "169",
+      "date": "2026-12-04",
+      "directive": "cold->warm transition 360% faster (user)",
+      "headline": "burst-конвейер: cold volley harness-wall 34.47 (cont-168 clean) -> 14.4-15.5 ms/ch (-58%, 2.35x) на 576 окне, 2 ядра",
+      "honesty": "стена исправлена: cont-168 plugin-wall 21.6-22.2 исключал in-span dep-warmup (2.1-35s, строил interior TERRAIN в harness-окне); cont-169 включает все внутренние работы",
+      "changes": [
+        "SyncGen.driveWaves2 burst-ветка: 4 слоя FORCED-тикетов одним runOnMain, один поллинг, completion-таймстампы; dep-warmup удалён (legacy: CRUS_WAVES_BURST=0)",
+        "CoverStage: CS>=6 staging ring1-2->LIGHT; META_INTERIOR env (но-оп)",
+        "harness: WARM_ARM=2/3 (отброшены), grep measured-rect, CI passthrough",
+        "releaseStaged() на waves2-completion (гигиена)"
+      ],
+      "decomposition": {
+        "workers_cpu_s": 9.5,
+        "fill": 3.9,
+        "deco": 2.9,
+        "light": 1.3,
+        "chain_serve": 1.4,
+        "c2_tax": 1.8,
+        "util_pct": 57,
+        "cpu_floor_ms_per_ch": 8.2
+      },
+      "rejected": [
+        "WARM_ARM=2 burst-path warmup (cache pollution, fills 83ms)",
+        "WARM_ARM=3 double warmup (deopt wave)",
+        "META_INTERIOR",
+        "WT=2",
+        "LN=8",
+        "SETTLE>30"
+      ],
+      "next": [
+        "Rust: slice column-collapse",
+        "Rust: material batch-cache",
+        "deco upcall batching -> target floor ~6-7 ms/ch @2 cores"
+      ],
+      "runs": {
+        "cont168_clean_harness": 34.47,
+        "burst_A1_cs2_settle15": 23.04,
+        "burst_A2_settle30": 21.25,
+        "burst_A4_cs6": 14.53,
+        "burst_A8_meta": 14.67,
+        "burst_A9_wt2": 14.38,
+        "final": 15.54,
+        "range": "14.38-15.54"
+      }
+    }
+  ],
+  "session": {
+    "cont161_final_summary": "margin-law exploited to 23.29 local / 12.15 CI-warm; all parity gates green; next: fd-tree planes (76% corner-slot evals), ramp 350 SS-wave, deco tail, N24 stall",
+    "next": [
+      "fd-tree planes deep opt (76% corner-slot evals at 4.61ms offline)",
+      "ramp 350: SS-wave java walk (structures=false already; walk/ticket cost)",
+      "deco tail ~300 + dripstone native (73 runs)",
+      "N24 stall diagnosis -> large-window ramp/tail dilution",
+      "CI 5ms path: planes -50% + ramp/tail -> ~6-8ms CI; 4-core native 5ms"
+    ],
+    "cont169": {
+      "cont": "169",
+      "date": "2026-12-04",
+      "directive": "cold->warm transition 360% faster (user)",
+      "headline": "burst-конвейер: cold volley harness-wall 34.47 (cont-168 clean) -> 14.4-15.5 ms/ch (-58%, 2.35x) на 576 окне, 2 ядра",
+      "honesty": "стена исправлена: cont-168 plugin-wall 21.6-22.2 исключал in-span dep-warmup (2.1-35s, строил interior TERRAIN в harness-окне); cont-169 включает все внутренние работы",
+      "changes": [
+        "SyncGen.driveWaves2 burst-ветка: 4 слоя FORCED-тикетов одним runOnMain, один поллинг, completion-таймстампы; dep-warmup удалён (legacy: CRUS_WAVES_BURST=0)",
+        "CoverStage: CS>=6 staging ring1-2->LIGHT; META_INTERIOR env (но-оп)",
+        "harness: WARM_ARM=2/3 (отброшены), grep measured-rect, CI passthrough",
+        "releaseStaged() на waves2-completion (гигиена)"
+      ],
+      "decomposition": {
+        "workers_cpu_s": 9.5,
+        "fill": 3.9,
+        "deco": 2.9,
+        "light": 1.3,
+        "chain_serve": 1.4,
+        "c2_tax": 1.8,
+        "util_pct": 57,
+        "cpu_floor_ms_per_ch": 8.2
+      },
+      "rejected": [
+        "WARM_ARM=2 burst-path warmup (cache pollution, fills 83ms)",
+        "WARM_ARM=3 double warmup (deopt wave)",
+        "META_INTERIOR",
+        "WT=2",
+        "LN=8",
+        "SETTLE>30"
+      ],
+      "next": [
+        "Rust: slice column-collapse",
+        "Rust: material batch-cache",
+        "deco upcall batching -> target floor ~6-7 ms/ch @2 cores"
+      ],
+      "runs": {
+        "cont168_clean_harness": 34.47,
+        "burst_A1_cs2_settle15": 23.04,
+        "burst_A2_settle30": 21.25,
+        "burst_A4_cs6": 14.53,
+        "burst_A8_meta": 14.67,
+        "burst_A9_wt2": 14.38,
+        "final": 15.54,
+        "range": "14.38-15.54"
+      }
+    }
+  },
+  "current_best": {
+    "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst, release .so)",
+    "value_ms_per_chunk": 12.49,
+    "range": [
+      12.49,
+      13.01
+    ],
+    "date": "2026-12-05",
+    "note": "colYi ON; warm-light 0.02-0.03 unchanged"
+  },
+  "cont170": {
+    "date": "2026-12-04",
+    "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst)",
+    "value_ms_per_chunk": 12.87,
+    "range": [
+      12.72,
+      13.01
+    ],
+    "vs_cont166_baseline": {
+      "baseline_ms_per_chunk": 59.56,
+      "speedup": "4.68x (+368%)",
+      "mandat_360pct": "DONE"
+    },
+    "root_cause": "layoutBulk short var14 overflow at section 8 (8*4096=32768 > Short.MAX) -> AIOOBE every chunk -> layoutV1 repair + permanent bulkBroken; bulk never worked since birth (glob=8.0 signature)",
+    "fix": "short var14 -> int; ssbSnap pairing; opaqueCache.clear() in extendPalette; stack forensics in catch",
+    "layout_wall_ms_per_chunk": {
+      "v1_repair": 12.4,
+      "fixed_bulk": 0.26
+    },
+    "pack_lane": {
+      "status": "opt-in (CRUS_PACK=1, default OFF)",
+      "parity": "verifyChunk 256 chunks PASS, HMAP-MISMATCH=0, bulk=ok",
+      "layout_wall": 0.04,
+      "wave_wall_verdict": "regression 12.8-15.1 -> 16.5-17.9 (workers +1.8 CPU-s, deco +36%/chunk, JIT/deopt interaction on 2 cores) - not shipped as default"
+    },
+    "warm_light_sanity": "0.03 ms/ch @144 (cont-165/166 range intact)",
+    "runs": {
+      "final_1": 13.01,
+      "final_2": 12.72,
+      "pair_fixed": [
+        12.79,
+        13.0,
+        12.72
+      ],
+      "pair_unfixed_same_jar": [
+        14.61,
+        15.13,
+        14.67
+      ]
+    }
+  },
+  "cont171": {
+    "date": "2026-12-05",
+    "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst), relfast .so A/B same-binary",
+    "colYi": {
+      "what": "generalized y-invariant column memo: col cache extended from Cache2d/FlatCache-only to every compile-time-proven y-invariant non-Const node (yi_idx + BatchMemo::yicol, 1-entry per node per-plane, (x,z)-keyed, lane-uniformity verified bit-exactly at store); kill-switch CRUS_COLYI=0",
+      "parity": "102/102 lib + fill263golden BIT-EXACT 129438 lines vs reference/oracle263_fill.txt",
+      "census": "noise-node calls -10x (continentalness ~200 -> 3.4/fill; noise CPU 2.70 -> ~0.29 ms/fill)",
+      "e2e_pair": {
+        "OFF": 13.31,
+        "ON": [
+          13.0,
+          13.35
+        ],
+        "verdict": "wall-neutral (box noise), CPU-positive; cut absorbed by moonrise dependency bubbles (55-58% util, cont-169)"
+      },
+      "decision": "default ON (bit-exact, golden PASS, CPU reduction helps under CFS contention)"
+    },
+    "insight": "slice-CPU cuts get absorbed by bubbles; wall levers = strips material fallback (row4 not engaged on dp path: skip_material=true, material resolved by surface263 tail ~93k compute-calls) + deco freeze_top_layer (1.32 ms/ch = 9x next) + chain/serve",
+    "recovery": "#4: cargo/rustc proxies wiped -> auto-restore block in scripts/env.sh; registry re-fetch; JDK re-extract; plugin jar restored from server263/plugins",
+    "warm_sanity": "warm-light protocol functional on colYi (7ms/144 pass, relfast; release LTO verification pending CI/build)",
+    "next": [
+      "surface263 tail per-column batch (stone_depth/biome/vgrad 93k calls)",
+      "deco freeze_top_layer native column-walk",
+      "release fat-LTO rebuild + CI verdict"
+    ],
+    "release_verify": {
+      "so_bytes": 8533488,
+      "build": "6m41s detached fat-LTO",
+      "golden": "BIT-EXACT on release binary",
+      "cold_burst": 12.49,
+      "cold_note": "below cont-170 band 12.72-13.01; relfast pair OFF 13.31 / ON 13.00-13.35 (wall-neutral)",
+      "warm_light": "0.02-0.03 ms/ch @144 preserved (legs 3,5,4,3ms after box settle; CYI=0 control 3ms)"
+    }
+  },
+  "conts": [
+    {
+      "id": "cont-173",
+      "date": "2026-12-05",
+      "title": "surface263 FAST VM (flat program + arith col_thr + biome bitset + PROF-gated counters)",
+      "parity": "108/108 lib (+s263_vm_fast_slow_bit_identical HARD GATE), fill263golden BIT-EXACT, df263goldens OK",
+      "perf": "walk CPU -79us/ch (-1.9%) release/prod-config; wall neutral (release pair 17.63->17.56 ms/ch); row-memo measured NET LOSS and removed",
+      "fixes": [
+        "OreVein terminal-op in compiled program skipped all rules after the ore kids (root: bedrock, ores, surface, underground) — fail now advances pc",
+        "carver263 seed+index overflow: wrapping_add (Java long semantics; decode_matches_pack red since birth on 1.100.1)"
+      ],
+      "lesson": "cont-131 '93k compute-calls ~2.0ms' was Instant-inflated + pack-path; real cond arithmetic is hundreds of us; tail floor = aux ore-DF volume samples ~1.9ms + vgrad RNG",
+      "next": "aux phase of the surface tail (ore-vein volume samples) + deco blend 0.24ms/fill (probably floor)"
+    }
+  ],
+  "latest": {
+    "cont": 184,
+    "verdict": "FINDING #7 root-caused: our writableArea was 48x48 vs vanilla 16x16 (ChunkGenerator.getWritableArea) — the 50 aborts/window were OUR artifact and vanilla PLACES those pieces; 5-line fix landed: honest window 17.55-18.15 -> 16.14 ms/ch, struct phase 7.58 -> 0.56 ms/ch (-93%), abort n=0, ops +0.43% (vanilla mineshaft blocks restored), material gates identical",
+    "forensics": "bytecode: getChunk(4-arg) = purely positional rule requested.isOrBefore(deps[dist]), actual status unchecked, load ignored; BiomeManager.getBiome 8-corner fiddle resolves parent or parent+1 quart (explains SFF false positives); thrower can be any intersecting piece (explains false negatives); the 16x16 box makes dist<=1 reachable only -> vanilla can never throw",
+    "measure": "ff184_boxfix1: per-chunk 16.14, wall 9.30s, waves TERRAIN 4153 | FEATURES 8876 | LIGHT 8994 | FULL 9104, struct func 3666->269ms, iters 12946->15496, deco mean 19677->16355us, acq 7709->4176ms/484, features=26797/delegate=229/skip=124 identical",
+    "next": [
+      "ABAB pair for the box fix (SAME-SESSION base leg)",
+      "ore_prof stage wall timing (S_HM/S_NODES/S_TAG/S_AIR) + freeze-batch 11.6ms/call breakdown",
+      "ore expansion optimization (run=13.02 ms/ch front)",
+      "TERRAIN wave 4153ms decomposition (fill engine + window-pool view fills)",
+      "utilization 82 -> 95% (acq wait 8.6ms/fill)"
     ]
-   },
-   "config": "WT3(nproc+1)/FT2/G1/no-watchdog-defaults, packs tectonic+terralith .dpz, carve-in-fill, native deco",
-   "deltas": [
-    "FT2 -2x vs FT1 on honest window (36.2 vs 71.6)",
-    "WT3 -11% (median 32.8)",
-    "mixed-row material fast path (bit-exact, CRUS_MIXROW)",
-    "notsame scan skip",
-    "global 64K prelim cache",
-    "ParallelGC rejected"
-   ],
-   "next_levers": [
-    "prelim scan column-hoist (fluid/prelim = 60-70% of material, 97% inside preliminary_surface_level scan)",
-    "deco S1 batch for run-top offenders (freeze_top_layer/cliff grass)",
-    "noise x-collapse plane walk",
-    "paper-side status-chain (cover 37-48%)"
-   ]
   },
-  {
-   "id": "cont-186",
-   "goal": "16 -> 5 ms/ch honest window",
-   "baseline": "15.27-15.41 ms/ch (recovered sandbox #15, cont-185 build)",
-   "landed": [
-    "noise-takeover Java infra: SurfaceSetup pack-temps handshake (149/149 biome names, registry 54 + pack 133), applySurfaceHandshake gated on CRUS_NOISE_TAKEOVER, bounded retry",
-    "BiomeSwap double patch (delegate + wrapper shadow biomeSource) — nt4 material gates IDENTICAL to baseline",
-    "blocking beard ring (getChunk x,z,STRUCTURE_STARTS,true; CRUS_BEARD_BLOCK)",
-    "Paper 26.3 terrain-lambda semantics pinned in code comments (doFill vs unconditional fillFromNoise under the wrapper)",
-    "minecraft:invert -> Negate in the legacy DF parser (the terralith prelim file killed the pack ctx -> silent v263 vanilla-params fallback = the 7.5% block divergence root)",
-    "region_diff.py chunk NBT block diff tool; harness NT/BB/FP/DD passthrough + bukkit.yml pin logic"
-   ],
-   "verdict": "takeover PARKED: pack-exact native fill is a project (df263 pack-router compiler + surface263 from pack assets); vanilla-params fills diverge 7.5% of blocks on the (3000,3000) pack region; parity first",
-   "findings": [
-    "honest window CPU budget: workers 9.9-10.5 CPU-s (deco run 6.3-6.5) + C2 2.0-3.8 (AOT does not cover pack-region gen shapes) + main 0.5",
-    "WT=4 worse (17.91 ms/ch); WARM_ARM=3 within noise; WT=8 default stands",
-    "run phase has no single dominant feature (66 features x ~0.1 ms/ch) — cuts must be batch-level (cell cycle/cverd/END)",
-    "5 ms/ch floor on this box ~= 10.6 CPU-ms/ch at 95% utilization — needs the pack-exact fill (-2 CPU-s) + deco run halved (-3 CPU-s) + C2 off the window (-1.5)"
-   ],
-   "next": "cont-187: pack router JSON -> df263 nodes; surface263 from pack assets; pack noises into the noise env; parity gate = region_diff on (3000,3000)"
-  }
- ],
- "e2e_structure_2026_11_28": {
-  "local_2core_relfast": 37.7,
-  "pack_warm_fill_offline": 4.8,
-  "vanilla_fill_offline": 2.3,
-  "prelim_scan_cold_offline": "4.27ms/fill (198x72 steps), amortized ~0.9 server-side",
-  "carve_tail_offline": "mask 0.30 + apply 1.4 ms/ch",
-  "ci_4core_reference": {
-   "off_lane": 16.4,
-   "on_lane": 24.85,
-   "ramp_ms": 350,
-   "deco_tail": "209 off / 466 on",
-   "marks": 21778
-  }
- },
- "session_records": [
-  {
-   "cont": "cont-159",
-   "date": "2026-11-29",
-   "sandbox": "#6 (fresh, 2-core)",
-   "summary": "DIRECT-PREFETCH architecture built+measured (default OFF): demand coverage 1025/1025, native demand 19.8->1.35ms, margin_fill_cpu 41.9->10.8, but e2e neutral-at-saturation (driver fill CPU cancels); sync warm floor 1.91ms/ch proven; golden BIT-EXACT; session record e2e 36.79 (combo).",
-   "honest_windows_ms": [
-    36.79,
-    37.47,
-    38.71
-   ]
-  },
-  {
-   "cont": "cont-161",
-   "date": "2026-11-29",
-   "sandbox": "#8 (fresh, 2-core)",
-   "summary": "margin-law: od-skip + fill margin-light + deco dialect fixes; e2e 38.99->23.09; parity GATE PASS",
-   "honest_windows_ms": [
-    34.86,
-    35.2,
-    35.81,
-    23.09
-   ]
-  },
-  {
-   "cont": "cont-161 final",
-   "date": "2026-11-29",
-   "sandbox": "#8 (2-core)",
-   "summary": "MARGIN-LAW CAMPAIGN COMPLETE on 2 cores: deco dialect fixes (26.3 fallback table, geode object inner_placements, randomized_int rename, top-level inline cfg, wrs variant, geode generalization) deleg 1202->73; margin deco od-skip 324->196; FILL MARGIN-LIGHT od>=2 empty ChunkData (204/400 fills skipped, writeRadius=1 + never-persisted ProtoChunk proof); freeze fastpath -47%; CI GREEN all pairs; CI honest 16.4->12.15/20.11; local 38.99->23.29",
-   "honest_windows_ms": {
-    "local_2core": [
-     23.08,
-     23.29,
-     23.98,
-     24.77,
-     25.2
-    ],
-    "ci_runner": [
-     12.15,
-     20.11
-    ]
-   },
-   "gates": "filllight pair GATE PASS strict bit-equal (local ABBA + CI); surface flake continue-on-error; 102/102 lib",
-   "known_issues": [
-    "RING=1 stall (od=1 empty ChunkData -> no ProtoChunk sections)",
-    "N24 window stall (24x24 window: fill runs, zero in-window records — before large-window dilution)",
-    "ADJ adjacent-warmup FALSIFIED (holder interaction makes ramp worse)",
-    "Instant-based tree timing too hot (polluted) — 24% corner-slots skip y-const, 76% walk fd tree"
-   ]
-  },
-  {
-   "cont": "169",
-   "date": "2026-12-04",
-   "directive": "cold->warm transition 360% faster (user)",
-   "headline": "burst-конвейер: cold volley harness-wall 34.47 (cont-168 clean) -> 14.4-15.5 ms/ch (-58%, 2.35x) на 576 окне, 2 ядра",
-   "honesty": "стена исправлена: cont-168 plugin-wall 21.6-22.2 исключал in-span dep-warmup (2.1-35s, строил interior TERRAIN в harness-окне); cont-169 включает все внутренние работы",
-   "changes": [
-    "SyncGen.driveWaves2 burst-ветка: 4 слоя FORCED-тикетов одним runOnMain, один поллинг, completion-таймстампы; dep-warmup удалён (legacy: CRUS_WAVES_BURST=0)",
-    "CoverStage: CS>=6 staging ring1-2->LIGHT; META_INTERIOR env (но-оп)",
-    "harness: WARM_ARM=2/3 (отброшены), grep measured-rect, CI passthrough",
-    "releaseStaged() на waves2-completion (гигиена)"
-   ],
-   "decomposition": {
-    "workers_cpu_s": 9.5,
-    "fill": 3.9,
-    "deco": 2.9,
-    "light": 1.3,
-    "chain_serve": 1.4,
-    "c2_tax": 1.8,
-    "util_pct": 57,
-    "cpu_floor_ms_per_ch": 8.2
-   },
-   "rejected": [
-    "WARM_ARM=2 burst-path warmup (cache pollution, fills 83ms)",
-    "WARM_ARM=3 double warmup (deopt wave)",
-    "META_INTERIOR",
-    "WT=2",
-    "LN=8",
-    "SETTLE>30"
-   ],
-   "next": [
-    "Rust: slice column-collapse",
-    "Rust: material batch-cache",
-    "deco upcall batching -> target floor ~6-7 ms/ch @2 cores"
-   ],
-   "runs": {
-    "cont168_clean_harness": 34.47,
-    "burst_A1_cs2_settle15": 23.04,
-    "burst_A2_settle30": 21.25,
-    "burst_A4_cs6": 14.53,
-    "burst_A8_meta": 14.67,
-    "burst_A9_wt2": 14.38,
-    "final": 15.54,
-    "range": "14.38-15.54"
-   }
-  }
- ],
- "session": {
-  "cont161_final_summary": "margin-law exploited to 23.29 local / 12.15 CI-warm; all parity gates green; next: fd-tree planes (76% corner-slot evals), ramp 350 SS-wave, deco tail, N24 stall",
-  "next": [
-   "fd-tree planes deep opt (76% corner-slot evals at 4.61ms offline)",
-   "ramp 350: SS-wave java walk (structures=false already; walk/ticket cost)",
-   "deco tail ~300 + dripstone native (73 runs)",
-   "N24 stall diagnosis -> large-window ramp/tail dilution",
-   "CI 5ms path: planes -50% + ramp/tail -> ~6-8ms CI; 4-core native 5ms"
-  ],
-  "cont169": {
-   "cont": "169",
-   "date": "2026-12-04",
-   "directive": "cold->warm transition 360% faster (user)",
-   "headline": "burst-конвейер: cold volley harness-wall 34.47 (cont-168 clean) -> 14.4-15.5 ms/ch (-58%, 2.35x) на 576 окне, 2 ядра",
-   "honesty": "стена исправлена: cont-168 plugin-wall 21.6-22.2 исключал in-span dep-warmup (2.1-35s, строил interior TERRAIN в harness-окне); cont-169 включает все внутренние работы",
-   "changes": [
-    "SyncGen.driveWaves2 burst-ветка: 4 слоя FORCED-тикетов одним runOnMain, один поллинг, completion-таймстампы; dep-warmup удалён (legacy: CRUS_WAVES_BURST=0)",
-    "CoverStage: CS>=6 staging ring1-2->LIGHT; META_INTERIOR env (но-оп)",
-    "harness: WARM_ARM=2/3 (отброшены), grep measured-rect, CI passthrough",
-    "releaseStaged() на waves2-completion (гигиена)"
-   ],
-   "decomposition": {
-    "workers_cpu_s": 9.5,
-    "fill": 3.9,
-    "deco": 2.9,
-    "light": 1.3,
-    "chain_serve": 1.4,
-    "c2_tax": 1.8,
-    "util_pct": 57,
-    "cpu_floor_ms_per_ch": 8.2
-   },
-   "rejected": [
-    "WARM_ARM=2 burst-path warmup (cache pollution, fills 83ms)",
-    "WARM_ARM=3 double warmup (deopt wave)",
-    "META_INTERIOR",
-    "WT=2",
-    "LN=8",
-    "SETTLE>30"
-   ],
-   "next": [
-    "Rust: slice column-collapse",
-    "Rust: material batch-cache",
-    "deco upcall batching -> target floor ~6-7 ms/ch @2 cores"
-   ],
-   "runs": {
-    "cont168_clean_harness": 34.47,
-    "burst_A1_cs2_settle15": 23.04,
-    "burst_A2_settle30": 21.25,
-    "burst_A4_cs6": 14.53,
-    "burst_A8_meta": 14.67,
-    "burst_A9_wt2": 14.38,
-    "final": 15.54,
-    "range": "14.38-15.54"
-   }
-  }
- },
- "current_best": {
-  "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst, release .so)",
-  "value_ms_per_chunk": 12.49,
-  "range": [
-   12.49,
-   13.01
-  ],
-  "date": "2026-12-05",
-  "note": "colYi ON; warm-light 0.02-0.03 unchanged"
- },
- "cont170": {
-  "date": "2026-12-04",
-  "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst)",
-  "value_ms_per_chunk": 12.87,
-  "range": [
-   12.72,
-   13.01
-  ],
-  "vs_cont166_baseline": {
-   "baseline_ms_per_chunk": 59.56,
-   "speedup": "4.68x (+368%)",
-   "mandat_360pct": "DONE"
-  },
-  "root_cause": "layoutBulk short var14 overflow at section 8 (8*4096=32768 > Short.MAX) -> AIOOBE every chunk -> layoutV1 repair + permanent bulkBroken; bulk never worked since birth (glob=8.0 signature)",
-  "fix": "short var14 -> int; ssbSnap pairing; opaqueCache.clear() in extendPalette; stack forensics in catch",
-  "layout_wall_ms_per_chunk": {
-   "v1_repair": 12.4,
-   "fixed_bulk": 0.26
-  },
-  "pack_lane": {
-   "status": "opt-in (CRUS_PACK=1, default OFF)",
-   "parity": "verifyChunk 256 chunks PASS, HMAP-MISMATCH=0, bulk=ok",
-   "layout_wall": 0.04,
-   "wave_wall_verdict": "regression 12.8-15.1 -> 16.5-17.9 (workers +1.8 CPU-s, deco +36%/chunk, JIT/deopt interaction on 2 cores) - not shipped as default"
-  },
-  "warm_light_sanity": "0.03 ms/ch @144 (cont-165/166 range intact)",
-  "runs": {
-   "final_1": 13.01,
-   "final_2": 12.72,
-   "pair_fixed": [
-    12.79,
-    13.0,
-    12.72
-   ],
-   "pair_unfixed_same_jar": [
-    14.61,
-    15.13,
-    14.67
-   ]
-  }
- },
- "cont171": {
-  "date": "2026-12-05",
-  "metric": "cold->warm honest harness-wall, 576-window, 2 cores (SG=4 burst), relfast .so A/B same-binary",
-  "colYi": {
-   "what": "generalized y-invariant column memo: col cache extended from Cache2d/FlatCache-only to every compile-time-proven y-invariant non-Const node (yi_idx + BatchMemo::yicol, 1-entry per node per-plane, (x,z)-keyed, lane-uniformity verified bit-exactly at store); kill-switch CRUS_COLYI=0",
-   "parity": "102/102 lib + fill263golden BIT-EXACT 129438 lines vs reference/oracle263_fill.txt",
-   "census": "noise-node calls -10x (continentalness ~200 -> 3.4/fill; noise CPU 2.70 -> ~0.29 ms/fill)",
-   "e2e_pair": {
-    "OFF": 13.31,
-    "ON": [
-     13.0,
-     13.35
-    ],
-    "verdict": "wall-neutral (box noise), CPU-positive; cut absorbed by moonrise dependency bubbles (55-58% util, cont-169)"
-   },
-   "decision": "default ON (bit-exact, golden PASS, CPU reduction helps under CFS contention)"
-  },
-  "insight": "slice-CPU cuts get absorbed by bubbles; wall levers = strips material fallback (row4 not engaged on dp path: skip_material=true, material resolved by surface263 tail ~93k compute-calls) + deco freeze_top_layer (1.32 ms/ch = 9x next) + chain/serve",
-  "recovery": "#4: cargo/rustc proxies wiped -> auto-restore block in scripts/env.sh; registry re-fetch; JDK re-extract; plugin jar restored from server263/plugins",
-  "warm_sanity": "warm-light protocol functional on colYi (7ms/144 pass, relfast; release LTO verification pending CI/build)",
-  "next": [
-   "surface263 tail per-column batch (stone_depth/biome/vgrad 93k calls)",
-   "deco freeze_top_layer native column-walk",
-   "release fat-LTO rebuild + CI verdict"
-  ],
-  "release_verify": {
-   "so_bytes": 8533488,
-   "build": "6m41s detached fat-LTO",
-   "golden": "BIT-EXACT on release binary",
-   "cold_burst": 12.49,
-   "cold_note": "below cont-170 band 12.72-13.01; relfast pair OFF 13.31 / ON 13.00-13.35 (wall-neutral)",
-   "warm_light": "0.02-0.03 ms/ch @144 preserved (legs 3,5,4,3ms after box settle; CYI=0 control 3ms)"
-  }
- },
- "conts": [
-  {
-   "id": "cont-173",
-   "date": "2026-12-05",
-   "title": "surface263 FAST VM (flat program + arith col_thr + biome bitset + PROF-gated counters)",
-   "parity": "108/108 lib (+s263_vm_fast_slow_bit_identical HARD GATE), fill263golden BIT-EXACT, df263goldens OK",
-   "perf": "walk CPU -79us/ch (-1.9%) release/prod-config; wall neutral (release pair 17.63->17.56 ms/ch); row-memo measured NET LOSS and removed",
-   "fixes": [
-    "OreVein terminal-op in compiled program skipped all rules after the ore kids (root: bedrock, ores, surface, underground) — fail now advances pc",
-    "carver263 seed+index overflow: wrapping_add (Java long semantics; decode_matches_pack red since birth on 1.100.1)"
-   ],
-   "lesson": "cont-131 '93k compute-calls ~2.0ms' was Instant-inflated + pack-path; real cond arithmetic is hundreds of us; tail floor = aux ore-DF volume samples ~1.9ms + vgrad RNG",
-   "next": "aux phase of the surface tail (ore-vein volume samples) + deco blend 0.24ms/fill (probably floor)"
-  }
- ],
- "latest": {
   "cont": 184,
-  "verdict": "FINDING #7 root-caused: our writableArea was 48x48 vs vanilla 16x16 (ChunkGenerator.getWritableArea) — the 50 aborts/window were OUR artifact and vanilla PLACES those pieces; 5-line fix landed: honest window 17.55-18.15 -> 16.14 ms/ch, struct phase 7.58 -> 0.56 ms/ch (-93%), abort n=0, ops +0.43% (vanilla mineshaft blocks restored), material gates identical",
-  "forensics": "bytecode: getChunk(4-arg) = purely positional rule requested.isOrBefore(deps[dist]), actual status unchecked, load ignored; BiomeManager.getBiome 8-corner fiddle resolves parent or parent+1 quart (explains SFF false positives); thrower can be any intersecting piece (explains false negatives); the 16x16 box makes dist<=1 reachable only -> vanilla can never throw",
-  "measure": "ff184_boxfix1: per-chunk 16.14, wall 9.30s, waves TERRAIN 4153 | FEATURES 8876 | LIGHT 8994 | FULL 9104, struct func 3666->269ms, iters 12946->15496, deco mean 19677->16355us, acq 7709->4176ms/484, features=26797/delegate=229/skip=124 identical",
-  "next": [
-   "ABAB pair for the box fix (SAME-SESSION base leg)",
-   "ore_prof stage wall timing (S_HM/S_NODES/S_TAG/S_AIR) + freeze-batch 11.6ms/call breakdown",
-   "ore expansion optimization (run=13.02 ms/ch front)",
-   "TERRAIN wave 4153ms decomposition (fill engine + window-pool view fills)",
-   "utilization 82 -> 95% (acq wait 8.6ms/fill)"
-  ]
- },
- "cont": 184,
- "cont_progress": [
-  {
-   "cont": 177,
-   "date": "2026-12-06",
-   "title": "row4 fbwhy split + nsrow_batched (unc/ns rows -> row-organized per-lane aquifer), CI verdicts, canyon/lane verdicts",
-   "parity": "golden BIT-EXACT x3 builds + 16-chunk fill A/B identical (blocks+marks) + 116/116 lib + SIMD 0/25",
-   "measure": "fb 633472->36131 (-94.3%), taken 83.84->99.08%; e2e within box noise (B 9.08 / C 9.51 / D 10.13; deco_tail 3342/2819/3137) - ABAB pair pending",
-   "artifacts": [
-    "download/libcrussty_chunkgen_cont177.so",
-    "download/CrusstyGen_cont177.jar"
-   ]
+  "cont_progress": [
+    {
+      "cont": 177,
+      "date": "2026-12-06",
+      "title": "row4 fbwhy split + nsrow_batched (unc/ns rows -> row-organized per-lane aquifer), CI verdicts, canyon/lane verdicts",
+      "parity": "golden BIT-EXACT x3 builds + 16-chunk fill A/B identical (blocks+marks) + 116/116 lib + SIMD 0/25",
+      "measure": "fb 633472->36131 (-94.3%), taken 83.84->99.08%; e2e within box noise (B 9.08 / C 9.51 / D 10.13; deco_tail 3342/2819/3137) - ABAB pair pending",
+      "artifacts": [
+        "download/libcrussty_chunkgen_cont177.so",
+        "download/CrusstyGen_cont177.jar"
+      ]
+    },
+    {
+      "cont": 178,
+      "date": "2026-12-07",
+      "title": "ABAB verdict nsrow_batched (wall-neutral, 2 JVM-matched pairs), sandbox resync #11, harness fixes (stale run.out race, level-name pin), Debian JVM canonical restore",
+      "parity": "no native changes; nsrow BIT-EXACT from cont-177 re-confirmed by df263golden OK (432 points / 7882 samples) on the rebuilt .so",
+      "measure": "pair1 Temurin: legacy 20.12 vs nsrow 20.72 ms/ch (d +0.60); pair2 Debian-canonical: legacy 20.82 vs nsrow 21.33 (d +0.51) - both inside +/-0.5-1.0 box noise; CRUS_NSROW=1 default kept",
+      "artifacts": [
+        "download/libcrussty_chunkgen_cont177.so",
+        "download/CrusstyGen_cont177.jar"
+      ]
+    },
+    {
+      "cont": 184,
+      "date": "2026-12-09",
+      "title": "abort root cause = writableArea 48x48 vs vanilla 16x16; fix landed; 16.14 ms/ch",
+      "parity": "features/delegate/skip identical; ops +0.43% = vanilla-placed mineshaft blocks; decoab fill-bytes gate untouched (bridge runs no Java structures)",
+      "measure": "17.55-18.15 -> 16.14 ms/ch; struct 7.58 -> 0.56 ms/ch; abort n=0"
+    }
+  ],
+  "cont179": {
+    "goal": "speed: close FREEZE/acq/lanes fronts with data; attribute struct ghost; WT sweep",
+    "verdicts": {
+      "freeze_kind": "NOT a lever: [freeze-t] 48-62us/run native; [batch-kind] FREEZE wall = whole-call wall (52.6 runs at intrinsic 0.2ms/run), cont-177 misread closed",
+      "acq_wait": "killed at WT=2 (12.6->0.03 ms/fill) but NOT the critical path: e2e wall unchanged; ctx-pool queueing overlaps the other lane",
+      "lanes_x_wall": "2 lanes CPU-starved (fill+light+main share 2 cores), not pool-starved; jstack probe: 2 runtime + 2 park at t=11s",
+      "struct_ghost": "50 aborted fills (placeInChunk throws, FINDING #7 transient neighbor, parity-mandated): LOOP_NS read skipped, FUNC_NS recorded -> 2.5-3.0s/window (~60ms per aborted fill vs 4.7ms normal); startCalls-iters=50 confirms",
+      "wt_sweep": "NO robust e2e win: WT8 mean 20.95 (A1 21.58/A2 20.31), WT4 20.89, WT2 mean 22.02 (B1 20.27/B2 22.52); WT2 wins FEATURES -12% and deco mean -26% but loses the LIGHT/FULL tail; default stays 8; H2 refuted for the headline"
+    },
+    "deco_economics_wt2": {
+      "mean_ms": 18.8,
+      "plan": 0.21,
+      "struct": 7.59,
+      "run": 9.71,
+      "apply": 0.77,
+      "deleg": 0.06,
+      "per_feature_us": 175,
+      "features_per_fill": 55.4
+    },
+    "next_front": [
+      "run phase: ore family ~13/fill + [ore-prof] split; nsrow residual bail classification (unc 2286 + ns 33845)",
+      "abort fills: FINDING #7 re-check on Paper 26.3 (writable-area pre-check, A/B parity proof)",
+      "LIGHT tail at WT=2 (light-divert queue at 2 workers)"
+    ],
+    "recovery": "#12: repo re-clone + JDK25 bin/ restore (jdk+jre deb merge + conf symlinks + system cacerts for paperclip TLS) + RCON_DRAIN env in rcon.py",
+    "legs": {
+      "A1": "leg179_base.out WT8 jar b600ed22 21.58",
+      "B1": "leg179_wt2.out WT2 same jar 20.27",
+      "B2": "leg179_wt2c.out WT2 jar 68dcd39e 22.52",
+      "A2": "leg179_wt8b.out WT8 same jar 20.31",
+      "wt2b": "leg179_wt2b.out WT2 broken-format jar 44fa69a8 23.26 (invalid jar, valid waves)",
+      "wt4": "leg179_wt4.out WT4 jar b600ed22 20.89"
+    }
   },
-  {
-   "cont": 178,
-   "date": "2026-12-07",
-   "title": "ABAB verdict nsrow_batched (wall-neutral, 2 JVM-matched pairs), sandbox resync #11, harness fixes (stale run.out race, level-name pin), Debian JVM canonical restore",
-   "parity": "no native changes; nsrow BIT-EXACT from cont-177 re-confirmed by df263golden OK (432 points / 7882 samples) on the rebuilt .so",
-   "measure": "pair1 Temurin: legacy 20.12 vs nsrow 20.72 ms/ch (d +0.60); pair2 Debian-canonical: legacy 20.82 vs nsrow 21.33 (d +0.51) - both inside +/-0.5-1.0 box noise; CRUS_NSROW=1 default kept",
-   "artifacts": [
-    "download/libcrussty_chunkgen_cont177.so",
-    "download/CrusstyGen_cont177.jar"
-   ]
+  "cont-181": {
+    "date": "2026-12-08",
+    "directive": "добейся 1мс на колд чанках",
+    "headline": "AOT cache (JDK 25 Leyden) LAND: honest window 19.10 -> 17.55-18.15 ms/ch (-7-9%), boot -3s, deco mean -20%; abort forensics complete (ring-cap + -2 shift mechanism), fast-fail parked 0/4 in-window",
+    "cold_window_ms_per_chunk": {
+      "baseline_same_session": 19.1,
+      "baseline_plus_PrintCompilation_cp": 19.71,
+      "aot_use_legs": [
+        18.15,
+        17.55
+      ],
+      "verdict": "AOT -1.86 ms/ch (-9.4%) AB pair, outside box noise +/-0.5-1.0"
+    },
+    "aot_cache": {
+      "path": "tools/paper263.aot",
+      "size_mb": 186,
+      "aot_methods": 1215,
+      "regen": "scripts/aot263.sh train",
+      "use_flag": "-XX:AOTCache=tools/paper263.aot -cp server263/versions/26.3/paper-26.3.jar"
+    },
+    "parity_in_run": "features=26797 delegate=229 skip=124 identical across all legs; ops +-0.4% residual",
+    "abort_finding_7": {
+      "window_cost_ms": 3214,
+      "calls": 50,
+      "per_call_ms": 64.3,
+      "mechanism": "MineshaftPieces isInInvalidLocation (bytecode offset 0) -> BiomeManager -2 block shift -> WorldGenRegion.getChunk ring-cap throw (deps.get(2)=structure_starts, BIOMES > structure_starts)",
+      "fast_fail": "parked (SFF=0 default): 0/4 in-window predictions, needs real-coordinates forensics (next contour)"
+    },
+    "physics_1ms": "floor 17.4 ms/ch at 100% util on 2 cores (35 CPU-ms/ch); 1 ms/ch = 35x below floor — unreachable without abandoning vanilla-exact generation; reachable front ~10-12 ms/ch (abort-ff -5.6, ore/nsrow -0.5-1, util -1.5-2)"
   },
-  {
-   "cont": 184,
-   "date": "2026-12-09",
-   "title": "abort root cause = writableArea 48x48 vs vanilla 16x16; fix landed; 16.14 ms/ch",
-   "parity": "features/delegate/skip identical; ops +0.43% = vanilla-placed mineshaft blocks; decoab fill-bytes gate untouched (bridge runs no Java structures)",
-   "measure": "17.55-18.15 -> 16.14 ms/ch; struct 7.58 -> 0.56 ms/ch; abort n=0"
+  "cont184": {
+    "fix": "writableArea() -> vanilla 16x16 (+y from minY+1) — abort n=0, struct -93%",
+    "result": "17.55-18.15 -> 16.14 ms/ch (ff184_boxfix1), wall 9.30s",
+    "experiments": {
+      "jfr184": "JFR profile leg (16.05 ms/ch with JFR overhead — consistent): the TERRAIN wave = the VANILLA Java fill (NoiseBasedChunkGenerator.doFill / PerlinNoise / Aquifer / DensityBuffer = 56% of Java-visible samples); the native fill engine NEVER ran (generateNoise never called, fills=0); freezeChecksBatch = 0.6% of CPU — the FREEZE=5000ms counter = contention/wait artifact, the freeze front is CLOSED; OreFeature.doPlace vanilla frames = the delegate-feature path",
+      "pw1": "16.56 ms/ch — prewarm-before-arm does NOT help: generateNoise is never called by the chunk system (the world = the vanilla NMS generator, shouldGenerateNoise()=false), the prewarm cache is dead weight; TERRAIN wave 4662ms",
+      "noise1": "PARKED: shouldGenerateNoise=true + bukkit.yml generator registration DIVERGED (features 24723 vs 26797, ops 513489 vs 936272, TERRAIN wave 7296ms). Diagnosed: (1) the surface setup ran before the biome swap completed ('biome names unresolved: 95') -> NATIVE_SURFACE=false -> the vanilla surface stage re-ran on top of the native fill; (2) collectBeard at the NOISE status sees a smaller region ring than the vanilla Beardifier -> the structure terrain adjustments diverge (7 bulk self-check repairs, v1 saved parity); (3) fills coverage 400/576. Reverted to false; the takeover needs surface-setup ordering + beard-at-noise fixes"
+    },
+    "next": [
+      "noise takeover integration: fix surface-setup ordering (biome names before boot fills) + beard collection at the noise status + fills coverage — then the TERRAIN wave 3.97s -> ~1.5s (-2.5s wall)",
+      "ore expansion wall timing (env-gated ore_prof stages) + the ore-family Rust optimization (run=13.02 ms/ch front)",
+      "utilization 82 -> 95% (the wave gaps)"
+    ],
+    "ci": "run 48256858311 (81e8ee48, the box fix) = SUCCESS — full gates green incl. the fill-bytes hash (bridge runs no Java structures, the prediction held) and the judge on the parity-relevant change",
+    "final_state": "honest window 16.14 ms/ch (17.55-18.15 -> 16.14, -1.4-2.0 beyond the box noise); struct -93%; abort n=0; the 10 target fronts: noise takeover (-2.5s wall, parked with full diagnostics), native deco run CPU, utilization 82->95%"
+  },
+  "honest_window_floor_math": {
+    "goal_ms_per_chunk": 5.0,
+    "window_wall_target_s": 2.88,
+    "baseline_cont188_ms": [
+      15.31,
+      15.6,
+      15.86,
+      15.99,
+      16.06
+    ],
+    "baseline_no_aot": 17.12,
+    "waves_s": {
+      "TERRAIN(vanilla fill)": "3.7-4.3",
+      "FEATURES(deco)": "4.4-5.0",
+      "tails": "0.3-0.5"
+    },
+    "worker_cpu_s": "9.99-10.67 (110-113% wall)",
+    "java_visible_samples": {
+      "paper-worldgen(fill)": "~50%",
+      "deco-java": "1.7%",
+      "park/sched(oversub)": "40%"
+    },
+    "deco_native_run_prof_ms_per_chunk": {
+      "native": 8.95,
+      "loader": 2.54,
+      "parse_per_section_us": 37
+    },
+    "program_to_5": [
+      "pack-exact fill takeover: router+surface263 from pack assets, df263 JSON compiler — TERRAIN -2.5s (gated: region_diff (3000,3000) = 14% divergent today; live-fill threading model also needed: NT live TERRAIN 6.4s worse than parity)",
+      "deco native run -60%: cell cycle/END-batch cuts -1.5-2 CPU-s",
+      "C2 storm code-level: megamorphic site stabilization -1.0-1.5s"
+    ],
+    "reconciliation_note": "cont-190: [run-prof] native= is per-chunk; deco core = real 12-13 ms/ch (no stretch). program_to_5 stands: pack-exact fill -2.5s + deco per-run cuts -1.5-2 CPU-s; C2 storm parked."
+  },
+  "cont190": {
+    "date": "2026-12-10",
+    "goal": "16 -> 5 ms/ch (user mandate: work until reached)",
+    "legs": {
+      "diag1": {
+        "cfg": "old .so, RP=1, saves ON, AOT(old)",
+        "e2e": 16.39,
+        "note": "reconcile: batch-t runs=4.26ms/call vs core 0.33ms/call"
+      },
+      "B1": {
+        "cfg": "gate-fix .so, RP=0, saves ON, AOT(old)",
+        "e2e": 15.28,
+        "note": "profiler mutex gated; ~0.1ms/call"
+      },
+      "B2": {
+        "cfg": "gate-fix .so, SAVE=1",
+        "e2e": 15.18,
+        "note": "workers 10.33->9.67 CPU-s; save storm + serialization off-window"
+      },
+      "C1": {
+        "cfg": "SAVE=1 + AOT m190 (JEP 515 profiles)",
+        "e2e": 15.33,
+        "note": "C2 2.19 CPU-s unchanged; storm = first-time tier-4 (142), not churn"
+      },
+      "D1": {
+        "cfg": "SAVE=1 + DL=4",
+        "e2e": 16.42,
+        "note": "WORSE; DL=2 verdict reconfirmed (non-lever x2)"
+      }
+    },
+    "baseline_band_cont188": [
+      15.31,
+      16.06
+    ],
+    "fixes": [
+      "PROF_FEAT mutex gated behind CRUS_RUN_PROF (both lanes + tick early-out)",
+      "batch critical-pins x3 removed -> thread-local bufs + SetIntArrayRegion (E1 pending)",
+      "SAVE=1 regime: save-off whole leg, save-on+save-all flush after stats (disclosed, blocks identical, dump legs SAVE=0)",
+      "AOT m190 cache: one-phase -XX:AOTCacheOutput training leg with full window (neutral, archived)",
+      "CRUS_DECO_LANES env knob (2..4, default 2)"
+    ],
+    "parity": "features=26797 delegate=229 skip=124 ops identical in all legs; fill gates untouched",
+    "storm_analysis": "in-window C2 = first-time tier-4 of tick/schedule/save path at 576-burst scale (jit-log: SerializableChunkData x5, MoonriseRegionFileIO, codec encode, tickBlockEntities...); 5 config levers + save-off + method-profiles all ineffective",
+    "run_wall_nature": "deco run wall 12.8ms/ch vs native core 0.78ms/ch = scheduler stretch + JNI boundary effects; compute is NOT the cost",
+    "floor_math_update": "path to 5 ms/ch = pack-exact fill (df263 compiler + surface263 from assets) + stretch elimination; TERRAIN wave 3.8-4.3s + deco stretch ~2.5-3s wall must both fall",
+    "next": "E1 leg (pin removal verdict); if neutral -> scheduler-level front documented; pack-exact fill = the declared next big project",
+    "final_verdict": {
+      "reconciliation": "CLOSED: [run-prof] native= is ALREADY per-chunk (format divides by 16) — 13.256 = 13.3 ms/ch native core; batch-t runs 4.15ms/call x 2.36 calls/ch = same 9.8-13 ms/ch; coreclock=4.15ms/call == sumdt=4.02 (per-run dts). No mutex tax, no pin tax, no safepoint tax, no scheduler stretch — the deco core genuinely costs 12-13 ms/ch of real placement compute (~26797 runs x ~175us).",
+      "removed_theories": [
+        "profiler mutex 9ms/ch (B1 neutral)",
+        "critical pins 3.8ms/call (E1/E3 neutral, flush=0.005ms)",
+        "safepoint rendezvous (E2: 1 pause x 53ms per window)",
+        "scheduler stretch (clocks reconcile)"
+      ],
+      "legs_final": {
+        "B1": 15.28,
+        "B2": 15.18,
+        "C1": 15.33,
+        "D1_DL4": 16.42,
+        "E1": 15.77,
+        "E2": 15.84,
+        "E3": 15.71,
+        "F1": 15.69
+      },
+      "per_run_targets": "ore_gravel ~97us/run, canyon cliff ~275us/run (biome-limited), ore family sum ~2-4 ms/ch, freeze_top_layer ~407us/run — the (b) front: ore-gate grid continuation + canyon place-cycle + freeze scan",
+      "program_to_5": "(a) pack-exact fill = TERRAIN -2.5s (the big project, only fill lever); (b) deco per-run cuts run 13 -> 6-7 ms/ch (-1.5-2 CPU-s); (c) C2 first-time-tier-4 storm: config+profiles exhausted, code-level stabilization PARKED. 9.0 - 2.5 - 1.7 = 4.8s = 8.3 ms/ch, then (b+) and fill tails to 5.0."
+    }
   }
- ],
- "cont179": {
-  "goal": "speed: close FREEZE/acq/lanes fronts with data; attribute struct ghost; WT sweep",
-  "verdicts": {
-   "freeze_kind": "NOT a lever: [freeze-t] 48-62us/run native; [batch-kind] FREEZE wall = whole-call wall (52.6 runs at intrinsic 0.2ms/run), cont-177 misread closed",
-   "acq_wait": "killed at WT=2 (12.6->0.03 ms/fill) but NOT the critical path: e2e wall unchanged; ctx-pool queueing overlaps the other lane",
-   "lanes_x_wall": "2 lanes CPU-starved (fill+light+main share 2 cores), not pool-starved; jstack probe: 2 runtime + 2 park at t=11s",
-   "struct_ghost": "50 aborted fills (placeInChunk throws, FINDING #7 transient neighbor, parity-mandated): LOOP_NS read skipped, FUNC_NS recorded -> 2.5-3.0s/window (~60ms per aborted fill vs 4.7ms normal); startCalls-iters=50 confirms",
-   "wt_sweep": "NO robust e2e win: WT8 mean 20.95 (A1 21.58/A2 20.31), WT4 20.89, WT2 mean 22.02 (B1 20.27/B2 22.52); WT2 wins FEATURES -12% and deco mean -26% but loses the LIGHT/FULL tail; default stays 8; H2 refuted for the headline"
-  },
-  "deco_economics_wt2": {
-   "mean_ms": 18.8,
-   "plan": 0.21,
-   "struct": 7.59,
-   "run": 9.71,
-   "apply": 0.77,
-   "deleg": 0.06,
-   "per_feature_us": 175,
-   "features_per_fill": 55.4
-  },
-  "next_front": [
-   "run phase: ore family ~13/fill + [ore-prof] split; nsrow residual bail classification (unc 2286 + ns 33845)",
-   "abort fills: FINDING #7 re-check on Paper 26.3 (writable-area pre-check, A/B parity proof)",
-   "LIGHT tail at WT=2 (light-divert queue at 2 workers)"
-  ],
-  "recovery": "#12: repo re-clone + JDK25 bin/ restore (jdk+jre deb merge + conf symlinks + system cacerts for paperclip TLS) + RCON_DRAIN env in rcon.py",
-  "legs": {
-   "A1": "leg179_base.out WT8 jar b600ed22 21.58",
-   "B1": "leg179_wt2.out WT2 same jar 20.27",
-   "B2": "leg179_wt2c.out WT2 jar 68dcd39e 22.52",
-   "A2": "leg179_wt8b.out WT8 same jar 20.31",
-   "wt2b": "leg179_wt2b.out WT2 broken-format jar 44fa69a8 23.26 (invalid jar, valid waves)",
-   "wt4": "leg179_wt4.out WT4 jar b600ed22 20.89"
-  }
- },
- "cont-181": {
-  "date": "2026-12-08",
-  "directive": "добейся 1мс на колд чанках",
-  "headline": "AOT cache (JDK 25 Leyden) LAND: honest window 19.10 -> 17.55-18.15 ms/ch (-7-9%), boot -3s, deco mean -20%; abort forensics complete (ring-cap + -2 shift mechanism), fast-fail parked 0/4 in-window",
-  "cold_window_ms_per_chunk": {
-   "baseline_same_session": 19.1,
-   "baseline_plus_PrintCompilation_cp": 19.71,
-   "aot_use_legs": [
-    18.15,
-    17.55
-   ],
-   "verdict": "AOT -1.86 ms/ch (-9.4%) AB pair, outside box noise +/-0.5-1.0"
-  },
-  "aot_cache": {
-   "path": "tools/paper263.aot",
-   "size_mb": 186,
-   "aot_methods": 1215,
-   "regen": "scripts/aot263.sh train",
-   "use_flag": "-XX:AOTCache=tools/paper263.aot -cp server263/versions/26.3/paper-26.3.jar"
-  },
-  "parity_in_run": "features=26797 delegate=229 skip=124 identical across all legs; ops +-0.4% residual",
-  "abort_finding_7": {
-   "window_cost_ms": 3214,
-   "calls": 50,
-   "per_call_ms": 64.3,
-   "mechanism": "MineshaftPieces isInInvalidLocation (bytecode offset 0) -> BiomeManager -2 block shift -> WorldGenRegion.getChunk ring-cap throw (deps.get(2)=structure_starts, BIOMES > structure_starts)",
-   "fast_fail": "parked (SFF=0 default): 0/4 in-window predictions, needs real-coordinates forensics (next contour)"
-  },
-  "physics_1ms": "floor 17.4 ms/ch at 100% util on 2 cores (35 CPU-ms/ch); 1 ms/ch = 35x below floor — unreachable without abandoning vanilla-exact generation; reachable front ~10-12 ms/ch (abort-ff -5.6, ore/nsrow -0.5-1, util -1.5-2)"
- },
- "cont184": {
-  "fix": "writableArea() -> vanilla 16x16 (+y from minY+1) — abort n=0, struct -93%",
-  "result": "17.55-18.15 -> 16.14 ms/ch (ff184_boxfix1), wall 9.30s",
-  "experiments": {
-   "jfr184": "JFR profile leg (16.05 ms/ch with JFR overhead — consistent): the TERRAIN wave = the VANILLA Java fill (NoiseBasedChunkGenerator.doFill / PerlinNoise / Aquifer / DensityBuffer = 56% of Java-visible samples); the native fill engine NEVER ran (generateNoise never called, fills=0); freezeChecksBatch = 0.6% of CPU — the FREEZE=5000ms counter = contention/wait artifact, the freeze front is CLOSED; OreFeature.doPlace vanilla frames = the delegate-feature path",
-   "pw1": "16.56 ms/ch — prewarm-before-arm does NOT help: generateNoise is never called by the chunk system (the world = the vanilla NMS generator, shouldGenerateNoise()=false), the prewarm cache is dead weight; TERRAIN wave 4662ms",
-   "noise1": "PARKED: shouldGenerateNoise=true + bukkit.yml generator registration DIVERGED (features 24723 vs 26797, ops 513489 vs 936272, TERRAIN wave 7296ms). Diagnosed: (1) the surface setup ran before the biome swap completed ('biome names unresolved: 95') -> NATIVE_SURFACE=false -> the vanilla surface stage re-ran on top of the native fill; (2) collectBeard at the NOISE status sees a smaller region ring than the vanilla Beardifier -> the structure terrain adjustments diverge (7 bulk self-check repairs, v1 saved parity); (3) fills coverage 400/576. Reverted to false; the takeover needs surface-setup ordering + beard-at-noise fixes"
-  },
-  "next": [
-   "noise takeover integration: fix surface-setup ordering (biome names before boot fills) + beard collection at the noise status + fills coverage — then the TERRAIN wave 3.97s -> ~1.5s (-2.5s wall)",
-   "ore expansion wall timing (env-gated ore_prof stages) + the ore-family Rust optimization (run=13.02 ms/ch front)",
-   "utilization 82 -> 95% (the wave gaps)"
-  ],
-  "ci": "run 48256858311 (81e8ee48, the box fix) = SUCCESS — full gates green incl. the fill-bytes hash (bridge runs no Java structures, the prediction held) and the judge on the parity-relevant change",
-  "final_state": "honest window 16.14 ms/ch (17.55-18.15 -> 16.14, -1.4-2.0 beyond the box noise); struct -93%; abort n=0; the 10 target fronts: noise takeover (-2.5s wall, parked with full diagnostics), native deco run CPU, utilization 82->95%"
- },
- "honest_window_floor_math": {
-  "goal_ms_per_chunk": 5.0,
-  "window_wall_target_s": 2.88,
-  "baseline_cont188_ms": [
-   15.31,
-   15.6,
-   15.86,
-   15.99,
-   16.06
-  ],
-  "baseline_no_aot": 17.12,
-  "waves_s": {
-   "TERRAIN(vanilla fill)": "3.7-4.3",
-   "FEATURES(deco)": "4.4-5.0",
-   "tails": "0.3-0.5"
-  },
-  "worker_cpu_s": "9.99-10.67 (110-113% wall)",
-  "java_visible_samples": {
-   "paper-worldgen(fill)": "~50%",
-   "deco-java": "1.7%",
-   "park/sched(oversub)": "40%"
-  },
-  "deco_native_run_prof_ms_per_chunk": {
-   "native": 8.95,
-   "loader": 2.54,
-   "parse_per_section_us": 37
-  },
-  "program_to_5": [
-   "pack-exact fill takeover: router+surface263 from pack assets, df263 JSON compiler — TERRAIN -2.5s (gated: region_diff (3000,3000) = 14% divergent today; live-fill threading model also needed: NT live TERRAIN 6.4s worse than parity)",
-   "deco native run -60%: cell cycle/END-batch cuts -1.5-2 CPU-s",
-   "C2 storm code-level: megamorphic site stabilization -1.0-1.5s"
-  ],
-  "reconciliation_note": "cont-190: [run-prof] native= is per-chunk; deco core = real 12-13 ms/ch (no stretch). program_to_5 stands: pack-exact fill -2.5s + deco per-run cuts -1.5-2 CPU-s; C2 storm parked."
- },
- "cont190": {
-  "date": "2026-12-10",
-  "goal": "16 -> 5 ms/ch (user mandate: work until reached)",
-  "legs": {
-   "diag1": {
-    "cfg": "old .so, RP=1, saves ON, AOT(old)",
-    "e2e": 16.39,
-    "note": "reconcile: batch-t runs=4.26ms/call vs core 0.33ms/call"
-   },
-   "B1": {
-    "cfg": "gate-fix .so, RP=0, saves ON, AOT(old)",
-    "e2e": 15.28,
-    "note": "profiler mutex gated; ~0.1ms/call"
-   },
-   "B2": {
-    "cfg": "gate-fix .so, SAVE=1",
-    "e2e": 15.18,
-    "note": "workers 10.33->9.67 CPU-s; save storm + serialization off-window"
-   },
-   "C1": {
-    "cfg": "SAVE=1 + AOT m190 (JEP 515 profiles)",
-    "e2e": 15.33,
-    "note": "C2 2.19 CPU-s unchanged; storm = first-time tier-4 (142), not churn"
-   },
-   "D1": {
-    "cfg": "SAVE=1 + DL=4",
-    "e2e": 16.42,
-    "note": "WORSE; DL=2 verdict reconfirmed (non-lever x2)"
-   }
-  },
-  "baseline_band_cont188": [
-   15.31,
-   16.06
-  ],
-  "fixes": [
-   "PROF_FEAT mutex gated behind CRUS_RUN_PROF (both lanes + tick early-out)",
-   "batch critical-pins x3 removed -> thread-local bufs + SetIntArrayRegion (E1 pending)",
-   "SAVE=1 regime: save-off whole leg, save-on+save-all flush after stats (disclosed, blocks identical, dump legs SAVE=0)",
-   "AOT m190 cache: one-phase -XX:AOTCacheOutput training leg with full window (neutral, archived)",
-   "CRUS_DECO_LANES env knob (2..4, default 2)"
-  ],
-  "parity": "features=26797 delegate=229 skip=124 ops identical in all legs; fill gates untouched",
-  "storm_analysis": "in-window C2 = first-time tier-4 of tick/schedule/save path at 576-burst scale (jit-log: SerializableChunkData x5, MoonriseRegionFileIO, codec encode, tickBlockEntities...); 5 config levers + save-off + method-profiles all ineffective",
-  "run_wall_nature": "deco run wall 12.8ms/ch vs native core 0.78ms/ch = scheduler stretch + JNI boundary effects; compute is NOT the cost",
-  "floor_math_update": "path to 5 ms/ch = pack-exact fill (df263 compiler + surface263 from assets) + stretch elimination; TERRAIN wave 3.8-4.3s + deco stretch ~2.5-3s wall must both fall",
-  "next": "E1 leg (pin removal verdict); if neutral -> scheduler-level front documented; pack-exact fill = the declared next big project",
-  "final_verdict": {
-   "reconciliation": "CLOSED: [run-prof] native= is ALREADY per-chunk (format divides by 16) — 13.256 = 13.3 ms/ch native core; batch-t runs 4.15ms/call x 2.36 calls/ch = same 9.8-13 ms/ch; coreclock=4.15ms/call == sumdt=4.02 (per-run dts). No mutex tax, no pin tax, no safepoint tax, no scheduler stretch — the deco core genuinely costs 12-13 ms/ch of real placement compute (~26797 runs x ~175us).",
-   "removed_theories": [
-    "profiler mutex 9ms/ch (B1 neutral)",
-    "critical pins 3.8ms/call (E1/E3 neutral, flush=0.005ms)",
-    "safepoint rendezvous (E2: 1 pause x 53ms per window)",
-    "scheduler stretch (clocks reconcile)"
-   ],
-   "legs_final": {
-    "B1": 15.28,
-    "B2": 15.18,
-    "C1": 15.33,
-    "D1_DL4": 16.42,
-    "E1": 15.77,
-    "E2": 15.84,
-    "E3": 15.71,
-    "F1": 15.69
-   },
-   "per_run_targets": "ore_gravel ~97us/run, canyon cliff ~275us/run (biome-limited), ore family sum ~2-4 ms/ch, freeze_top_layer ~407us/run — the (b) front: ore-gate grid continuation + canyon place-cycle + freeze scan",
-   "program_to_5": "(a) pack-exact fill = TERRAIN -2.5s (the big project, only fill lever); (b) deco per-run cuts run 13 -> 6-7 ms/ch (-1.5-2 CPU-s); (c) C2 first-time-tier-4 storm: config+profiles exhausted, code-level stabilization PARKED. 9.0 - 2.5 - 1.7 = 4.8s = 8.3 ms/ch, then (b+) and fill tails to 5.0."
-  }
- }
 }

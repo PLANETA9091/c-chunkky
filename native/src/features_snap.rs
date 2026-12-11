@@ -29,6 +29,40 @@ use std::collections::HashMap;
 pub static BIOME_FULL: std::sync::LazyLock<std::sync::RwLock<HashMap<String, Vec<String>>>> =
     std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
 
+/// cont-191: bumped on EVERY BIOME_FULL write (seed + handshake) — uid-set
+/// cache entries carrying a stale epoch are rebuilt (the handshake clears and
+/// overwrites the map, so a cached set could outlive its refs otherwise).
+pub static BIOME_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// cont-191: per-biome uid BITSET of placed features (BiomeFilter O(1) leg).
+/// The linear `refs.iter().any(|p| p == placed)` scan cost O(refs) string
+/// compares per memo MISS (284+ calls/chunk); the bitset turns the verdict
+/// into one word test. Entry = (epoch, uid_len, uid_fp, bits); the (len, fp)
+/// guard pins the entry to the uid_names slice that built it (a different
+/// plan would index the same bits differently — fp covers first/last/mid
+/// + length so cross-plan hits are effectively impossible), and the epoch
+/// guard invalidates on handshake rewrites.
+pub static BIOME_UID_SETS: std::sync::LazyLock<
+    std::sync::RwLock<HashMap<String, (u64, usize, u64, std::sync::Arc<Vec<u64>>)>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+
+/// uid_names fingerprint: (len, fxhash64 of first+mid+last contents) — O(1)
+/// per call (indices only), computed at build time over the full slice.
+fn uid_fp(uid_names: &[String]) -> (usize, u64) {
+    let n = uid_names.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let mut h: u64 = 0;
+    for s in [0usize, n / 2, n - 1] {
+        for b in uid_names[s].as_bytes() {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+        h = h.rotate_left(29) ^ (s as u64);
+    }
+    (n, h)
+}
+
 
 
 /// One section: block palette (nameIdx+flags), packed raw, biome palette.
@@ -53,6 +87,35 @@ pub struct SnapSection {
     pub bio_names: Vec<Box<str>>,
     pub bio_pal: Vec<u16>,
     pub bio_raw: Vec<u64>,
+    /// cont-191: section air flag — 0 = unknown, 1 = NO palette entry carries
+    /// IS_AIR (the section cannot contain a single air cell), 2 = has air.
+    /// Palette-scan lazily computed, Cell-owned (sections are borrowed shared);
+    /// a reload rebuilds the section object, so the flag is always fresh-epoch.
+    /// Feeds the ore isAdjacentToAir section-proof prune (verdict-neutral: the
+    /// prune fires only when every neighbor's section PROVABLY has no air —
+    /// the exact scan's answer would be false there).
+    pub air_state: std::cell::Cell<u8>,
+}
+
+impl SnapSection {
+    /// true = this section holds at least one air palette entry (cached).
+    #[inline]
+    pub fn air_any(&self) -> bool {
+        let f = self.air_state.get();
+        if f == 0 {
+            let any = self.pal.iter().any(|&(_, fl)| fl & flags::IS_AIR != 0);
+            self.air_state.set(if any { 2 } else { 1 });
+            any
+        } else {
+            f == 2
+        }
+    }
+
+    /// false = NO air palette entry (cached) — the proof side of the prune.
+    #[inline]
+    pub fn air_none(&self) -> bool {
+        !self.air_any()
+    }
 }
 
 /// Block palette flag bits — MUST match DecoDriver.stateFlags (Java).
@@ -404,6 +467,7 @@ pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
         bio_names,
         bio_pal,
         bio_raw,
+        air_state: std::cell::Cell::new(0),
     })
 }
 
@@ -1506,6 +1570,11 @@ impl DecoLevelExt for ChunkLevel<'_> {
         self.inner.freeze_checks_chunk(ox, oz)
     }
 
+    /// cont-191: the section-proof air prune (see neighbors_air_free_impl).
+    fn neighbors_air_free(&self, pos: BlockPos) -> bool {
+        self.neighbors_air_free_impl(pos)
+    }
+
     fn is_solid_render(&self, pos: BlockPos) -> bool {
         // snapshot SOLID_RENDER flag (free palette lookup): the geode RAW-op
         // gate needs the OLD state's opacity at emit time; the JNI upcall
@@ -2021,6 +2090,15 @@ impl<'a> ChunkLevel<'a> {
         // production only after the whole pass resolved.
         let mut pending: std::collections::HashMap<(i32, i32, i32), String> =
             std::collections::HashMap::new();
+        // cont-191: per-quart biome+climate memo — the 256 columns of one
+        // pass span a handful of 4x4x4 zoom cells and climates are static per
+        // biome; ~95% of columns bail on the biomeCap BEFORE any state read,
+        // so the biome_zoomed String churn + climate HashMap probe per column
+        // WERE the pass cost. Key (qx, qy, qz) — the y quart rides the key
+        // (top y varies per column). None is cached too: a bail column bails
+        // identically on every memo hit.
+        let mut bcache: HashMap<(i32, i32, i32), Option<(String, (f32, bool, bool))>> =
+            HashMap::new();
         for i in 0..256usize {
             let x = ox + ((i & 15) as i32);
             let z = oz + ((i >> 4) as i32);
@@ -2032,11 +2110,24 @@ impl<'a> ChunkLevel<'a> {
                 freeze_bail!("freeze_heights miss");
             };
             let top = BlockPos::new(x, y, z);
-            let Some(biome) = self.biome_zoomed(top) else {
-                freeze_bail!("biome_zoomed miss");
+            let key = (x >> 2, y >> 2, z >> 2);
+            let got = match bcache.get(&key) {
+                Some(v) => v.clone(),
+                None => {
+                    let b = self.biome_zoomed(top);
+                    let v = match b {
+                        Some(bn) => match self.freeze_climate(&bn) {
+                            Some(c) => Some((bn, c)),
+                            None => None,
+                        },
+                        None => None,
+                    };
+                    bcache.insert(key, v.clone());
+                    v
+                }
             };
-            let Some((base, frozen_mod, precip)) = self.freeze_climate(&biome) else {
-                freeze_bail!("freeze_climate miss (mid/native/NaN)");
+            let Some((biome, (base, frozen_mod, precip))) = got else {
+                freeze_bail!("biome/climate miss (zoom/climate)");
             };
             // biomeCap skip (the Java lane): base >= 0.15 -> 32768
             if !(base < 0.15f32) {
@@ -2142,24 +2233,70 @@ fn cverd_noov() -> bool {
 }
 
 impl ChunkLevel<'_> {
-    /// the pre-cont-186 biome_has_feature body (inherent, so the trait impl
-    /// stays a thin instrumented wrapper).
+    /// cont-191: the biome's placed-feature bitset (cache-first). None = no
+    /// BIOME_FULL entry for the biome (the verdict semantics of the old
+    /// `.map(...).unwrap_or(false)` chain — absent biome answers false).
+    fn biome_uid_bits(&self, biome: &str) -> Option<std::sync::Arc<Vec<u64>>> {
+        let ep = BIOME_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+        let (len, fp) = uid_fp(self.uid_names);
+        if let Ok(m) = BIOME_UID_SETS.read() {
+            if let Some(&(e, l, f, ref bits)) = m.get(biome) {
+                if e == ep && l == len && f == fp {
+                    return Some(bits.clone());
+                }
+            }
+        }
+        let refs = BIOME_FULL.read().ok()?.get(biome)?.clone();
+        let mut bits = vec![0u64; len.div_ceil(64)];
+        for (uid, name) in self.uid_names.iter().enumerate() {
+            if refs.iter().any(|p| p == name) {
+                bits[uid / 64] |= 1u64 << (uid % 64);
+            }
+        }
+        let arc = std::sync::Arc::new(bits);
+        if let Ok(mut m) = BIOME_UID_SETS.write() {
+            m.entry(biome.to_string())
+                .or_insert((ep, len, fp, arc.clone()));
+        }
+        Some(arc)
+    }
+
+    /// cont-191: the pre-cont-186 biome_has_feature body (inherent, so the
+    /// trait impl stays a thin instrumented wrapper). The refs scan is now an
+    /// O(1) bitset test (biome_uid_bits) — same verdicts by construction
+    /// (set membership == linear any()).
     fn biome_has_feature_slow(&self, pos: BlockPos, feature: u32) -> bool {
         if let Some(biome) = self.biome_zoomed(pos) {
+            let native = match self.biome_uid_bits(&biome) {
+                Some(bits) => {
+                    let u = feature as usize;
+                    bits.get(u / 64).is_some_and(|w| (w >> (u % 64)) & 1 != 0)
+                }
+                None => false,
+            };
             let Some(placed) = self.uid_names.get(feature as usize) else {
                 return false;
             };
-            let bf = BIOME_FULL.read().unwrap();
-            let native = bf.get(biome.as_str()).map(|refs| refs.iter().any(|p| p == placed)).unwrap_or(false);
             if std::env::var("CRUS_BIOMECHK").ok().as_deref() == Some("1") {
-                static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let java = self.inner.biome_has_feature(pos, feature);
+                let native = {
+                    // the diag lane keeps the exact legacy scan for the A/B
+                    let bf = BIOME_FULL.read().unwrap();
+                    bf.get(biome.as_str())
+                        .map(|refs| refs.iter().any(|p| p == placed))
+                        .unwrap_or(false)
+                };
+                static LOGGED: std::sync::atomic::AtomicU32 =
+                    std::sync::atomic::AtomicU32::new(0);
                 if java != native {
                     let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if n < 12 {
                         crate::ffi::log_warn(&format!(
                             "[biomechk] ({},{},{}) snap_biome={} placed={} native={} java={} bf_has_entry={}"
-                            , pos.x, pos.y, pos.z, biome, placed, native, java, bf.contains_key(biome.as_str())
+                            , pos.x, pos.y, pos.z, biome, placed, native, java, {
+                                let bf = BIOME_FULL.read().unwrap();
+                                bf.contains_key(biome.as_str())
+                            }
                         ));
                     }
                 }
@@ -2168,6 +2305,48 @@ impl ChunkLevel<'_> {
             return native;
         }
         self.inner.biome_has_feature(pos, feature)
+    }
+
+    /// cont-191: the ore isAdjacentToAir section-proof. TRUE = every one of
+    /// the 6 neighbors is PROVABLY non-air: its snapshot section is fresh AND
+    /// carries the no-air palette flag, and the position is not in the
+    /// overlay (an overlay cell may be a written air). Sections are resolved
+    /// WITHOUT ensure() — an unsnapshotted neighbor means "cannot prove" and
+    /// the caller runs the exact scan (verdict-neutral: the proof path can
+    /// only fire where the exact scan's answer would be false).
+    fn neighbors_air_free_impl(&self, pos: BlockPos) -> bool {
+        const NEIGH: [(i32, i32, i32); 6] = [
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+            (-1, 0, 0),
+            (1, 0, 0),
+        ];
+        {
+            let ov = self.ov.borrow();
+            if !ov.is_empty() {
+                for (dx, dy, dz) in NEIGH {
+                    if ov.contains_key(&(pos.x + dx, pos.y + dy, pos.z + dz)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let s = self.snap.borrow();
+        for (dx, dy, dz) in NEIGH {
+            let (px, py, pz) = (pos.x + dx, pos.y + dy, pos.z + dz);
+            let Some(slot) = s.slot(px >> 4, pz >> 4, py >> 4) else {
+                return false;
+            };
+            let Some(sec) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
+                return false;
+            };
+            if sec.epoch != s.epoch.get() || !sec.air_none() {
+                return false;
+            }
+        }
+        true
     }
 
     /// slot + fresh section for pos (loads lazily through ensure, epoch-aware).

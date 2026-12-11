@@ -572,6 +572,15 @@ pub trait DecoLevelExt: DecoLevel {
     fn ore_gate_max(&self, _x0: i32, _z0: i32, _w: i32) -> Option<i32> {
         None
     }
+    /// cont-191: section-proof ore air prune. TRUE = the level PROVES that
+    /// none of the 6 neighbors of `pos` can be air (every neighbor's snapshot
+    /// section carries the no-air palette flag and none is in the overlay) —
+    /// the exact isAdjacentToAir scan would return false there, so the caller
+    /// skips 6 cell reads. Default false = always run the exact scan (bridge
+    /// levels, mocks, unsnapshotted positions — verdict-neutral by design).
+    fn neighbors_air_free(&self, _pos: BlockPos) -> bool {
+        false
+    }
     /// Full member set of a block tag (the fetch-once registry feed —
     /// features_snap::tag_registry_is). Default None: mocks and raw levels
     /// keep the per-cell bridge semantics.
