@@ -764,7 +764,7 @@ pub fn v263_fill_tail(
     if let Some(b) = biomes {
         grid_prefetch_hood(b, g.min_y, g.height, cx, cz);
     }
-    let prof_on = crate::df263::PROF_ON_263.load(std::sync::atomic::Ordering::Relaxed);
+    let prof_on = crate::df263::prof_stage_on();
     let t_terr = std::time::Instant::now();
     g.fill_chunk(cx, cz, beard_list, out, marks);
     if prof_on {

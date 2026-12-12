@@ -262,9 +262,7 @@ impl Gen263 {
     /// in fill_chunk, hand &pre to every fill_strip — removes the
     /// per-strip maxSurfaceLevel walk (was 0.37ms x strips).
     pub fn aquifer_prefill(&self, volume: &DensityVolume) -> AquiferPrefill263 {
-        let t = crate::df263::PROF_ON_263
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .then(std::time::Instant::now);
+        let t = crate::df263::prof_stage_on().then(std::time::Instant::now);
         let r = self.aquifer_prefill_inner(volume);
         if let Some(t0) = t {
             crate::df263::PROF_STAGE_TERRAIN_PREFILL.fetch_add(
@@ -440,16 +438,76 @@ impl Gen263 {
         // final_density volume sample — the Java createNoiseChunk ordering
         // (aquifer inside NoiseChunk ctor, doFill samples after), so the
         // shared cache cells converge exactly like cachingSamplers.
+        let prof_stage = crate::df263::prof_stage_on();
+        let t_setup = prof_stage.then(std::time::Instant::now);
         let mut aquifer = self.aquifer_for(&mut ctx, &volume);
+        if let Some(t0) = t_setup {
+            crate::df263::PROF_STAGE_TERRAIN_SETUP.fetch_add(
+                t0.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
 
+        let t_sample = prof_stage.then(std::time::Instant::now);
         let mut buf = ctx.scratch.acquire(volume.size());
         self.sample_final_density(&mut ctx, &mut buf, &volume);
+        if let Some(t0) = t_sample {
+            crate::df263::PROF_STAGE_TERRAIN_SAMPLE.fetch_add(
+                t0.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
 
+        let t_walk = prof_stage.then(std::time::Instant::now);
+        // cont-194 region walk: the substance chain is EXACT only inside the
+        // aquifer band [lava_y..skip_above]; above skip_sampling_above_y the
+        // vanilla path is a pure early-out (global fluid at(y), no marks, no
+        // noise/status state) and below the lava bound it is a pure lava fill.
+        // Those two regions become straight stone/water/air/lava fills; the
+        // per-cell (z,x,y-rev) visit ORDER of the exact band is preserved 1:1
+        // (the cont-193 impurity lesson: call order of the noise/status chain
+        // is load-bearing — only pure early-outs are reordered/removed here).
+        let skip_above = aquifer.skip_sampling_above_y;
+        let lava_y = self.sea_level.min(-54);
+        let height_y = volume.size_y;
+        // cont-194 degenerate guard: the fast regions assume the practical
+        // ordering skip_above >= lava_y (skip bound sits at the surface, lava
+        // at -54) AND the CRUS_WALK_REGIONS gate. Anything else falls back to
+        // the fully-exact walk (identical bytes: the band loop handles the
+        // density>0 stone + compute_substance's own skip/lava checks).
+        let (r1_lo, band_lo) = if skip_above >= lava_y && crate::aquifer263::walk_regions_enabled()
+        {
+            (
+                (skip_above + 1 - self.min_y).clamp(0, height_y),
+                (lava_y - self.min_y).clamp(0, height_y),
+            )
+        } else {
+            (height_y, 0)
+        };
+        let r1_lo = r1_lo as i32;
+        let band_lo = band_lo.min(r1_lo) as i32;
         for z in 0..volume.size_z {
             for x in 0..volume.size_x {
-                for y in (0..volume.size_y).rev() {
-                    let block_y = volume.block_y(y);
+                // region 1: block_y in [skip_above+1, top] — stone | water | air
+                for y in r1_lo..height_y {
                     let density = buf[volume.index_unchecked(x, y, z)];
+                    let oi = out_index(self.min_y, volume.block_y(y), x, z);
+                    if density > 0.0 {
+                        out[oi] = STONE_ID;
+                    } else if volume.block_y(y) < self.sea_level {
+                        out[oi] = WATER_ID;
+                    }
+                }
+                // exact band: block_y in [lava_y, skip_above] — DESCENDING
+                // (the vanilla rev() order; the gather rides it per column)
+                for y in (band_lo..r1_lo).rev() {
+                    let density = buf[volume.index_unchecked(x, y, z)];
+                    let block_y = volume.block_y(y);
+                    let oi = out_index(self.min_y, block_y, x, z);
+                    if density > 0.0 {
+                        out[oi] = STONE_ID;
+                        continue;
+                    }
                     let ty = aquifer.compute_substance(
                         &mut ctx,
                         volume.block_x(x),
@@ -459,13 +517,13 @@ impl Gen263 {
                     );
                     let Some(ty) = ty else {
                         // vanilla default block (stone) — always written
-                        out[out_index(self.min_y, block_y, x, z)] = STONE_ID;
+                        out[oi] = STONE_ID;
                         continue;
                     };
                     match ty {
                         FluidTy::Air => { /* vanilla skips the write */ }
                         FluidTy::Water => {
-                            out[out_index(self.min_y, block_y, x, z)] = WATER_ID;
+                            out[oi] = WATER_ID;
                             if aquifer.should_schedule_fluid_update() {
                                 marks.push(crate::aquifer263::pos_as_long(
                                     volume.block_x(x),
@@ -475,7 +533,7 @@ impl Gen263 {
                             }
                         }
                         FluidTy::Lava => {
-                            out[out_index(self.min_y, block_y, x, z)] = LAVA_ID;
+                            out[oi] = LAVA_ID;
                             if aquifer.should_schedule_fluid_update() {
                                 marks.push(crate::aquifer263::pos_as_long(
                                     volume.block_x(x),
@@ -486,7 +544,23 @@ impl Gen263 {
                         }
                     }
                 }
+                // region 2: block_y in [min_y, lava_y-1] — stone | lava | air
+                for y in 0..band_lo {
+                    let density = buf[volume.index_unchecked(x, y, z)];
+                    let oi = out_index(self.min_y, volume.block_y(y), x, z);
+                    if density > 0.0 {
+                        out[oi] = STONE_ID;
+                    } else if volume.block_y(y) < -54 {
+                        out[oi] = LAVA_ID;
+                    }
+                }
             }
+        }
+        if let Some(t0) = t_walk {
+            crate::df263::PROF_STAGE_TERRAIN_WALK.fetch_add(
+                t0.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
         ctx.scratch.release(buf);
     }
@@ -520,7 +594,7 @@ impl Gen263 {
         ctx.beard = crate::beard263::Beardifier263::decode(beard_list);
         // aquifer from the SHARED prefill (the full-volume grid walk ran
         // once in fill_chunk — the strip grid converges to identical values)
-        let prof_on = crate::df263::PROF_ON_263.load(std::sync::atomic::Ordering::Relaxed);
+        let prof_on = crate::df263::prof_stage_on();
         let t_setup = prof_on.then(std::time::Instant::now);
         let mut aquifer = self.aquifer_with_prefill(volume, pre);
         let mut buf = ctx.scratch.acquire(strip_vol.size());
@@ -541,44 +615,86 @@ impl Gen263 {
             );
         }
         let t_walk = prof_on.then(std::time::Instant::now);
+        // cont-194 region walk (strip twin of the fill_chunk split): fast
+        // stone/water/air/lava fills outside the aquifer band, exact chain
+        // inside, visit order preserved 1:1.
+        let skip_above = aquifer.skip_sampling_above_y;
+        let lava_y = self.sea_level.min(-54);
+        let height_y = strip_vol.size_y;
+        // cont-194 degenerate guard (twin of the fill_chunk one)
+        let (r1_lo, band_lo) =
+            if skip_above >= lava_y && crate::aquifer263::walk_regions_enabled() {
+                (
+                    (skip_above + 1 - self.min_y).clamp(0, height_y),
+                    (lava_y - self.min_y).clamp(0, height_y),
+                )
+            } else {
+                (height_y, 0)
+            };
+        let r1_lo = r1_lo as i32;
+        let band_lo = band_lo.min(r1_lo) as i32;
         for z in 0..strip_vol.size_z {
             let z_global = z0 + z;
             for x in 0..strip_vol.size_x {
-                for y in (0..strip_vol.size_y).rev() {
+                for y in r1_lo..height_y {
                     let density = buf[strip_vol.index_unchecked(x, y, z)];
+                    let oi = out_index(self.min_y, strip_vol.block_y(y), x, z_global);
+                    if density > 0.0 {
+                        strip_out[oi] = STONE_ID;
+                    } else if strip_vol.block_y(y) < self.sea_level {
+                        strip_out[oi] = WATER_ID;
+                    }
+                }
+                for y in (band_lo..r1_lo).rev() {
+                    let density = buf[strip_vol.index_unchecked(x, y, z)];
+                    let block_y = strip_vol.block_y(y);
+                    let oi = out_index(self.min_y, block_y, x, z_global);
+                    if density > 0.0 {
+                        strip_out[oi] = STONE_ID;
+                        continue;
+                    }
                     let ty = aquifer.compute_substance(
                         &mut ctx,
                         strip_vol.block_x(x),
-                        strip_vol.block_y(y),
+                        block_y,
                         strip_vol.block_z(z),
                         density as f64,
                     );
                     let Some(ty) = ty else {
-                        strip_out[out_index(self.min_y, strip_vol.block_y(y), x, z_global)] = STONE_ID;
+                        strip_out[oi] = STONE_ID;
                         continue;
                     };
                     match ty {
                         FluidTy::Air => {}
                         FluidTy::Water => {
-                            strip_out[out_index(self.min_y, strip_vol.block_y(y), x, z_global)] = WATER_ID;
+                            strip_out[oi] = WATER_ID;
                             if aquifer.should_schedule_fluid_update() {
                                 marks.push(crate::aquifer263::pos_as_long(
                                     strip_vol.block_x(x),
-                                    strip_vol.block_y(y),
+                                    block_y,
                                     strip_vol.block_z(z),
                                 ));
                             }
                         }
                         FluidTy::Lava => {
-                            strip_out[out_index(self.min_y, strip_vol.block_y(y), x, z_global)] = LAVA_ID;
+                            strip_out[oi] = LAVA_ID;
                             if aquifer.should_schedule_fluid_update() {
                                 marks.push(crate::aquifer263::pos_as_long(
                                     strip_vol.block_x(x),
-                                    strip_vol.block_y(y),
+                                    block_y,
                                     strip_vol.block_z(z),
                                 ));
                             }
                         }
+                    }
+                }
+                for y in 0..band_lo {
+                    let density = buf[strip_vol.index_unchecked(x, y, z)];
+                    let oi = out_index(self.min_y, strip_vol.block_y(y), x, z_global);
+                    if density > 0.0 {
+                        strip_out[oi] = STONE_ID;
+                    } else if strip_vol.block_y(y) < -54 {
+                        strip_out[oi] = LAVA_ID;
                     }
                 }
             }

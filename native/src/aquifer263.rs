@@ -118,6 +118,70 @@ pub struct Aquifer263 {
     pub skip_sampling_above_y: i32,
     surface_level_cache: HashMap<i64, i32>,
     should_schedule: bool,
+    gather_cache: Option<ColGather>,
+}
+
+// ---- cont-194: substance-walk split counters (stage-gated) -----------------
+// terr_walk = 4.9 ms/fill (50% of the fill wall) — WHERE inside the walk?
+// barrier = the per-cell barrier-tree sample; the rest of the walk is the
+// 12-neighbor scan + status/pressure chain. Zero cost when the stage gate
+// is off (the probe/server arm it via CRUS_FILL263_STAGE).
+pub static PROF_WALK_BARRIER_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_WALK_BARRIER_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_WALK_FULL: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_WALK_EARLY: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_WALK_STONE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_WALK_SKIP: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_WALK_LAVA: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// cont-194 kill-switches (default ON, "=0" restores the pre-cut code path
+/// verbatim — the A/B legs run both modes on ONE binary). Statics are set at
+/// first use and never re-read.
+fn env_switch(name: &str) -> bool {
+    std::env::var(name).ok().as_deref() != Some("0")
+}
+
+/// CRUS_WALK_REGIONS — the fill_chunk/fill_strip 3-region substance walk.
+pub fn walk_regions_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch("CRUS_WALK_REGIONS"))
+}
+
+/// CRUS_AQ_UNI — the warm-uniform 12-status shortcut.
+pub fn aq_uni_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch("CRUS_AQ_UNI"))
+}
+
+/// CRUS_AQ_COLG — the per-column 12-candidate gather reuse.
+pub fn aq_colg_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch("CRUS_AQ_COLG"))
+}
+
+/// One column-band gather: the 12 scan candidates for (gx0, gz0, gy) with
+/// their grid indices, packed positions and xz-distances. Valid while the
+/// column (x, z) and the y-anchor band stay unchanged — the walk descends 12
+/// y-cells per band, so the gather amortizes the per-cell index math +
+/// location-cache reads by 12x. Values are pure per-position functions: the
+/// location_cache cold-fill order changes but the contents are identical.
+struct ColGather {
+    gx0: i32,
+    gz0: i32,
+    gy: i32,
+    /// The column's block coords — the anchors alone do NOT identify the
+    /// column (two adjacent blocks can share one 16-grid anchor cell; d2d is
+    /// computed against the exact block position).
+    bx: i32,
+    bz: i32,
+    cands: [(usize, i64, i32); 12], // (grid index, packed pos, dx*dx + dz*dz)
 }
 
 #[inline]
@@ -273,6 +337,7 @@ impl Aquifer263 {
             skip_sampling_above_y: pre.skip_sampling_above_y,
             surface_level_cache: pre.surface_level_cache.clone(),
             should_schedule: false,
+            gather_cache: None,
         }
     }
 
@@ -370,20 +435,67 @@ impl Aquifer263 {
     ) -> Option<FluidTy> {
         if density > 0.0 {
             self.should_schedule = false;
+            PROF_WALK_STONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return None;
         }
         let global_fluid = self.global_fluid(block_x, block_y, block_z);
         if block_y > self.skip_sampling_above_y {
             self.should_schedule = false;
+            PROF_WALK_SKIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Some(global_fluid.at(block_y));
         }
         if global_fluid.at(block_y) == FluidTy::Lava {
             self.should_schedule = false;
+            PROF_WALK_LAVA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Some(FluidTy::Lava);
         }
         let x_anchor = grid_x(block_x + -5);
         let y_anchor = grid_y(block_y + 1);
         let z_anchor = grid_z(block_z + -5);
+        // cont-194 warm-uniform shortcut: when ALL 12 neighbor statuses are
+        // ALREADY cached and identical, the vanilla chain provably collapses
+        // to (status1.at(y), should_schedule=false) — every calculate_pressure
+        // term is 0.0 (fluid_y_diff == 0 between equal statuses), all may_flow
+        // flags are false (equal statuses), and the similarity12<=0 early path
+        // returns status1.at(y) with should_schedule=false as well. The
+        // water-over-lava edge (fires only at y == lava_y == -54, where the
+        // band's Water status1 sees global lava one cell below) is excluded by
+        // the block_y > -54 guard. READ-ONLY: cold neighborhoods (any None in
+        // the cache) take the untouched vanilla path — the cont-193 impurity
+        // lesson forbids eager status resolution; here nothing is resolved and
+        // call order changes only for cells whose whole chain was cache hits.
+        if block_y > -54 && aq_uni_enabled() {
+            let mut uni: Option<FluidStatus> = None;
+            let mut all_same = true;
+            'uni: for x1 in 0..=1 {
+                for y1 in -1..=1 {
+                    for z1 in 0..=1 {
+                        let idx =
+                            self.get_index(x_anchor + x1, y_anchor + y1, z_anchor + z1);
+                        match self.aquifer_cache[idx] {
+                            Some(s) => match uni {
+                                None => uni = Some(s),
+                                Some(p) => {
+                                    if p != s {
+                                        all_same = false;
+                                        break 'uni;
+                                    }
+                                }
+                            },
+                            None => {
+                                all_same = false;
+                                break 'uni;
+                            }
+                        }
+                    }
+                }
+            }
+            if all_same {
+                let s = uni.unwrap();
+                self.should_schedule = false;
+                return Some(s.at(block_y));
+            }
+        }
         let mut distance_sqr1 = i32::MAX;
         let mut distance_sqr2 = i32::MAX;
         let mut distance_sqr3 = i32::MAX;
@@ -393,55 +505,117 @@ impl Aquifer263 {
         let mut closest_index3 = 0usize;
         let mut closest_index4 = 0usize;
 
-        for x1 in 0..=1 {
-            for y1 in -1..=1 {
-                for z1 in 0..=1 {
-                    let spaced_x = x_anchor + x1;
-                    let spaced_y = y_anchor + y1;
-                    let spaced_z = z_anchor + z1;
-                    let index = self.get_index(spaced_x, spaced_y, spaced_z);
-                    let location = if self.location_cache[index] != i64::MAX {
-                        self.location_cache[index]
-                    } else {
-                        let mut random = self.factory.at(spaced_x, spaced_y, spaced_z);
-                        let location = pos_as_long(
-                            from_grid_x(spaced_x, random.next_int_bound(X_RANGE)),
-                            from_grid_y(spaced_y, random.next_int_bound(Y_RANGE)),
-                            from_grid_z(spaced_z, random.next_int_bound(Z_RANGE)),
-                        );
-                        self.location_cache[index] = location;
-                        location
-                    };
-                    let dx = pos_x(location) - block_x;
-                    let dy = pos_y(location) - block_y;
-                    let dz = pos_z(location) - block_z;
-                    let new_distance = dx * dx + dy * dy + dz * dz;
-                    if distance_sqr1 >= new_distance {
-                        closest_index4 = closest_index3;
-                        closest_index3 = closest_index2;
-                        closest_index2 = closest_index1;
-                        closest_index1 = index;
-                        distance_sqr4 = distance_sqr3;
-                        distance_sqr3 = distance_sqr2;
-                        distance_sqr2 = distance_sqr1;
-                        distance_sqr1 = new_distance;
-                    } else if distance_sqr2 >= new_distance {
-                        closest_index4 = closest_index3;
-                        closest_index3 = closest_index2;
-                        closest_index2 = index;
-                        distance_sqr4 = distance_sqr3;
-                        distance_sqr3 = distance_sqr2;
-                        distance_sqr2 = new_distance;
-                    } else if distance_sqr3 >= new_distance {
-                        closest_index4 = closest_index3;
-                        closest_index3 = index;
-                        distance_sqr4 = distance_sqr3;
-                        distance_sqr3 = new_distance;
-                    } else if distance_sqr4 >= new_distance {
-                        closest_index4 = index;
-                        distance_sqr4 = new_distance;
+        // cont-194 column gather: the 12 candidates depend on the column
+        // (x_anchor/z_anchor are constant per (x,z)) and the y-anchor band
+        // (changes every 12 y). Reuse the gathered (index, packed, d2d) set
+        // across the band's cells; per cell only dy and the top-4 insert
+        // remain. CRUS_AQ_COLG=0 rebuilds per cell (vanilla-equivalent work,
+        // same results, same cache contents — the A/B baseline).
+        let cands: [(usize, i64, i32); 12] = if aq_colg_enabled() {
+            let stale = match &self.gather_cache {
+                Some(g) => {
+                    g.gx0 != x_anchor || g.gz0 != z_anchor || g.gy != y_anchor || g.bx != block_x || g.bz != block_z
+                }
+                None => true,
+            };
+            if stale {
+                let mut cands = [(0usize, 0i64, 0i32); 12];
+                let mut n = 0usize;
+                for x1 in 0..=1 {
+                    for y1 in -1..=1 {
+                        for z1 in 0..=1 {
+                            let sx = x_anchor + x1;
+                            let sy = y_anchor + y1;
+                            let sz = z_anchor + z1;
+                            let index = self.get_index(sx, sy, sz);
+                            let location = if self.location_cache[index] != i64::MAX {
+                                self.location_cache[index]
+                            } else {
+                                let mut random = self.factory.at(sx, sy, sz);
+                                let location = pos_as_long(
+                                    from_grid_x(sx, random.next_int_bound(X_RANGE)),
+                                    from_grid_y(sy, random.next_int_bound(Y_RANGE)),
+                                    from_grid_z(sz, random.next_int_bound(Z_RANGE)),
+                                );
+                                self.location_cache[index] = location;
+                                location
+                            };
+                            let dx = pos_x(location) - block_x;
+                            let dz = pos_z(location) - block_z;
+                            cands[n] = (index, location, dx * dx + dz * dz);
+                            n += 1;
+                        }
                     }
                 }
+                self.gather_cache = Some(ColGather {
+                    gx0: x_anchor,
+                    gz0: z_anchor,
+                    gy: y_anchor,
+                    bx: block_x,
+                    bz: block_z,
+                    cands,
+                });
+            }
+            let g = self.gather_cache.as_ref().unwrap();
+            g.cands
+        } else {
+            let mut cands = [(0usize, 0i64, 0i32); 12];
+            let mut n = 0usize;
+            for x1 in 0..=1 {
+                for y1 in -1..=1 {
+                    for z1 in 0..=1 {
+                        let sx = x_anchor + x1;
+                        let sy = y_anchor + y1;
+                        let sz = z_anchor + z1;
+                        let index = self.get_index(sx, sy, sz);
+                        let location = if self.location_cache[index] != i64::MAX {
+                            self.location_cache[index]
+                        } else {
+                            let mut random = self.factory.at(sx, sy, sz);
+                            let location = pos_as_long(
+                                from_grid_x(sx, random.next_int_bound(X_RANGE)),
+                                from_grid_y(sy, random.next_int_bound(Y_RANGE)),
+                                from_grid_z(sz, random.next_int_bound(Z_RANGE)),
+                            );
+                            self.location_cache[index] = location;
+                            location
+                        };
+                        let dx = pos_x(location) - block_x;
+                        let dz = pos_z(location) - block_z;
+                        cands[n] = (index, location, dx * dx + dz * dz);
+                        n += 1;
+                    }
+                }
+            }
+            cands
+        };
+        for (index, location, d2d) in cands {
+            let dy = pos_y(location) - block_y;
+            let new_distance = d2d + dy * dy;
+            if distance_sqr1 >= new_distance {
+                closest_index4 = closest_index3;
+                closest_index3 = closest_index2;
+                closest_index2 = closest_index1;
+                closest_index1 = index;
+                distance_sqr4 = distance_sqr3;
+                distance_sqr3 = distance_sqr2;
+                distance_sqr2 = distance_sqr1;
+                distance_sqr1 = new_distance;
+            } else if distance_sqr2 >= new_distance {
+                closest_index4 = closest_index3;
+                closest_index3 = closest_index2;
+                closest_index2 = index;
+                distance_sqr4 = distance_sqr3;
+                distance_sqr3 = distance_sqr2;
+                distance_sqr2 = new_distance;
+            } else if distance_sqr3 >= new_distance {
+                closest_index4 = closest_index3;
+                closest_index3 = index;
+                distance_sqr4 = distance_sqr3;
+                distance_sqr3 = new_distance;
+            } else if distance_sqr4 >= new_distance {
+                closest_index4 = index;
+                distance_sqr4 = new_distance;
             }
         }
 
@@ -449,6 +623,7 @@ impl Aquifer263 {
         let similarity12 = similarity(distance_sqr1, distance_sqr2);
         let fluid_ty = closest_status1.at(block_y);
         if similarity12 <= 0.0 {
+            PROF_WALK_EARLY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if similarity12 >= FLOWING_UPDATE_SIMULARITY {
                 let closest_status2 = self.get_aquifer_status(ctx, closest_index2);
                 self.should_schedule = closest_status1 != closest_status2;
@@ -464,6 +639,7 @@ impl Aquifer263 {
             return Some(fluid_ty);
         }
         // barrier path
+        PROF_WALK_FULL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut barrier_memo = f64::NAN;
         let closest_status2 = self.get_aquifer_status(ctx, closest_index2);
         let barrier12 = similarity12
@@ -635,7 +811,16 @@ impl Aquifer263 {
             }
             let noise_value: f64 = if !(gradient < -2.0) && !(gradient > 2.0) {
                 if barrier_noise_value.is_nan() {
+                    let prof_on = crate::df263::prof_stage_on();
+                    let t_b = prof_on.then(std::time::Instant::now);
                     let barrier_noise = self.cfg.barrier.sample_value(ctx, block_x, block_y, block_z) as f64;
+                    if let Some(t0) = t_b {
+                        PROF_WALK_BARRIER_NS.fetch_add(
+                            t0.elapsed().as_nanos() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                        PROF_WALK_BARRIER_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     *barrier_noise_value = barrier_noise;
                     barrier_noise
                 } else {

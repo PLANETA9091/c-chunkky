@@ -215,6 +215,8 @@ fn main() {
                 std::process::exit(1);
             }
         };
+        // arm env-driven prof gates (CRUS_FILL263_STAGE / CRUS_FILL263_PROF)
+        crussty_chunkgen::df263::prof263_reset();
 
         // warm both
         let mut marks = Vec::new();
@@ -229,13 +231,16 @@ fn main() {
             unsafe { ffi::crussty_chunkgen_fill(lctx, cx, cz, buf.as_mut_ptr(), OUT_LEN) };
         }
         let ms_legacy = t.elapsed().as_secs_f64() * 1000.0;
-        // timed: pack263
-        let t = Instant::now();
+        // timed: pack263 (per-chunk wall kept for the histogram)
+        let mut per_chunk_ms: Vec<(f64, i32, i32)> = Vec::with_capacity(coords.len());
+        let t0_all = Instant::now();
         for &(cx, cz) in &coords {
+            let t0 = Instant::now();
             crussty_chunkgen::ffi::v263_fill_tail(&mut g, None, None, cx, cz, &[], &mut buf263, &mut marks);
+            per_chunk_ms.push((t0.elapsed().as_secs_f64() * 1000.0, cx, cz));
             marks.clear();
         }
-        let ms_pack263 = t.elapsed().as_secs_f64() * 1000.0;
+        let ms_pack263 = t0_all.elapsed().as_secs_f64() * 1000.0;
         println!(
             "legacy pack fill:      {:.3} ms/ch (serial, warm)",
             ms_legacy / coords.len() as f64
@@ -244,6 +249,39 @@ fn main() {
             "pack263 v263 fill:     {:.3} ms/ch (serial, warm)",
             ms_pack263 / coords.len() as f64
         );
+        // Honest per-stage split (cont-194): CRUS_FILL263_STAGE=1 arms ONLY
+        // the per-fill stage timers — no per-node instrumentation, no timer
+        // inflation. Print when armed and at least one stage fired.
+        {
+            use crussty_chunkgen::df263::PROF_STAGE_TERRAIN;
+            if PROF_STAGE_TERRAIN.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                crussty_chunkgen::df263::PROF_FILLS_263.store(
+                    coords.len() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                println!("  {}", crussty_chunkgen::df263::prof263_snapshot());
+                crussty_chunkgen::df263::prof263_reset();
+            }
+        }
+        // per-chunk wall histogram + top-N heaviest (where the window CPU sits)
+        {
+            let mut v = per_chunk_ms.clone();
+            v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let n = v.len();
+            let pick = |q: f64| v[((n as f64 - 1.0) * q).round() as usize].0;
+            println!(
+                "per-chunk wall: p10={:.2} p50={:.2} p90={:.2} p99={:.2} max={:.2} ms",
+                pick(0.10),
+                pick(0.50),
+                pick(0.90),
+                pick(0.99),
+                v[n - 1].0
+            );
+            println!("top-12 heaviest chunks (ms cx cz):");
+            for (ms, cx, cz) in v.iter().rev().take(12) {
+                println!("  {ms:7.2}  ({cx},{cz})");
+            }
+        }
 
         // per-kind exclusive prof (6-chunk avg) — where the pack263 wall sits
         {
@@ -270,6 +308,9 @@ fn main() {
             println!("  {:7.3}  interp: trilinear fill", ms(&PROF_INTERP_FILL));
             crussty_chunkgen::df263::PROF_FILLS_263.store(6, std::sync::atomic::Ordering::Relaxed);
             println!("  {}", crussty_chunkgen::df263::prof263_nf_snapshot());
+            // stage timers (per-fill, NOT timer-inflated) — the honest fill split
+            crussty_chunkgen::df263::PROF_FILLS_263.store(6, std::sync::atomic::Ordering::Relaxed);
+            println!("  {}", crussty_chunkgen::df263::prof263_snapshot());
             crussty_chunkgen::df263::prof263_reset();
         }
 

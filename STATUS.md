@@ -1239,3 +1239,40 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   (JFR-невидимы) + machinery + шторм 1.6 CPU-s.
 - NEXT: deco batch/run фронт (run 7.6-13.2 ms/ch — крупнейший нативный блок), модель
   исполнения филла, C2 PARKED.
+
+## CONT-194: RECOVERY #21; честный стейдж-профиль fill263 (CRUS_FILL263_STAGE); 4 walk-среза байт-точны (hash 1:1); wall-вердикт = нейтрально-положительно; POOL=0 = −0.5-0.6 ms/ch (новый дефолт)
+- RECOVERY #21 (песочница #21): канон переклонён (76e56e61). **m193 AOT пережил рецикл**
+  (tools/ уцелел), cargo-registry тоже. Два тихих пропуска AOT найдены и закрыты:
+  (1) m193 тренирован на JDK 25.0.5.**1**+2, recover-скрипт ставил 25.0.5+8 →
+  "different build of HotSpot" → правильный .1+2 скачан; (2) кэш тренирован с
+  относительным classpath "paper.jar", харнесс пускал абсолютный → кэш скипался →
+  ФИКС: харнесс -jar paper.jar (cwd=$SRV). -Xlog:aot верифицирует "Opened AOT cache".
+- ИНСТРУМЕНТ: CRUS_FILL263_STAGE=1 — стейдж-таймеры филла БЕЗ пер-нодовой
+  инструментации (пер-kind карта = таймер-надутая 20-30x, cont-190 урок).
+  Саб-таймеры setup/sample/walk добавлены в последовательный путь fill_chunk.
+  Честный сплит fill 24×24 (3000,3000): terrain 9.9 = sample 4.2 (дерево tectonic)
+  / walk 5.31 (аквифер per-cell; barrier = 0.014 — ничто; 90% клеток = ранние
+  выходы; whale = 12-скан ~460ns/клетка на 10k активных) / setup 0.9.
+- СРЕЗЫ (kill-switch'и CRUS_WALK_REGIONS / CRUS_AQ_UNI / CRUS_AQ_COLG /
+  CRUS_CVERD_UNIF, дефолт ON): 3-регионный walk (fast stone/water/air/lava вне
+  полосы аквифера, точная цепь только в [lava_y..skip_above], vanilla DESC-порядок,
+  дегенеративный guard); warm-uniform shortcut (read-only, редко стреляет);
+  колоночный gather 12 кандидатов (ключ с bx/bz — anchors не идентифицируют
+  колонку!); uniform-секция cverd. Probe: fill 10.14→9.21, walk 5.31→4.49.
+  **ПАРИТИД: exact 98.88%, флипы 1:1, хэш окна bb1a6e3b5089c0c8 = cont-193 ИДЕНТИЧЕН.**
+- WALL-ВЕРДИКТ (SG=4 = правильный cont-193 протокол; SG=1 невалиден — syncwarm
+  FULL-ит rect в warmup): ABAB ×2 — pair1 (shared) −0.22 НЕЙТРАЛЬНО, pair2
+  (POOL=0) −0.46 (cut впереди в обеих парах). CPU-срезы филла стену не двигают:
+  пайплайн не fill-CPU-bound. Свип: **POOL=0 (dedicated deco lanes) = −0.5-0.6
+  ms/ch** (acq 12890→8404→4802ms; TERRAIN-волна −1s — филлы перестали ждать
+  deco-ctx), DL4 нейтрален, WT2 хуже (11151), WT2+POOL0 худшая (11614).
+  POOL=0 = новый дефолт харнесса.
+- ПРОТОКОЛ: стейджинг-пирамида армилась на 433/676 (ложная стабильность на
+  LOW-prio паузах) → ring-deco/SS на volley: features 38270 vs канон 26797 (+43%),
+  TERRAIN +2s; хард-гейт добавлен (цель требует фикса — chunk_count кумулятивен).
+  Burst-режим волн = дефолт (FULL = пайплайн-стена без барьеров). Рабочая точка
+  бокса ~19 ms/ch — кросс-сессия с 14.26 невалидна.
+- NEXT до 5: deco batch/run (runner 9.8-10.8 ms/ch × 676; [batch-kind] FREEZE
+  29931 runs, DELEG 6740; cverd-фронт cont-186 не залит), fill sample 4.2 (лейн-
+  батчинг углов), TERRAIN-волна util 80% (модель исполнения), фикс цели
+  staging-гейта.

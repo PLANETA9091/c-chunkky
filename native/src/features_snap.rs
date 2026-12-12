@@ -2232,6 +2232,13 @@ fn cverd_noov() -> bool {
     *CVERD_NOOV.get_or_init(|| std::env::var("CRUS_CVERD_NOOV").ok().as_deref() == Some("1"))
 }
 
+/// cont-194: the uniform-section fast path gate (default ON, CRUS_CVERD_UNIF=0
+/// restores the per-cell unpack verbatim for the A/B baseline).
+fn cverd_unif() -> bool {
+    static UNIF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UNIF.get_or_init(|| std::env::var("CRUS_CVERD_UNIF").ok().as_deref() != Some("0"))
+}
+
 impl ChunkLevel<'_> {
     /// cont-191: the biome's placed-feature bitset (cache-first). None = no
     /// BIOME_FULL entry for the biome (the verdict semantics of the old
@@ -2466,13 +2473,23 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
         };
         let idx =
             ((pos.y & 15) as usize) << 8 | ((pos.z & 15) as usize) << 4 | (pos.x & 15) as usize;
-        let Some(v0) = unpack(&sec.bits, &sec.raw, idx) else {
-            return false;
+        // cont-194 uniform-section fast path: a single-entry palette makes the
+        // decoded value 0 for EVERY cell — skip the per-cell bitfield unpack
+        // (and the corrupt-storage bail, unreachable for len==1: 0 < 1).
+        // pal.len()==0 keeps the exact path (empty table would panic below).
+        // CRUS_CVERD_UNIF=0 restores the per-cell unpack verbatim.
+        let v = if sec.pal.len() == 1 && cverd_unif() {
+            0usize
+        } else {
+            let Some(v0) = unpack(&sec.bits, &sec.raw, idx) else {
+                return false;
+            };
+            let v = v0 as usize;
+            if v >= sec.pal.len() {
+                return false; // corrupt storage — exact path (matches block()'s bail)
+            }
+            v
         };
-        let v = v0 as usize;
-        if v >= sec.pal.len() {
-            return false; // corrupt storage — exact path (matches block()'s bail)
-        }
         let epoch = sec.epoch;
         // cont-186: memo-first one-pass lookup (kill-switch CRUS_CVERD_MEMO=0
         // restores the legacy double scan). The memo is self-validating — the

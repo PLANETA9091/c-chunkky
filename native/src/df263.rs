@@ -351,6 +351,21 @@ pub type SamRef = Arc<DfSam263>;
 // ---- volume-sample profiling (fill263bench: prof report) ----------------
 pub static PROF_ON_263: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Stage-only gate (cont-194): CRUS_FILL263_STAGE=1 arms the per-fill stage
+/// timers (terrain/park/hood/surface + terr_setup/sample/walk/prefill) WITHOUT
+/// the per-node prof-kind instrumentation. The per-node timers cost ~30ns per
+/// node visit and inflate the wrapped stage walls 20-30x (cont-190 lesson) —
+/// this gate gives the honest per-stage split at 4-6 Instant::now() per fill.
+pub static PROF_STAGE_ONLY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True when the stage timers must accumulate (per-node prof OR stage-only).
+#[inline]
+pub fn prof_stage_on() -> bool {
+    PROF_ON_263.load(std::sync::atomic::Ordering::Relaxed)
+        || PROF_STAGE_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Fill-call counter for the in-server prof snapshot (per-fill means).
 pub static PROF_FILLS_263: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -360,6 +375,10 @@ pub static PROF_FILLS_263: std::sync::atomic::AtomicU64 =
 pub fn prof263_reset() {
     let on = std::env::var("CRUS_FILL263_PROF").ok().as_deref() == Some("1");
     PROF_ON_263.store(on, std::sync::atomic::Ordering::Relaxed);
+    PROF_STAGE_ONLY.store(
+        std::env::var("CRUS_FILL263_STAGE").ok().as_deref() == Some("1"),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     PROF_FILLS_263.store(0, std::sync::atomic::Ordering::Relaxed);
     for k in PROF_KINDS.iter() {
         k.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -404,6 +423,15 @@ pub fn prof263_reset() {
     PROF_STAGE_TERRAIN_SAMPLE.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_TERRAIN_WALK.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_TERRAIN_PREFILL.store(0, std::sync::atomic::Ordering::Relaxed);
+    // cont-194 walk-split counters
+    use crate::aquifer263::*;
+    PROF_WALK_BARRIER_NS.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_WALK_BARRIER_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_WALK_FULL.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_WALK_EARLY.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_WALK_STONE.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_WALK_SKIP.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_WALK_LAVA.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Per-fill mean snapshot in the fill263bench format (ms/chunk).
@@ -449,6 +477,23 @@ pub fn prof263_snapshot() -> String {
         ms(&PROF_STAGE_TERRAIN_SETUP),
         ms(&PROF_STAGE_TERRAIN_PREFILL)
     ));
+    // cont-194: the substance-walk split (raw window totals; barrier ms is
+    // the per-cell barrier-tree sample share of terr_walk)
+    {
+        use crate::aquifer263::*;
+        let b_ns = PROF_WALK_BARRIER_NS.load(std::sync::atomic::Ordering::Relaxed);
+        let b_calls = PROF_WALK_BARRIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        s.push_str(&format!(
+            " walk[barrier={:.3}ms n={} full={} early={} stone={} skip={} lava={}]",
+            b_ns as f64 / 1e6 / n,
+            b_calls,
+            PROF_WALK_FULL.load(std::sync::atomic::Ordering::Relaxed),
+            PROF_WALK_EARLY.load(std::sync::atomic::Ordering::Relaxed),
+            PROF_WALK_STONE.load(std::sync::atomic::Ordering::Relaxed),
+            PROF_WALK_SKIP.load(std::sync::atomic::Ordering::Relaxed),
+            PROF_WALK_LAVA.load(std::sync::atomic::Ordering::Relaxed)
+        ));
+    }
     // Cross-fill corner cache activity (cont-89): raw window totals — hits
     // must dominate on steady-state windows (each fill's 5x5x49 grid is 36%
     // new in a 2D field); box = sub-box samples taken instead of full grids.

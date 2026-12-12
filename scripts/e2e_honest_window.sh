@@ -90,7 +90,7 @@ echo $! > fifo.pid
 CRUS_NATIVE_CARVERS=1 CRUS_CARVE_IN_FILL=1 CRUS_NATIVE_DECO=1 CRUS_BIOME_GRID=1 \
 CRUS_PROFILE="${PROF:-1}" CRUS_FILL_THREADS="${FT:-1}" CRUS_COL_CACHE="${CC:-}" \
 CRUS_LANES="${LN:-}" CRUS_F32NOISE="${F32:-}" \
-CRUS_COVER_STAGE="${CS:-2}" CRUS_DECO_SHARED_POOL="${POOL:-1}" CRUS_LIGHT_DIVERT="${LD:-1}" \
+CRUS_COVER_STAGE="${CS:-2}" CRUS_DECO_SHARED_POOL="${POOL:-0}" CRUS_LIGHT_DIVERT="${LD:-1}" \
 CRUS_DIRECT="${DIRECT:-$([ "${PW:-1}" = "1" ] && echo 1 || echo 0)}" \
 CRUS_PREWARM_ONLY="${PREWARM_ONLY:-1}" CRUS_DIRECT_RING="${RING:-1}" CRUS_S1_SUBBATCH="${S1:-1}" \
 CRUS_DECO_CACHE="${DC:-$([ "${WR:-0}" = "1" ] && echo 1 || echo 0)}" \
@@ -114,8 +114,10 @@ CRUS_PACK263="${PK263:-}" \
 CRUS_PACK263_FT_BATCH="${PKFT:-}" \
 CRUS_FILL263_PROF="${FP:-}" \
 CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
+CRUS_WALK_REGIONS="${WRG:-}" CRUS_AQ_UNI="${AQU:-}" CRUS_AQ_COLG="${AQG:-}" \
+CRUS_CVERD_UNIF="${CVU:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
-    -jar "$SRV/paper.jar" nogui < run.in > run.out 2>&1 &
+    -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
 
 DONE=0
@@ -369,6 +371,24 @@ if [ "$CV" = "1" ]; then
     done
     echo "--- staging settle after ${i} polls (count=$LAST stable=$STABLE) ---"
   fi
+fi
+
+# cont-194: the staging pyramid must FULLY drain before the arm. The stability
+# break above fires on the LOW-prio wave PACING (the count freezes between
+# dispatch waves) — in the cont-194 legs the arm caught the pyramid at 433/676
+# and the leftover ring deco + SS work landed ON the volley: the measured
+# TERRAIN wave stretched +2s (the beard waits block on the lagging SS ring)
+# and the ring deco inflated the post-reset feature counts +43%. Hard gate:
+# wait for the rect+ring chunk count (the same target the prewarm cache uses).
+if [ "$CV" = "1" ] && [ "${SG:-0}" != "1" ]; then
+  TGT=$(( (WN + 3) * (WN + 3) ))
+  CNT=0
+  for i in $(seq 1 240); do
+    CNT=$(chunk_count)
+    [ -n "$CNT" ] && [ "$CNT" -ge "$TGT" ] 2>/dev/null && break
+    sleep 0.5
+  done
+  echo "--- staging drain gate: count=$CNT target=$TGT after ${i} polls ---"
 fi
 
 # cont-188 C2-DRAIN: the warmup/staging burst queues a C2 compilation

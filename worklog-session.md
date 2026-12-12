@@ -10711,3 +10711,62 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   <dirB> 3000 3000 3023 3023 24.
 - NEXT: чистый WT-свип под NT; deco batch-уровень; модель исполнения живого филла;
   C2 PARKED.
+
+### cont-194 (2026-12-12, sandbox #21): RECOVERY + честный стейдж-профиль fill263 + 4 walk-среза (байт-точны) + POOL=0 (−0.5-0.6 ms/ch) + диагностика протокола ног
+- RECOVERY #21: переклон канона (76e56e61 = cont-193b), rustup 1.100.1, JDK 25.0.5+8 по
+  URL recover-скрипта — но **m193 AOT несовместим с +8** ("different build of HotSpot"):
+  кэш тренирован на 25.0.5.1+2 → скачан правильный (github temurin25 jdk-25.0.5.1+2).
+  **m193 AOT + cargo-registry ПЕРЕЖИЛИ рецикл в /home/z/my-project/tools** — AOT-ретрейн
+  не понадобился. Второй молчаливый пропуск AOT: кэш тренирован с ОТНОСИТЕЛЬНЫМ
+  classpath "paper.jar", харнесс пускал -jar "$SRV/paper.jar" (абсолютный) →
+  "Required classpath entry does not exist: paper.jar" → кэш скипался тихо. ФИКС:
+  харнесс -jar paper.jar (cwd=$SRV уже есть). -Xlog:aot: "Opened AOT cache" ✓.
+- ИНСТРУМЕНТ: per-kind карта probe = таймер-надутая (cont-190 урок: Instant::now на
+  узел × млн вызовов). Новый гейт **CRUS_FILL263_STAGE=1** (PROF_STAGE_ONLY): стейдж-
+  таймеры БЕЗ пер-нодовой инструментации (4-6 таймеров/филл = ноль надувания).
+  Саб-таймеры terr_setup/sample/walk добавлены в ПОСЛЕДОВАТЕЛЬНЫЙ путь fill_chunk
+  (стояли только в fill_strip — при FT=1 не стреляли). Probe 24×24 (3000,3000):
+  fill 10.14 ms/ch = terrain 9.9 (sample 4.2 = дерево / walk 5.31 = аквифер per-cell
+  / setup 0.9 = aquifer_for) + park 0.07. walk-сплит: barrier-сэмпл = 0.014 ms/fill
+  (ничто!), full=3194/fill early=6874 stone=29557 skip=58651 — 90% клеток = ранние
+  выходы; whale = 12-соседний скан + цепь на 10k активных клетках (~460ns/клетка).
+- СРЕЗЫ (все под kill-switch, дефолт ON; паритет: exact 98.88% флипы 1:1, хэш окна
+  bb1a6e3b5089c0c8 = cont-193 ИДЕНТИЧЕН):
+  1) CRUS_WALK_REGIONS: 3-регионный walk — выше skip_sampling_above_y = fast
+     stone/water/air, ниже lava_y = fast stone/lava, точная цепь только в полосе
+     [lava_y..skip_above]; порядок полосы = vanilla rev (DESC); дегенеративный guard
+     (skip_above<lava_y → весь walk точный). −0.7 ms/fill.
+  2) CRUS_AQ_UNI: warm-uniform shortcut — все 12 статусов УЖЕ в кэше и равны →
+     цепь коллапсирует в (status1.at(y), no schedule): все pressure=0
+     (fluid_y_diff=0), may_flow=false; guard y>-54 (water-over-lava край);
+     READ-ONLY — холодные окрестности = vanilla путь (урок cont-193). Редко стреляет
+     (~224/fill) — статусы почти уникальны. Гигиена.
+  3) CRUS_AQ_COLG: колоночный gather 12 кандидатов (idx, packed, d2d) с рюзом на
+     12 y-клеток полосы; ключ (gx0,gz0,gy,bx,bz) — anchors НЕ идентифицируют колонку
+     (соседние блоки делят 16-сетку!). =0 ребилдит per-cell (vanilla-эквивалент).
+     Вставка top-4 = доминанта, не gather → −0.1. Итог walk 5.31→4.49.
+  4) CRUS_CVERD_UNIF: uniform-секция (pal.len()==1) в cell_verdicts → v=0 без unpack.
+  Итог probe: fill 10.14→9.21 (−0.93 ms/fill CPU = −0.54 CPU-s/окно).
+- ABAB честный (SG=4 — правильный cont-193 протокол; SG=1 НЕВАЛИДЕН как leg:
+  syncwarm FULL-ит rect в warmup, timed pass = 11ms пустых serve). Ноги pair1
+  (shared pool): cut 11585/10954 vs base 11338/11455 → −0.22 ms/ch НЕЙТРАЛЬНО.
+  pair2 (POOL=0): cut 11390/11808 vs base 11833/11895 → −0.46, cut впереди в обеих
+  парах. CPU-срезы филла стену не двигают — пайплайн не fill-CPU-bound.
+- КОНФИГ-СВИП (FULL/576): shared 11270 mean | POOL=0 **10941 (−0.57)** acq
+  12890→8404ms | POOL=0 DL=4 10966 (acq 4802, стена та же — acq уже не крит-путь)
+  | WT=2 11151 | WT=2+POOL=0 11614 ХУДШАЯ. **POOL=0 = дефолт харнесса** (verdict
+  свипа; acq-ожидание deco-ctx на shared-пуле = 19 ms/ch, филлы ждали ctx ×2 волны).
+- ПРОТОКОЛ-ДИАГНОСТИКА ног: (1) стейджинг-пирамида армилась на 433/676 (ложная
+  стабильность на LOW-prio паузах волн) → ring-deco + SS попали на volley: features
+  38270 vs канон 26797 (+43%), TERRAIN-волна +2s; хард-гейт добавлен (таймаут 120s —
+  цель гейта требует фикса: chunk_count кумулятивен, warmup 576 в него входит);
+  (2) burst-режим волн = дефолт (барьеров нет, FULL = пайплайн-стена); (3) floor-math
+  обновлён: TERRAIN-волна 6.6-7.7s для 5.3 CPU-s филлов (80% util), deco-дельта 3.5-3.9s
+  для 6.6 CPU-s (85%), рабочая точка бокса ~19 ms/ch (кросс-сессионное сравнение с
+  14.26 невалидно — бокс/стейт сервера).
+- NEXT до 5: (a) deco batch/run фронт = runner CPU 9.8-10.8 ms/ch × 676 — [batch-kind]
+  FREEZE 29931 runs/577 вызовов + DELEG 6740/360; per-batch константы; (b) fill sample
+  4.2 ms/fill — лейн-батчинг углов интерпа (легаси-col_idx/yi_idx эквивалент); (c)
+  TERRAIN-волна util 80% — модель исполнения (beard-wait/ctx);
+  (d) cverd-фронт cont-186 (секционная вердикт-таблица, no-ov, плоский индекс) — НЕ
+  залит; (e) фикс цели staging-гейта.
