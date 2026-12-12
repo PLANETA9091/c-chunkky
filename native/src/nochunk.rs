@@ -2541,6 +2541,18 @@ impl<'e> ChunkGen<'e> {
         )
     }
 
+    /// cont-193: re-base the LEGACY aquifer grid onto a chunk WITHOUT running
+    /// the legacy fill. The pack263 hybrid path fills via the pack Gen263
+    /// (its own aquifer), then the legacy surface/carve tails query THIS
+    /// engine's AquiferState; without the re-base the per-chunk grid origin
+    /// holds the last legacy fill's chunk and the carve's index math wraps
+    /// negative (index -4 vs len 315 panics, carve degraded to uncarved).
+    /// begin_chunk = the exact state fill() establishes before its own carve
+    /// tail (origin cx-1/cz-1 + all three atomic caches reset).
+    pub fn aquifer_begin_chunk(&self, cx: i32, cz: i32) {
+        self.aquifer.begin_chunk(cx, cz);
+    }
+
     pub fn fill(&mut self, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
         // adaptive slice threading (CRUS_FILL_THREADS=0/unset = auto)
         let _active = LEGACY_ACTIVE_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;

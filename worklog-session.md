@@ -10675,3 +10675,39 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - Next: серверный гибридный лег + region_diff полного пайплайна к легаси-якорю; surface263
   пак-правила (фаза 2, решение по chunk_surface_level — у победившего terralith-файла его
   НЕТ, у tectonic-дерева prelim — есть в реестре DF, но не в ссылках noise_settings).
+
+### cont-193 (2026-12-12, sandbox #20): гибридный лег NT+PK263 = 14.26 ms/ch — первый wall-выигрыш pack-exact программы; carve-фикс; паритет 99.22%; AOT m193; мемо-реверт
+- RECOVERY #20: переклон канона (2217ef9), JDK 25.0.5.1+2 (Temurin), rust 1.100.1 standalone
+  (/home/z/tools/rust-1.100.1), cargo fetch заново (registry-кэш бит), server263 уцелел.
+- AOT: m190 несовместим с 25.0.5+8 И 25.0.5.1+2. Тренировочная нога (парити-база) с
+  AOTCacheOutput → one-phase = temp .aot.config + CHILD java AOTMode=create; свип харнесса
+  убивал child (0-байт .aot) → **харнесс-фикс: wait AOTMode=create до kill-свипа**.
+  m193 собран (184946688B); create вручную возможен: java -XX:AOTConfiguration=<cfg>
+  -XX:AOTCacheOutput=<aot> -XX:AOTMode=create -jar paper.jar nogui (из $SRV).
+- База: base1 16.08, base2 16.77 (полоса держится; TERRAIN 4002/4054, FEATURES 8870/8933).
+- Гибрид: NT=1 BB=1 PK263=1 PKFT=1 → **14.26 ms/ch** (TERRAIN 5522 = нативный филл под
+  контеншеном; FEATURES 7876, LIGHT 8069, FULL 8133 — −1.05s суммарно vs база).
+- Carve-паника гибрида: legacy AquiferState.begin_chunk не ребейзился в гибридном пути →
+  grid origin = чужой чанк → index -4 (wrap) vs len 315, nochunk.rs:5124/5047. Фикс:
+  NoiseGen::aquifer_begin_chunk pub + вызов в гибридной ветке ffi.rs до surface_tail.
+  0 паник после фикса.
+- Паритет: NT-мир vs ванильный анкор = 99.22% (443302/56.6M); (3000..3002)² = 13.3%
+  (пак-контент by design); probe 24×24: pack263 11.876 vs legacy 21.279 (1.8x!), exact
+  98.88%, other=0. Счётчики exact (features=26797/delegate=229/skip=124). Дампы /home/z/reg193/.
+- PW=1 = мёртвый режим на HEAD (direct-драйвер не инициализируется в парити; лег-дамп
+  SG=1×WN=23 вешает main cover-sync'ем 576 чанков) — легаси-пак мир на сервере несобираем.
+- AOT m193nt (NT-тренировка): 17.96 — ХУЖЕ m193 (14.26) и без-кэша (15.81). PARKED.
+- aquifer263 summary-мемо: перенос cont-177 сломал паритет (99.03→96.05, eager 12-статусная
+  резолюция); aux-ctx изоляция не помогла → импурность в деревьях/сэмплерах, НЕ в ctx.
+  РЕВЕРТ (паритет 99.03/хэш bf313c6e восстановлен). Контр-прецедент cont-177 зафиксирован:
+  легаси = env-сэмплинг (мемо безопасно), 263 = ctx-кэшированный сэмплинг (eager статусов
+  запрещён до вскрытия механизма).
+- CPU-карта NT-окна: workers 10.24 CPU-s (120%), C2 1.6s (18.7%), main 0.37 → теор-пол
+  ~10.6 ms/ch при текущем контенте. WT4-нога инвалидна (параллельный probe загрязнил —
+  урок: ноги = только при пустом боксе).
+- Команды: probe = CRUS_FILL_THREADS=1 CRUS_FILL_THREADS_263=1 CRUS_PACK263_FT_BATCH=1
+  ./target/relfast/pack263probe --pack263 --window N --wx 3000 --wz 3000 /tmp/pk_t /tmp/pk_l
+  (распакованные server_datapacks). region_diff: python3 scripts/region_diff.py <dirA>
+  <dirB> 3000 3000 3023 3023 24.
+- NEXT: чистый WT-свип под NT; deco batch-уровень; модель исполнения живого филла;
+  C2 PARKED.

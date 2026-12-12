@@ -913,6 +913,17 @@ pub fn fill(id: i64, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
             );
             st.beard = beard_list;
         }
+        // cont-193: the hybrid fill re-bases the PACK Gen263 aquifer (its own
+        // begin_chunk inside the pack fill), but the LEGACY tails below
+        // (surface fluid checks + legacy_carve_tail's aquifer_substance_at)
+        // query ctx.gen's LEGACY AquiferState — its grid origin still holds
+        // the last legacy fill's chunk. Without the re-base the index math
+        // wraps (observed: "index out of bounds: the len is 315 but the index
+        // is 18446744073709551612" = -4, nochunk.rs:5124/5047) and every carve
+        // panics into "fill stays uncarved". begin_chunk re-bases the 3x3
+        // grid onto (cx,cz) AND resets the three atomic caches — exactly the
+        // state the legacy fill() leaves before its own carve tail.
+        ctx.gen.aquifer_begin_chunk(cx, cz);
         surface_tail(ctx, cx, cz, out);
         if ctx.carver.is_some() {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

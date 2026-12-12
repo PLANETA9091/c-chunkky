@@ -1176,3 +1176,54 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   (4) surface263 пак-правила (фаза 2 — нужно решение по pack chunk_surface_level).
 
 ## CONT-192 ФИНАЛ: CI-ВЕРДИКТ — run 48866577084 (128ab8ae) FULL SUCCESS: native/plugin/integration green first pass, SIMD parity 0/25, fill-bytes hash a335ee8e7d625638 точен на раннере (пак-узлы ванильные пути не трогают — мостовое ядро бит-идентично). Промежуточные красные: 0ae75734/aeca3fca упали на bin/shellcensus (исчерпывающие match без новых узлов) — фикс 128ab8ae, cargo check --all-targets введён в личный протокол перед пушем. Бокс-лег 17.53 ms/ch (полоса-шум, счётчики exact). Зеркало x7717 по-прежнему 403 (токен без прав записи, состояние несёт канон). NEXT до 5 ms/ch: серверный гибридный лег (PK263=1) + region_diff полного пайплайна к легаси-якорю; МОДЕЛЬ ИСПОЛНЕНИЯ живого филла (cont-189); deco batch + C2-шторм; surface263 пак-правила (фаза 2).
+
+## CONT-193 (2026-12-12, sandbox #20): ГИБРИДНЫЙ ЛЕГ ЖИВОЙ — NT+PK263 = 14.26 ms/ch (−2.0 от базы 16.4) — ПЕРВЫЙ WALL-ВЫИГРЫШ pack-exact программы; carve-хвост гибрида починен (аквифер-грид не ребейзился); паритет тейковера 99.22% (весьма выше бара ≥99%); AOT m193 перегенерирован (m190 несовместим с доступными JDK); aquifer263 summary-мемо = РЕВЕРТ (контр-прецедент cont-177)
+
+- **RECOVERY #20**: рецикл снёс c-faster/, toolchain, JDK, AOT-кэш. Канон переклонён
+  (HEAD 2217ef9 = cont-192 final + cplug-sdk конвергенция). Server263 уцелел (paper.jar
+  sha f649771a ок, world пуст). JDK 25.0.5.1+2 (Temurin, api.adoptium) в tools/jdk-25.0.5.1+2;
+  rust 1.100.1 standalone в /home/z/tools/rust-1.100.1. Cargo-registry пересобран (кэш
+  tools/cargo битый — mv в сторону + cargo fetch).
+- **AOT: m190 НЕСОВМЕСТИМ** с обоими JDK (25.0.5+8 И 25.0.5.1+2 — "created by a different
+  build of HotSpot"). Кэш перегенерирован: тренировочная нога (парити-пайплайн, база) с
+  -XX:AOTCacheOutput → one-phase пишет temp .aot.config + запускает CHILD java
+  -XX:AOTMode=create. **ХАРНЕСС-ФИКС**: свип kill -9 убивал child → 0-байт .aot (cont-193);
+  добавлен wait AOTMode=create до свипа. m193 = 184946688 байт, A/B −? (база ноги ниже):
+  base1 16.08 / base2 16.77 (база 15.3-17.5 держится), счётчики exact.
+- **Гибридный carve-хвост ПАНИКОВАЛ** ("pack263 hybrid carve tail panicked (fill stays
+  uncarved)"): nochunk.rs:5124/5047 index -4 vs len 315. Корень: в гибридном dispatch
+  v263_fill_tail ребейзит аквифер ПАКОВОГО Gen263, а legacy_carve_tail queries ЛЕГАСИ
+  AquiferState, чей begin_chunk не звался с прошлого легаси-филла → минимальный grid
+  origin = чужой чанк → (gx-min_grid_x) как usize уходит в отрицательные. ФИКС:
+  NoiseGen::aquifer_begin_chunk(cx,cz) pub-хелпер + вызов в гибридной ветке ffi.rs перед
+  surface_tail. После фикса: 0 паник на всю ногу (676+ warmup + 576 window).
+- **ТЕЙКОВЕР ЖИВОЙ (NT=1 BB=1 PK263=1 PKFT=1, AOT m193)**: **14.26 ms/ch** vs база
+  16.08/16.77 (same-session) = **−2.0-2.5 ms/ch (−13%)**. Волны: TERRAIN 5522 (ваниль-
+  java-филл был 4002 — нативный филл под контеншеном дороже, но FEATURES 7876 vs 8870 +
+  LIGHT/FULL −1s: суммарно −1.05s). native noise stage: mean 101ms/fill wall (nat 32.25,
+  p50 27.47 — надувание 4-6x vs serial 3.4-7.1 — cont-189 паттерн на новом движке).
+  Счётчики EXACT: features=26797 delegate=229 skip=124; ops=1001360 (+6.6% vs парити-бэнд
+  — terrain-conditioned ops на пак-террейне, фичи те же).
+- **ПАРИТЕТ ТЕЙКОВЕРА**: region_diff NT-мир vs ванильный анкор (база) = **99.22%** (443302
+  / 56.6M) на всём окне 24×24; под-сет (3000..3002)² = 13.3% (tectonic deepslate-полоса,
+  bedrock↔lava, пак-руды = BY DESIGN пак-контент). Probe 24×24 (3000,3000): pack263
+  **11.876** vs legacy **21.279** ms/ch (1.8x быстрее легаси-движка!), exact 98.88%
+  (air-flip 464622 = f32-пересечения плотности, other=0). Дампы: /home/z/reg193/
+  (anchor=база, ntpk_train=NT-мир). PW=1 prewarm = МЁРТВ на HEAD (cont-188 note
+  подтверждён) — легаси-пак мир на сервере несобираем; пак-истина = probe.
+- **AOT m193nt (NT-тренированный) = NET-ОТРИЦАТЕЛЕН**: NT+m193nt 17.96 vs NT+m193 14.26
+  vs NT-без-кэша 15.81. m193 остаётся лучшим и под NT. PARKED.
+- **aquifer263 summary-мемо (перенос cont-177) = РЕВЕРТ**: eager all-same резолюция 12
+  статусов внутри 12-цикла substance-walk ломает паритет 99.03 → 96.05 (air-flip 87102 →
+  520035, хэш меняется); изоляция через throwaway aux-ctx (свежие кэш-ячейки, борд
+  клоном, cc_gen=0) НЕ помогла (96.05 тот же хэш) → импурный стейт в самих деревьях/
+  сэмплерах, не в ctx. Откат: aquifer263.rs/fill263.rs/beard263.rs к HEAD, паритет 99.03
+  хэш bf313c6e восстановлен. **КОНТР-ПРЕЦЕДЕНТ к cont-177**: легаси-движок = собственный
+  env-сэмплинг (без общего sampler-ctx) — мемо там безопасно; 263-движок = ctx-кэшированный
+  сэмплинг с не-очевидной импурностью — eager-резолюции статусов запрещены до вскрытия
+  механизма. Карта CPU NT-окна: workers 10.24 CPU-s (120% wall), C2 1.6s (18.7%),
+  main 0.37; реальная работа 12.2 CPU-s → теор-пол ~10.6 ms/ch при текущем контенте.
+- **NEXT до 5**: (1) чистый WT-свип под NT (WT4-нога инвалидна — параллельный probe
+  загрязнил; урок A/B-дисциплины); (2) deco batch-уровень (run 7.6-13.2 ms/ch —
+  [batch-kind] FREEZE = чанки-партии led-freeze, 222µs/run средняя); (3) модель
+  исполнения живого филла (надувание 4-6x); (4) C2-шторм 1.6 CPU-s — PARKED (мандат).

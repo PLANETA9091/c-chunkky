@@ -569,6 +569,13 @@ for i in $(seq 1 90); do
   sleep 1
 done
 sleep 2
+# AOT training legs: the one-phase AOTCacheOutput exit launches a CHILD java
+# (-XX:AOTMode=create) that assembles the cache — killing it leaves a 0-byte
+# .aot (cont-193). Wait for the child before the sweep.
+for i in $(seq 1 60); do
+  pgrep -f "AOTMode=create" >/dev/null 2>&1 || break
+  sleep 1
+done
 # setsid re-forks: $! is the setsid wrapper, java is its session child —
 # kill the whole process group and sweep any surviving paper.jar.
 kill -9 -"$(cat server.pid)" 2>/dev/null

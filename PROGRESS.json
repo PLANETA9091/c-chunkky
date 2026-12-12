@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-12 (cont-192 FINAL: pack-exact fill phase 1 LANDED + CI green (128ab8ae, run 48866577084 full success — SIMD 0/25, fill-bytes a335ee8e exact); parity 99.03-99.54% vs the legacy pack anchor; the aquifer-surface scan hotspot fixed by the column-batched find_top_surface (bit-identical output, canyons 13.6 -> 7.1 ms/ch); hybrid ctx armed via CRUS_PACK263=1 default OFF; next = server-side hybrid leg + the live-fill execution model)",
+ "updated": "2026-12-12 (cont-193: the NT+PK263 takeover leg is LIVE and WINS - 14.26 ms/ch vs base 16.08/16.77 (-13%); the hybrid carve-tail panic fixed (legacy aquifer begin_chunk re-base); takeover block parity 99.22% vs the vanilla anchor, counters exact; probe: pack263 11.876 vs legacy 21.279 ms/ch (1.8x faster than the pack engine); AOT m193 regenerated (m190 incompatible with both available JDK builds) + the harness waits for the AOTMode=create child; the aquifer263 summary-memo attempt REVERTED (counter-precedent to cont-177: the 263 ctx-cached sampling makes eager status resolution unsafe, parity 99.03->96.05); next: clean WT sweep under NT, deco batch level, the live-fill execution model)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
