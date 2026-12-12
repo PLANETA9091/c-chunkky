@@ -10854,3 +10854,13 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   механика: Java-ступени статусов/SS/deco-перекрытие). Рабочая точка 17.3 ms/ch.
 - NEXT: JFR-декомпозиция TERRAIN-волны (валидный env, XPOOL=4), fill sample
   (interp corners 3.5 ms/fill) + deco-фронт (DELEG 1.55s, struct 1.1 CPU-s).
+- **ГИГИЕНА ТОКЕНА (урок)**: `git clone https://<token>@github.com/...` ПИШЕТ токен
+  в remote.origin.url (.git/config) — найдено финальной проверкой, URL переписан на
+  без-токенный (`git remote set-url`), anonymous fetch работает (репо публичен);
+  пуши = токен разовым URL команды (канон). Правило: после любого клона с токеном —
+  `git remote set-url origin <clean-url>` немедленно. Проверка: `git config --list
+  --show-origin | grep ghp_` = 0.
+- Финальные артефакты: download/libcrussty_chunkgen_cont195.so (8968968B, release
+  + fillconc-инструмент), download/CrusstyGen_cont195.jar (174063B, md5 f20ddbc8,
+  CRUS_CTX_POOL). CI: ecdacdae/894ae105/92ebb34f SUCCESS; e0f3dd0a/0b0b2ac0 в
+  процессе (низкий риск: Java env-кноб + документы). Канон = 0b0b2ac0.
