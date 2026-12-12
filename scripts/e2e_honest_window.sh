@@ -116,6 +116,7 @@ CRUS_FILL263_PROF="${FP:-}" \
 CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
 CRUS_WALK_REGIONS="${WRG:-}" CRUS_AQ_UNI="${AQU:-}" CRUS_AQ_COLG="${AQG:-}" \
 CRUS_CVERD_UNIF="${CVU:-}" \
+CRUS_FILL_THREADS_263="${FT263:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
@@ -379,16 +380,18 @@ fi
 # and the leftover ring deco + SS work landed ON the volley: the measured
 # TERRAIN wave stretched +2s (the beard waits block on the lagging SS ring)
 # and the ring deco inflated the post-reset feature counts +43%. Hard gate:
-# wait for the rect+ring chunk count (the same target the prewarm cache uses).
+# cont-195: chunk_count (crusgenstats chunks=) counts native TERRAIN fills
+# only — the staged SS ring (1216 targets) never lands there, so the old
+# count target (WN+3)^2 is UNREACHABLE (measured: plateau 433 = warmup native
+# + 208 staged terrain; the gate burned 120s then continued anyway). The
+# drain that actually cleaned the cont-194 verdict legs = the gate's own
+# 120s timeout + the C2 drain. Replaced with an explicit time-based pyramid
+# drain (PYRDRAIN seconds, default 120 = the cont-194 effective drain).
 if [ "$CV" = "1" ] && [ "${SG:-0}" != "1" ]; then
-  TGT=$(( (WN + 3) * (WN + 3) ))
-  CNT=0
-  for i in $(seq 1 240); do
-    CNT=$(chunk_count)
-    [ -n "$CNT" ] && [ "$CNT" -ge "$TGT" ] 2>/dev/null && break
-    sleep 0.5
-  done
-  echo "--- staging drain gate: count=$CNT target=$TGT after ${i} polls ---"
+  PYRDRAIN="${PYRDRAIN:-120}"
+  echo "--- staging pyramid drain: ${PYRDRAIN}s (chunk_count plateaued at $LAST; staged terrain ring has no count signal) ---"
+  sleep "$PYRDRAIN"
+  echo "--- pyramid drain done (count=$(chunk_count)) ---"
 fi
 
 # cont-188 C2-DRAIN: the warmup/staging burst queues a C2 compilation

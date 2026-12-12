@@ -1,3 +1,53 @@
+## cont-195 (2026-12-13): «сделай 5мс» — исполнение программы: свежая CPU-карта (C2-шторм УДВОИЛСЯ = 4.09 CPU-s = 34.7% wall!), stripdiff (стрипы байт-точны на pack263, 1.42x одиночного филла), FT263 ABAB = стрипы в окне ВРЕДНЫ (REJECTED), TSL=1 ABAB (C2-рычаг, не из 4-refuted), floor-math: контент ~10.3 CPU-s → 5 ms/ch требует среза контента вдвое
+
+- **RECOVERY #22**: рецикл снёс JDK 25.0.5.1+2 (восстановлен из Temurin
+  github release jdk-25.0.5.1+2, AOT m193 загрузился — "Opened AOT cache");
+  cargo/bin стёрт ПОСЛЕ первого восстановления в середине сессии (env.sh
+  лечил cp-без-mkdir — ФИКС: mkdir -p cargo/bin в env.sh); registry/src
+  бит («failed to find jni-sys in path source») — rm + fetch (RECOVERY #19
+  прецедент). rustc требует LD_LIBRARY_PATH=<toolchain>/lib (без rpath).
+- **БАЗА СЕССИИ (честное окно 24×24, протокол cont-194 + CPUPROBE=1)**
+  = wall 11668ms = **20.26 ms/ch** (полоса cont-194 11390-11895 ✓ протокол
+  совпадает). Волны: TERRAIN 7153 | FEATURES-хвост 3960 | LIGHT 288 | FULL 131.
+  CPU-карта окна (11.8s): **CompilerC2 4.090s = 34.7% wall** (+C1 0.68 = JIT
+  4.77 = 41%!), Workers 11.76 CPU-s (1.0 ядро), main 0.37, GC 0 — машина
+  16.9 CPU-s из 23.6 = 72% утил. Шторм УДВОИЛСЯ vs cont-193 (1.6s) — теперь
+  3-й CPU-блок после fill+deco. native fill: wall 28.43 ms/ch (16.4s wall на
+  5.3 CPU-s = 3x контеншен 8-way oversubscription, maxconc=8), cover=97.9%
+  (union-занятость воркеров), deco run 10.55 ms/ch wall (7.1 CPU-s wall-
+  надутый; честный ~5), DELEG batch 1547.9ms/360 (4.3ms на Java-делегата:
+  savanna/dripstone 206, patch_grass_forest 78, cave_vines 76).
+- **СТЕЙДЖИНГ-ГЕЙТ ФИКС**: цель (WN+3)²=676 НЕДОСТИЖИМА — chunks= (crusgenstats)
+  считает только native TERRAIN-филлы; staged SS-кольцо (1216 целей) туда не
+  попадает (плато 433 = warmup native 225 + 208 staged terrain). Гейт жёг 120s
+  и продолжал — ЗАМЕНЁН на time-based дрейн пирамиды (PYRDRAIN=120s = точный
+  эффективный дрейн cont-194 вердикт-ног). +FT263 passthrough в харнесс.
+- **STRIPDIFF (новый probe)**: pack263 strip-путь БАЙТ-ТОЧЕН на серверном
+  движке (Gen263::new_pack + v263_fill_tail, 64 чанка (3000..3007)² = 0
+  воксельных диффов, marks равны) — pathdiff-дивергенция была только на
+  BRIDGE ctx. Скорость одиночного филла: serial 5.12 → parallel(2 strips)
+  3.60 ms/ch (−30%, один поток).
+- **FT263 ABAB (окно, 4 ноги, one binary)**: cut(FT263=2) 12.519/12.600 (mean
+  12.56 = 21.8 ms/ch) vs base(FT263=1) 11.444/11.236 (mean 11.34 = 19.7) —
+  **СТРИПЫ В ОКНЕ ВРЕДНЫ (−1.2s, хуже в ОБЕИХ парах)**: 8-way контеншен + спавн
+  2 нитей/филл = churn поверх пайплайна; одиночный 1.42x не транслируется.
+  CPU cut1: workers 9.87 (−1.9 CPU-s работы!) но утил 60% (стена ↑) — пайплайн
+  стал хуже держать ядра. **ВЕРДИКТ: FT263=1 пин = дефолт протокола** (детерми-
+  нистичный width 1; auto-путь с CONCURRENT_SEEN историей = та же скорость).
+  Стрипы PARKED для окна (живут как kill-switch для single-fill сценариев).
+- **TSL=1 ABAB (запущен)**: TieredStopAtLevel=1 — C2-шторм 4.77 CPU-s JIT
+  против ≤0.6 CPU-s пользы (fill+deco = натив Rust, JIT-невидим; ява-доля
+  воркеров ~2 CPU-s). НЕ входит в 4 refuted cont-188 рычага (те держали C2
+  вкл). Режим-смена класса watchdog-off/SAVE=1 (дисклоз в скрипте).
+- **FLOOR-MATH 5 ms/ch**: бюджет 2.88s×2 ядра = 5.76 CPU-s. Контент: fill 5.3
+  + deco ~5 + machinery ~1.2 + JIT 4.8 = 16.3 CPU-s = 8.2s = 14.2 ms/ch ПОЛ
+  при 100% утил. Реалистичный итог всех рычагов сессии (TSL −4.5, fill CPU
+  −1.5, deco −1.5): ~9 CPU-s ≈ 4.5s = **7.8 ms/ch при 100% утил; 5 ms/ch
+  требует среза КОНТЕНТА вдвое (fill ≤3 CPU-s = sample 1.5/walk 1.5/setup 0.3;
+  deco ≤2 CPU-s = 70µs/run против 175) — отдельные большие проекты**.
+- Артефакт: native/src/bin/stripdiff.rs (probe); скрипты ab_ft263.sh /
+  ab_tsl.sh; харнесс-фиксы (гейт + FT263).
+
 ## cont-188 (2026-12-09): «16→5 ms/ch» — сессия-разведка фронта: AOT-кэш регенерирован (рецикл #16 снёс его) и подтверждён AB-парой (−1.3 ms/ch); C2-шторм окна (2.0-2.5 CPU-s = 23-26% wall) проверен против 4 конфиг-рычагов — ВСЕ НЕРЕЗУЛЬТАТИВНЫ; свежая декомпозиция: ванильный fill ≈ 50% Java-CPU (JFR), deco native run 8.95 + loader 2.54 ms/ch ([run-prof]); вердикт: пол 5 ms/ch = ТОЛЬКО через fill-takeover (pack-exact) + deco run -60% + шторм
 
 - **RECOVERY #16**: рецикл снёс c-faster/ И cargo-компонент toolchain'а
