@@ -16,7 +16,7 @@ REPO=/home/z/my-project/c-faster
 cd "$REPO"
 
 WN="${WN:-23}"
-AOT="-XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot"
+AOT="-XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot -XX:TieredStopAtLevel=1"
 
 run_leg() {
   local name="$1"; shift
@@ -38,9 +38,14 @@ run_leg() {
   grep -aoE "waves=\[TERRAIN [0-9]+ms \| FEATURES [0-9]+ms \| LIGHT [0-9]+ms \| FULL [0-9]+ms\]" "$out" | tail -1 | sed "s/^/  $name waves /"
 }
 
-# ABAB discipline: off / on / on' / off'  (off = the current default)
-JFLAGS="$AOT";                 run_leg off1 ""
-JFLAGS="$AOT -XX:TieredStopAtLevel=1"; run_leg on1 "TSL=1"
-JFLAGS="$AOT -XX:TieredStopAtLevel=1"; run_leg on2 "TSL=1"
-JFLAGS="$AOT";                 run_leg off2 ""
+# cont-195 VERDICT (this AB already ran): off 11.292/11.351 vs on 9.822/10.132
+# = -2.33 ms/ch, cut ahead in both pairs, C2 storm 0.000 in both on-legs,
+# counters identical. TSL=1 = the harness default now. A RERUN must construct
+# the legs from RAW flags (the harness default now CARRIES TSL, so the off
+# legs strip it explicitly).
+AOT_RAW="-XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot"
+JFLAGS="$AOT_RAW";                      run_leg off1 "TSL off (explicit no-TSL)"
+JFLAGS="$AOT_RAW -XX:TieredStopAtLevel=1"; run_leg on1 "TSL=1"
+JFLAGS="$AOT_RAW -XX:TieredStopAtLevel=1"; run_leg on2 "TSL=1"
+JFLAGS="$AOT_RAW";                      run_leg off2 "TSL off (explicit no-TSL)"
 echo "=== ABAB complete ($(date -u +%H:%M:%S)) ==="

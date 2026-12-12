@@ -13,7 +13,7 @@ REPO=/home/z/my-project/c-faster
 cd "$REPO"
 
 WN="${WN:-23}"
-AOT="-XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot"
+AOT="-XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot -XX:TieredStopAtLevel=1"
 COMMON="SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=$WN CPUPROBE=1 SO_DIR=$REPO/native/target/release JVM_FLAGS_ADD=$AOT"
 
 run_leg() {
