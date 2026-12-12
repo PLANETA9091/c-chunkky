@@ -1227,3 +1227,15 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   загрязнил; урок A/B-дисциплины); (2) deco batch-уровень (run 7.6-13.2 ms/ch —
   [batch-kind] FREEZE = чанки-партии led-freeze, 222µs/run средняя); (3) модель
   исполнения живого филла (надувание 4-6x); (4) C2-шторм 1.6 CPU-s — PARKED (мандат).
+
+## CONT-193b: WT-свип под NT нейтрален; JFR-профиль NT-окна — ванильный Java-fill исчез из профиля (тейковер работает), Java-стороны без кита
+- WT2+SAVE0 13.75 / WT2+SAVE1 14.34 / WT8+SAVE1 14.26 — WT НЕЙТРАЛЕН под NT (вердикт
+  cont-179 держится: нативные филлы = длинные JNI, но WT2-выигрыш в пределах шума ±1.3).
+  Рабочая точка NT+PK263 = 14.3 ± шум.
+- JFR (nt193.jfr, весь лег): paper-worldgen fill-кадры ИСЧЕЗЛИ (jfr184: 56% сэмплов —
+  сейчас 0) — тейковер подтверждён со стороны Java. Вершинки Java: NoiseStack$Perlin
+  (boot-прогрев), Climate$RTree (биомы), layoutBulk (JNI-обёртка филла, ~19 сэмплов),
+  structures ~16, save/palette ~15, light ~7 — БЕЗ КИТА. CPU окна = нативные филлы+deco
+  (JFR-невидимы) + machinery + шторм 1.6 CPU-s.
+- NEXT: deco batch/run фронт (run 7.6-13.2 ms/ch — крупнейший нативный блок), модель
+  исполнения филла, C2 PARKED.
