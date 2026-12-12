@@ -10770,3 +10770,8 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   TERRAIN-волна util 80% — модель исполнения (beard-wait/ctx);
   (d) cverd-фронт cont-186 (секционная вердикт-таблица, no-ov, плоский индекс) — НЕ
   залит; (e) фикс цели staging-гейта.
+- ЗЕРКАЛО x7717/c-faster: push 403 (токен = PLANETA9091, записи в x7717 нет); ls-remote OK (HEAD ecc06df7 устарел). Канон PLANETA9091/c-chunkky = 0dda940f запушен. Нужен токен x7717 или грант.
+- ФИНАЛ ABAB pair2 (POOL=0): cut 11390/11808 vs base 11833/11895 → cut mean 11599 vs
+  base 11864 = −0.46 ms/ch, cut впереди в ОБОИХ парах. Артефакты cont-194 в download/:
+  libcrussty_chunkgen_cont194.so (8968136B), CrusstyGen_cont194.jar. Финальная
+  парити-проверка 12×12 (3000..3011): exact 99.05%, other=0 (конт-192 бэнд ✓).
