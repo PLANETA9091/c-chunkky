@@ -83,7 +83,15 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static final boolean DP_NATIVE = !"0".equals(System.getenv("CRUS_DP_NATIVE"));
    private static final Map<CrusstyChunkGenerator.WorldKey, CrusstyChunkGenerator.CtxPool> POOLS = new ConcurrentHashMap<>();
    private static final Map<String, Integer> SEA_CACHE = new ConcurrentHashMap<>();
-   private static final int POOL_SIZE = Math.max(2, Runtime.getRuntime().availableProcessors());
+   // cont-195: the ctx pool IS the native-chain concurrency ceiling — the
+   // honest window's fillconc showed mean=1.72/max=2 (= the pool size exactly;
+   // the TERRAIN wave runs 5.3 CPU-s of fill work at only ~41% of the machine
+   // because at most 2 (fill->surface->carve) chains can hold a ctx at once).
+   // CRUS_CTX_POOL=N overrides (min 2); the default stays max(2, cores).
+   // Memory: each extra ctx = one pack engine + biome/deco state (native,
+   // off-heap, tens of MB) — 4-6 fits the 2G heap comfortably.
+   private static final int POOL_SIZE = Math.max(2,
+      directEnv("CRUS_CTX_POOL", Runtime.getRuntime().availableProcessors()));
    private static final int DECO_POOL_SIZE = 2;
    private static final boolean DECO_SHARED_POOL = "1".equals(System.getenv("CRUS_DECO_SHARED_POOL"));
    private static volatile boolean NATIVE_SURFACE = false;

@@ -423,6 +423,10 @@ pub fn prof263_reset() {
     PROF_STAGE_TERRAIN_SAMPLE.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_TERRAIN_WALK.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_TERRAIN_PREFILL.store(0, std::sync::atomic::Ordering::Relaxed);
+    // cont-195 fill concurrency counters
+    crate::fill263::PROF_ACTIVE_MAX.store(0, std::sync::atomic::Ordering::Relaxed);
+    crate::fill263::PROF_ACTIVE_SUM.store(0, std::sync::atomic::Ordering::Relaxed);
+    crate::fill263::PROF_ACTIVE_N.store(0, std::sync::atomic::Ordering::Relaxed);
     // cont-194 walk-split counters
     use crate::aquifer263::*;
     PROF_WALK_BARRIER_NS.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -477,6 +481,19 @@ pub fn prof263_snapshot() -> String {
         ms(&PROF_STAGE_TERRAIN_SETUP),
         ms(&PROF_STAGE_TERRAIN_PREFILL)
     ));
+    // cont-195: the observed fill concurrency (mean over fills, peak)
+    {
+        let an = crate::fill263::PROF_ACTIVE_N.load(std::sync::atomic::Ordering::Relaxed);
+        if an > 0 {
+            let asum = crate::fill263::PROF_ACTIVE_SUM.load(std::sync::atomic::Ordering::Relaxed);
+            let amax = crate::fill263::PROF_ACTIVE_MAX.load(std::sync::atomic::Ordering::Relaxed);
+            s.push_str(&format!(
+                " fillconc[mean={:.2} max={}]",
+                asum as f64 / an as f64,
+                amax
+            ));
+        }
+    }
     // cont-194: the substance-walk split (raw window totals; barrier ms is
     // the per-cell barrier-tree sample share of terr_walk)
     {

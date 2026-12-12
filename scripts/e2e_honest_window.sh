@@ -87,6 +87,20 @@ echo $! > fifo.pid
 
 # NOTE: env vars must stay on the SAME continuation block as setsid (a blank
 # line after a backslash ends the command and the vars never reach java).
+# cont-195 TSL=1 verdict (ABAB, 4 legs, VALID — ran before this edit): off
+# 11.292/11.351 vs on 9.822/10.132 = -2.33 ms/ch (-11.9 pct), ahead in both
+# pairs; CompilerC2 3.75/3.53 CPU-s -> 0.000/0.000 (the in-window storm
+# ELIMINATED); workers +1.0-1.2 CPU-s (the C1 tax on the Java machinery);
+# counters identical in all 4 legs. The C2 benefit only ever applied to the
+# ~2 CPU-s of Java machinery (fill+deco are native Rust, JIT-invisible) —
+# the storm cost 4.77 CPU-s for <=0.6 CPU-s of worker speedup. DEFAULT: the
+# canonical leg protocol = AOT m193 + TSL=1 (legs passing JVM_FLAGS_ADD
+# explicitly override).
+# SESSION LESSON: comment lines INSIDE the env-continuation block before
+# setsid BREAK the prefix — every CRUS_* var silently vanishes from the java
+# env (the diag/mini legs after the first TSL edit ran takeover-less legacy
+# terrain; their walls are INVALID as legs). Keep this block contiguous.
+JVM_FLAGS_ADD="${JVM_FLAGS_ADD:--XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot -XX:TieredStopAtLevel=1}"
 CRUS_NATIVE_CARVERS=1 CRUS_CARVE_IN_FILL=1 CRUS_NATIVE_DECO=1 CRUS_BIOME_GRID=1 \
 CRUS_PROFILE="${PROF:-1}" CRUS_FILL_THREADS="${FT:-1}" CRUS_COL_CACHE="${CC:-}" \
 CRUS_LANES="${LN:-}" CRUS_F32NOISE="${F32:-}" \
@@ -117,15 +131,7 @@ CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
 CRUS_WALK_REGIONS="${WRG:-}" CRUS_AQ_UNI="${AQU:-}" CRUS_AQ_COLG="${AQG:-}" \
 CRUS_CVERD_UNIF="${CVU:-}" \
 CRUS_FILL_THREADS_263="${FT263:-}" \
-# cont-195 TSL=1 verdict (ABAB, 4 legs): off 11.292/11.351 vs on 9.822/10.132 =
-# -1.34s = -2.33 ms/ch (-11.9 pct), cut ahead in BOTH pairs; CompilerC2 3.75/3.53
-# CPU-s -> 0.000/0.000 (the in-window storm ELIMINATED); workers +1.0-1.2 CPU-s
-# (the C1 tax on the Java machinery); counters identical in all 4 legs. The C2
-# benefit only ever applied to the ~2 CPU-s of Java machinery (fill+deco are
-# native Rust, JIT-invisible) — the storm cost 4.77 CPU-s for <=0.6 CPU-s of
-# worker speedup. DEFAULT: the canonical leg protocol = AOT m193 + TSL=1.
-# Legs that pass JVM_FLAGS_ADD explicitly override (ab_* scripts updated).
-JVM_FLAGS_ADD="${JVM_FLAGS_ADD:--XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot -XX:TieredStopAtLevel=1}"
+CRUS_CTX_POOL="${XPOOL:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid

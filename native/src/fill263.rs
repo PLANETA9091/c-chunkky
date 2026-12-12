@@ -367,8 +367,11 @@ impl Gen263 {
         if crate::df263::PROF_ON_263.load(std::sync::atomic::Ordering::Relaxed) {
             crate::df263::PROF_FILLS_263.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        ACTIVE_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let active_before = ACTIVE_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u64 + 1;
         let _active_fill_guard = ActiveFillGuard;
+        PROF_ACTIVE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        PROF_ACTIVE_SUM.fetch_add(active_before, std::sync::atomic::Ordering::Relaxed);
+        PROF_ACTIVE_MAX.fetch_max(active_before, std::sync::atomic::Ordering::Relaxed);
         // The pool may hand us a reused array — vanilla semantics: AIR cells
         // are NOT written, so the destination must start zeroed.
         out.fill(0);
@@ -1083,6 +1086,17 @@ impl Gen263 {
 /// Strip-parallel worker count: CRUS_FILL_THREADS_263 overrides, else
 /// available_parallelism (min 1). 1 disables the strip path entirely.
 static ACTIVE_FILLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// cont-195 idle diagnosis: the observed fill concurrency (sampled at every
+/// fill_chunk entry — the count INCLUDES the sampling fill). max = peak,
+/// sum/n = mean over the window. Zero cost (3 relaxed atomics per fill). Reset
+/// by prof263_reset (the window reset zeroes it with the other counters).
+pub static PROF_ACTIVE_MAX: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_ACTIVE_SUM: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_ACTIVE_N: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Drop guard for ACTIVE_FILLS (fill_chunk has early-return paths).
 pub struct ActiveFillGuard;

@@ -10824,3 +10824,23 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   Диагностика простоя = следующий инструмент (jstack/JFR семплирование воркеров
   в окне при TSL=1). Fill-волна 5.8-6.5s на 5.3 CPU-s = 0.82-0.91 ядра — филлы
   прибывают с низкой конкуренцией (dep-chain/queue, НЕ fill CPU).
+- **ИДЛЕ-ДИАГНОСТИКА + КОРЕНЬ СЕРИАЛИЗАЦИИ**: JFR+jstack-бёрст в окне (35 сэмплов):
+  60% воркеров park, 40% ChunkStep.apply на Notifier$Lock.waitUntilReady. ИНСТРУМЕНТ
+  fillconc (3 relaxed-atomic на fill_chunk, PROG_ACTIVE_MAX/SUM/N, печать в fill263
+  prof): **конкуренция филлов mean=1.72 max=2** — max=2 = POOL_SIZE (max(2,cores)=2
+  на боксе) ТОЧНО: ctx-пул = ПОТОЛОК одновременных (fill→surface→carve)-цепочек!
+  Филл-волна 5.3 CPU-s при ~41% машины. ФИКС: POOL_SIZE = directEnv("CRUS_CTX_POOL",
+  max(2,cores)) + XPOOL passthrough в харнесс; ab_ctxpool.sh ABAB запущен (XPOOL=4 vs 2).
+- **КРИТИЧЕСКИЙ УРОК ХАРНЕССА**: строки-комменты ВНУТРИ env-продолжения перед setsid
+  РАЗОРВАЛИ префикс (bash: `VAR=x \` + comment → assignment без команды → НЕ
+  экспортируется в java). Диаг/мини-ноги после первой TSL-правки шли БЕЗ CRUS_* env
+  (takeover off, legacy terrain, «v263=false»; «native surface handshake deferred
+  (takeover off)» = маркер). Их стены НЕВАЛИДНЫ как ноги. ФИКС: assignment+комменты
+  вынесены ПЕРЕД блоком, блок континуален; валидировано мини-ногой (pack263 arm
+  лог = Ok("1") + «hybrid fill armed»). TSL ABAB (4 ноги) = ВАЛИДЕН (шёл до правки).
+- fill263 prof с FP=1 (stage-only, честные таймеры): fills=400-деление (PROF_FILLS_
+  263 инкрементится только под PROF_ON — известная деталь); terrain 20.99/walk 10.63/
+  setup 2.27 на 400 делений (≈ sample 4.5/walk 6.0/setup 1.3 на реальный филл 713);
+  interp_cell 6.25 (→3.5); perlin pts 71M/окно; fillconc mean=1.72 max=2.
+- Release .so пересобран (22м07s — LTO на перегруженном боксе), jar пересобран
+  (md5 f20ddbc8) с CRUS_CTX_POOL. Стрип-срезы PARKED в окне; fillconc=инструмент.
