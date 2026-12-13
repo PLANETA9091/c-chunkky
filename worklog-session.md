@@ -63,6 +63,25 @@
   ref) ОСТАВЛЕН на Java-делегате — сервер мог поднять vanilla fallback
   (feature=minecraft:grass, ставит short_grass) — паритет без region_diff не
   трогаем.
+- **ОКНО VERDICT cont-196 (same protocol, one binary)**: **wall 8486ms =
+  14.73 ms/ch (baseline 9866/17.13 = −2.40 ms/ch = −14.0%)**. Волны:
+  TERRAIN 6198→4558 (−1.64s — филл-архитектура легла), FEATURES 9425→8024,
+  LIGHT 9621→8277, FULL 9687→8378. honest span 6158.9→4522.2 (span-метрика
+  −27%!). Счётчики: features 38270→38346 (+76 = cave_vines runs теперь
+  нативные), delegate 360→284 (−76 ✓ cave_vines из deleg-names УШЁЛ), skip=348
+  const; walk-цепочка НЕ тронута (full/early/stone/skip/lava идентичны) =
+  aquifer-семантика бит-точна. fill263 prof: terr_walk 22.237→6.868 raw
+  (unimemo на cave-heavy регионе), terr_setup 3.298→2.566, terr_sample
+  13.775→13.060. [deleg-names] остаток: savanna/dripstone=206 (парковка —
+  сервер принимает пак-JSON без base_block через DataFixer-дефолты формата
+  121; угадать дефолты = паритет-риск), patch_grass_forest=78 (dangling ref).
+- **ПУШИ**: canon e46ef71a..48f81dc7 SUCCESS; зеркало x7717 403 (грант токена,
+  прецедент cont-194 — записано). Токен в git config: 0 (проверено).
+  CI: 49098680648 (48f81dc7) in_progress; e46ef71a SUCCESS.
+- NEXT (следующие киты до 5 ms/ch): FREEZE batch-boundary wall 4.1s (run-top
+  freeze = только 284ms — 3.8s = флаш/машина границ — декомпозировать),
+  struct place/func 1.14s, TERRAIN sample (perlin 70M pts/окно — floor ~2.6s),
+  DELEG 1.0s. 14.73 → 5 требует ещё ~−5.6s wall = отдельные большие проекты.
 - NEXT: (1) release build (fill+deco одним билдом, атрибуция по счётчикам:
   fill263 prof vs batch-kind/deleg-names) + честное окно ABAB; (2) парити-гейт
   region_diff на пак-регионе после окна; (3) если umh/thin-профили подтвердят —
