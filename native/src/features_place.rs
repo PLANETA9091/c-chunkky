@@ -184,7 +184,7 @@ pub fn place_placed(
         return false; // vanilla has no cycles; guard against pack recursion
     }
     static DIAG_N5: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1") {
+    if bridge_debug_on() {
         let n = DIAG_N5.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if n < 6000 {
             crate::ffi::log_warn(&format!(
@@ -193,18 +193,38 @@ pub fn place_placed(
             ));
         }
     }
-    let Some(PlacedDef { feature, placement }) = ctx.reg.placed.get(name) else {
+    let Some(def) = ctx.reg.placed.get(name) else {
         return false;
     };
-    let mods: &[Mod] = placement;
+    place_placed_resolved(ctx, name, def, rng, origin, ops, depth)
+}
+
+/// cont-197: place_placed with the def resolved by the caller — the
+/// vegetation-patch runner dispatches the SAME nested name per column of a
+/// patch (~289 calls); resolving once per patch removes the per-column
+/// registry map probe and the PlacedDef.feature String clone, and borrows
+/// the cfg name instead (bit-identical: same lookups, same draws, same
+/// order — the resolution is read-only).
+pub fn place_placed_resolved(
+    ctx: &PlaceCtx,
+    name: &str,
+    def: &PlacedDef,
+    rng: &mut WorldgenRandom,
+    origin: BlockPos,
+    ops: &mut Vec<DecoOp>,
+    depth: u32,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let mods: &[Mod] = &def.placement;
     let uid = ctx.uid_index.get(name).copied().unwrap_or(u32::MAX);
-    let feature = feature.clone();
     let mut any = false;
     // leaf = the configured feature body, pulled LAZILY per position (the
     // body draws RNG before the next position's modifiers run)
     {
         let mut leaf = |pos: BlockPos, rng: &mut WorldgenRandom| -> bool {
-            if place_configured(ctx, &feature, rng, pos, ops, depth + 1) {
+            if place_configured(ctx, &def.feature, rng, pos, ops, depth + 1) {
                 any = true;
             }
             true
@@ -212,6 +232,15 @@ pub fn place_placed(
         expand_deco(mods, 0, ctx.level, rng, origin, &mut leaf, uid);
     }
     any
+}
+
+/// cont-197: cached CRUS_DECO_BRIDGE_DEBUG gate — std::env::var takes the
+/// environ lock + a linear scan (~0.2-0.5us) PER place_placed call; the
+/// vegetation-patch runner dispatches the nested feature per COLUMN (289
+/// calls per patch), so the ungated read was ~0.15ms/patch of pure overhead.
+fn bridge_debug_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1"))
 }
 
 /// DFS over the placed->configured feature graph: true when EVERY configured
@@ -519,7 +548,7 @@ pub fn place_configured(
         }
         FeatureCfg::Tree(cfg) => {
             static DIAG_N4: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+            if bridge_debug_on()
                 && DIAG_N4.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 60
             {
                 crate::ffi::log_warn(&format!(

@@ -100,6 +100,16 @@
   выживших 1:1. Счётчики: delegate 360→155 ✓, [deleg-names] savanna/dripstone=1
   (учитель), features=38270 (плановый счётчик, вкл. компактированные).
   Сессия: 15.24 → 13.99 (−8.2%).
+- **cont-197d (leg H): place_placed_resolved hoist + cached bridge_debug =
+  13.77 ms/ch (wall 7933)**. (1) VegRunner резолвит nested placed-def ОДИН
+  раз на патч (nested: Option<&PlacedDef>), per-column идёт
+  place_placed_resolved — без map-проб и String-клона cfg-имени (borrow);
+  (2) CRUS_DECO_BRIDGE_DEBUG env::var (environ lock+scan per вызов диспетча)
+  кэширован в OnceLock (bridge_debug_on()); (3) содержимое place_placed
+  перенесено в place_placed_resolved(ctx, name, &PlacedDef, ...) — публичный
+  API сохранён. Голдены 116/116. Сессия: 15.24 → 13.77 (−9.6%); полоса
+  G/H: 8056/7933 (компакция + hoist в шуме по отдельности, но направление
+  устойчиво).
 ## cont-196 В РАБОТЕ (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263 исполнена в probe: fill 7.935 → **5.200 ms/ch (−34%)** (setup −62% union-решёткой, walk −47% band-memo), hash bf313c6efbfa9e65 БИТ-ТОЧЕН; deco-анблок (dripstone alias + provider-resolve) в билде; окно ABAB — следующий шаг
 
 - **БАЗА**: окно 24×24 канон cont-195 = **17.13 ms/ch** (wall 9866; полоса

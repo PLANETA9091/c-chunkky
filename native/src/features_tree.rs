@@ -2712,7 +2712,8 @@ pub fn place_vegetation_patch(
 ) -> bool {
     let i = cfg.xz_radius.sample(rng) + 1;
     let i1 = cfg.xz_radius.sample(rng) + 1;
-    let mut runner = VegRunner { ctx, ops, overlay: std::cell::RefCell::new(std::collections::HashMap::new()), ov_air: std::cell::RefCell::new(std::collections::HashMap::new()) };
+    let nested = ctx.reg.placed.get(&cfg.vegetation_feature);
+    let mut runner = VegRunner { ctx, ops, nested, overlay: std::cell::RefCell::new(std::collections::HashMap::new()), ov_air: std::cell::RefCell::new(std::collections::HashMap::new()) };
     let set = runner.place_ground_patch(cfg, rng, pos, i, i1);
     // distribution iterates the JAVA hash order
     let order = set.order();
@@ -2728,6 +2729,10 @@ pub fn place_vegetation_patch(
 struct VegRunner<'a, 'b> {
     ctx: &'a PlaceCtx<'a>,
     ops: &'b mut Vec<crate::features_place::DecoOp>,
+    /// cont-197: the nested vegetation_feature's placed def resolved ONCE per
+    /// patch (the column loop dispatches the same name ~289 times; the old
+    /// path re-probed the registry map + cloned the cfg name per column).
+    nested: Option<&'a crate::features_json::PlacedDef>,
     overlay: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), String>>,
     /// cont-197 numeric mirror of the runner overlay (1 = the write is air).
     /// The patch walks query is_air thousands of times per patch; the old
@@ -2907,14 +2912,18 @@ impl<'a, 'b> VegRunner<'a, 'b> {
         if cfg.waterlogged {
             // waterlogged variant: super.placeVegetation(.., pos.below()) —
             // the inner feature lands AT the patch position for both surfaces
-            let ok = crate::features_place::place_placed(
-                self.ctx,
-                &cfg.vegetation_feature,
-                rng,
-                bp,
-                self.ops,
-                1,
-            );
+            let ok = match self.nested {
+                Some(def) => crate::features_place::place_placed_resolved(
+                    self.ctx,
+                    &cfg.vegetation_feature,
+                    def,
+                    rng,
+                    bp,
+                    self.ops,
+                    1,
+                ),
+                None => false,
+            };
             if ok {
                 if let Some(st) = self.full(bp) {
                     if get_prop(&st, "waterlogged") == Some("false") {
@@ -2925,14 +2934,18 @@ impl<'a, 'b> VegRunner<'a, 'b> {
             ok
         } else {
             let dir_y: i32 = if cfg.ceiling { 1 } else { -1 };
-            crate::features_place::place_placed(
-                self.ctx,
-                &cfg.vegetation_feature,
-                rng,
-                BlockPos::new(bp.x, bp.y - dir_y, bp.z),
-                self.ops,
-                1,
-            )
+            match self.nested {
+                Some(def) => crate::features_place::place_placed_resolved(
+                    self.ctx,
+                    &cfg.vegetation_feature,
+                    def,
+                    rng,
+                    BlockPos::new(bp.x, bp.y - dir_y, bp.z),
+                    self.ops,
+                    1,
+                ),
+                None => false,
+            }
         }
     }
 }
