@@ -55,6 +55,28 @@
   по атрибуции; мат-цель wall 8781→2880 (5 ms/ch): контент 11.8→5.8 CPU-s +
   утил 67→100%.
 
+- **cont-197e: пайплайн/планирование — матрица ног K-O (плато 13.77)**:
+  - legK SG=0 (vanilla forceload): 348s = 604 ms/ch (тикет-пейсинг = не
+    пайплайн); legL SG=2 (direct FULL burst): 22.4 (бёрст-трэш). ВЕРДИКТ:
+    waves2 burst (cont-169) = УЖЕ пайплайн — оптимум драйвера.
+  - legM WT=4 13.83 / legN WT=2+XP2 14.24 / legO DL=4 14.30 — НЕЙТРАЛЬНО/
+    хуже: капинг конкурентности вреден, деко-ожидания НЕ пул. Матрица =
+    локальный оптимум WT8/XPOOL4/POOL0/burst.
+  - legJ2 JFR: settings=profile починен (jfc из /etc-экстракта; lib/jfr пуст
+    в Debian JDK). Инструмент для будущих сессий.
+  - **CI=1 РЕАЛЕН**: targets=2116 (ss=1216/biomes=692/terrain=208), struct
+    place 1858→884-1116 (−52%), cover 99.5% — стена поглощается эластичным
+    deco-дреном (хвост = очередь N_eff≈1.7 lane × 11.3ms/чанк).
+  - ЗАМЫКАНИЕ: TERRAIN = цепь fill→surface→carve 29.5ms wall / 7.7 CPU-ms
+    (3.8x контеншен) / 4 ctx = 135 fills/s; хвост = deco 10.5ms/чанк
+    (compute 2.6 + границы/upcalls/snap ~4 + deleg 1.7).
+  - **ИТОГ СЕССИИ: 15.24 → 13.77 ms/ch (−9.6%)** — 5 архитектур: veg numeric
+    mirror, biof ctx-shared memo, no-op DELEG компакция, place_placed_
+    resolved hoist, region_diff FAIL (PR=0 навсегда). Пол сессии: 8.1 ms/ch
+    при 100% утил; дальнейший порядок: (a) moonrise status-машина ~3.4 CPU-s,
+    (b) freeze-inline нативные вердикты (−1 JNI crossing/чанк), (c) struct
+    порт, (d) филловый perlin-пол, (e) verified порты (patch_grass).
+
 - **RECOVERY #23**: рецикл снёс ПРОЕКТ целиком (c-faster/ нет в песочнице) + JDK
   25.0.5.1+2 + rust-std (метадата-стабы вместо rlib — «only metadata stub found
   for rlib dependency std»). Восстановление: git clone canon (HEAD e46ef71a
