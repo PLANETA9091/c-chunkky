@@ -11089,3 +11089,16 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   (3) порты patch_grass/cave_vines (RNG-контракт 26.3 feature-классов: RandomSelector-
   Feature, RandomNeighborSpreadFeature, ProjectedRandomPatchySquare — НОВЫЕ классы, decomp
   требуется); (4) freeze-merge при сериализованных лейнах; (5) ЦЕЛЬ 5 = контент-срезы.
+
+- **ПРОРЫВ (DM3, cap fix): wall 5592ms = 9.71 ms/ch (−29% от 13.65 pump/14.06 base; −38% от
+  канона cont-197e)**. ROOT: DIRECT_QUEUE_CAP=256 — цикл enqueue crusprewarm БИЛСЯ на cap
+  (WN=23 → 676 таргетов > 256), ~380 таргетов НИКОГДА не энкьюились → во ВСЕХ окнах с
+  cont-163 fill_skip=372 = константа (204 live demand-филла × ~85ms = 17.3s lane = вся
+  TERRAIN-волна 4.2-4.9s). ФИКС: DIRECT_QUEUE_CAP = directEnv(CRUS_DIRECT_QUEUE_CAP, 1024) +
+  DM=1600 + stable-wait (6 idle-poll) + драйвер-пауза в окне (GenStats.windowRect gate —
+  398 live driver-филлов крали ctx-пул у окна). Вердикты: prewarm cache=676>=676 (LOUD ✓),
+  TERRAIN 4253→1628 (serve-путь), native mean 6.65 nat_p50 0.00 (все филлы = cache-hit),
+  honest span 4742→1567ms. Волны: TERRAIN 1628 | deco 3200 | LIGHT/FULL 5462.
+  CPU: workers 6.78 = 1.15/2 ядер (57%) — deco-фаза = узкое место (acq 7.34s при 2 лейнах).
+  Урок: скрытый протокольный bug таскался весь cont-163→19x; "канонические" базы 13.77-14.06
+  = волна live-филлов + гонка, не serve-путь.

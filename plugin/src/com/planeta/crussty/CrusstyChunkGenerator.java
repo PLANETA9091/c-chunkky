@@ -63,7 +63,12 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static final int DIRECT_RING = directEnv("CRUS_DIRECT_RING", 1);
    private static final int DIRECT_MAX = directEnv("CRUS_DIRECT_MAX", 1280);
    private static final boolean PREWARM_ONLY = !"0".equals(System.getenv("CRUS_PREWARM_ONLY"));
-   private static final int DIRECT_QUEUE_CAP = 256;
+   // cont-198: env-tunable (CRUS_DIRECT_QUEUE_CAP, default 1024). The 256 cap
+   // bit at WN=23: the prewarm enqueue loop broke at 256-deep (queued>=256),
+   // leaving ~380 of the 676 targets never enqueued — every honest window
+   // since cont-163 ran with ~204 live demand fills inflating the TERRAIN
+   // wave 3x (fill_skip=372 was a CONSTANT across legs).
+   private static final int DIRECT_QUEUE_CAP = directEnv("CRUS_DIRECT_QUEUE_CAP", 1024);
    private static final Map<String, CrusstyChunkGenerator> DIRECT_INSTANCES = new ConcurrentHashMap<>();
    static final AtomicLong DIRECT_HITS = new AtomicLong();
    static final AtomicLong DIRECT_LIVE = new AtomicLong();
@@ -320,7 +325,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                   int var11 = var2 + var8;
                   Long var12 = directKey(var10, var11);
                   if (!var6.directServed.containsKey(var12) && !var6.directCache.containsKey(var12) && !var6.directBusy.containsKey(var12)) {
-                     if (var6.directQueued.get() >= 256) {
+                     if (var6.directQueued.get() >= DIRECT_QUEUE_CAP) {
                         break;
                      }
 
@@ -1295,7 +1300,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                   int var7 = var2 + var5;
                   Long var8 = directKey(var6, var7);
                   if (!this.directServed.containsKey(var8) && !this.directCache.containsKey(var8) && !this.directBusy.containsKey(var8)) {
-                     if (this.directQueued.get() >= 256) {
+                     if (this.directQueued.get() >= DIRECT_QUEUE_CAP) {
                         return;
                      }
 
