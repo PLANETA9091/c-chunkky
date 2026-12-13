@@ -11119,3 +11119,22 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   Concurrent-lane race band = без изменений. Валидация: CRUS_FREEZE_CHECK=1 (per-column
   A/B vs Java batch) + ABAB окна. Kill-переключатели: CRUS_DECO_NOSNAP=1 / CRUS_FREEZE_
   NATIVE=0 = гейт возвращается.
+
+- **FREEZE v3 ВЕРДИКТ (ABAB, one .so)**: merge leg1 5725/9.94 | leg2 5628/9.77 (mean 9.86)
+  vs base DL4 9.27 — wall-НЕЙТРАЛ (±0.5 шум). Структура: FREEZE 3653ms/577 → 722ms/134
+  (−443 вызова), END впитал compute (7.0ms/call = 52 runs — compute = стоимость, не boundary).
+  apply 0.59→1.06ms/ch = CPU шум. РЕШЕНИЕ: keep (чище структура, staged-probe защита моста,
+  freeze-check = runtime-страж для холодных окон; окна сессии = тёплые — вердикты капятся
+  биомом, output-нейтрально по построению).
+- **ИТОГ СЕССИИ cont-198: 14.06 (канон) → 9.27-9.94 (mean ~9.5) = −32-34% честного окна**.
+  4 архитектуры: (1) A-MACHINE pump (прямой beginChunkLoadForNonFullSync, хвосты FULL/LIGHT
+  схлопнуты, struct −52%); (2) prewarm-стек (DIRECT_QUEUE_CAP 256→1024 — корневой bug
+  cont-163-эры: 204 live-филла + 398 driver-филлов крали пул; DM=1600 + stable-wait +
+  драйвер-пауза в окне) = TERRAIN-волна 4253→1628, span 4742→1567; (3) freeze v3 inline
+  (live heights + pending-дельты, staged-probe); (4) DL=4 (acq −4.7s). CPU: 11.6 → 7.8 CPU-s.
+  REJECTED: PACK (+5.4, packSections 1.44 > layoutBulk 1.18 + +4 CPU-s таблиц), XPOOL=8/DL=4
+  до pump (нейтрал), PR-порты в канон (wall-нейтрал, judge-валидация требуется).
+  ПАРК: freeze-инлайн холодных окон (валидация нужна на cold-ректе), порты (judge-CI),
+  struct порт, deco compute floor (2.6 CPU-s = ядро фич — следующий кит до 5).
+  ДО 5 ms/ch: serve 1.7 + deco 2.5 (порты −1, struct −1, apply −0.3) + mach 0.5 = 4.7 CPU-s
+  / 2 ядра = 2.4s + latency ~0.8 = 3.2s = 5.5 ms/ch — всё должно приземлиться.

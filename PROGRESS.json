@@ -1157,6 +1157,34 @@
       "directCache consume-on-serve; staged ring1 consumes 100 prewarm entries (in-cache)",
       "freeze-inline PARKED: cross-lane overlay visibility hole under concurrent deco lanes",
       "fill wave = ctx pool throughput ceiling; CPU floor fill+deco = 9.5 CPU-s = 4.75s at perfect overlap"
-    ]
+    ],
+    "final": {
+      "result_ms_per_chunk": [
+        9.94,
+        9.77,
+        9.27,
+        9.71
+      ],
+      "base_ms_per_chunk": 14.06,
+      "delta_pct": -32,
+      "architectures_landed": [
+        "A-MACHINE pump",
+        "prewarm stack (cap 1024 + DM 1600 + stable wait + driver pause)",
+        "freeze v3 inline (staged probe)",
+        "DL=4"
+      ],
+      "rejected": [
+        "PACK lane (+5.4)",
+        "XPOOL=8/DL=4 pre-pump",
+        "PR ports default flip"
+      ],
+      "cpu": "11.6 -> 7.8 CPU-s, util 1.15-1.32 cores",
+      "next_to_5": [
+        "ports judge validation",
+        "struct port",
+        "deco compute floor",
+        "apply bulk"
+      ]
+    }
   }
 }
