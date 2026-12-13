@@ -11048,3 +11048,44 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   + fillconc-инструмент), download/CrusstyGen_cont195.jar (174063B, md5 f20ddbc8,
   CRUS_CTX_POOL). CI: ecdacdae/894ae105/92ebb34f SUCCESS; e0f3dd0a/0b0b2ac0 в
   процессе (низкий риск: Java env-кноб + документы). Канон = 0b0b2ac0.
+
+### cont-198 (2026-12-13, sandbox #25): «5мс достигнута если архитектуру сменить, много новых архитектур» — RECOVERY #25, pump-архитектура, prewarm-дыра (DM=1600)
+- RECOVERY #25: рецикл снёс каталог ПРОЕКТА целиком + потрош tools/ (rust bin/, JDK bin).
+  Восстановление: клон canon (HEAD fbcf19b2 cont-197e), rustc/cargo 1.100.1 dist-тарбаллы
+  поверх тулчейна (rustlib rlib уцелели — не стабы), Temurin jdk-25.0.5.1+2 свежий, registry
+  src rm+fetch (jni-sys). AOT m193 ОЖИВЛЁН БЕЗ ретрейна: JDK AOT-кэш хранит st_mtime
+  обучающего paper.jar — извлечены (mtime_sec=0x6b1c2bf0=2026-12-11T16:59:28Z, nsec=55250599)
+  hex-дампом из .aot, os.utime(ns=...) на восстановленный paper.jar → "Opened AOT cache".
+  paper.jar = paperclip-лаунчер из репо-локального server263/ (committed, md5 f49e2996...).
+- **ПРОФИЛЬ БАЗЫ (канон, SG=4 PW=1 WN=23 XPOOL=4 DL=2 PUMP=0, wall 8099ms = 14.06 ms/ch,
+  AOT жив, полоса cont-197e ✓)**: Workers 10.44 CPU-s = 1.27 ядра из 2 = 70% утил; C2=0 (TSL=1);
+  волны TERRAIN 4784 | deco 2556 | LIGHT/FULL 578. deco: run 8.19 apply 0.59 deleg 0.40 acq
+  6573ms/676; [batch-kind] END=441/676 DELEG=1442/155 (9.3ms/call!) FREEZE=3653/577 (6.33ms/call);
+  struct place 1236ms. fill263 stage: sample 14.8/walk 7.9/setup 3.1 (÷400-конвенция, wall-надутые).
+- **КИТ №1 (prewarm-дыра, −5.7 ms/ch кандидаты)**: хот-гейт "cache>=729" МОЛЧА таймаутит:
+  directCache cap 1280 < warmup 676 + prewarm 729 = 1405 → ~125 таргетов дропнуто драйвером
+  (guard size>=DIRECT_MAX), окно добирает **204 live-филла × ~85ms wall = 17.3s lane-времени =
+  вся TERRAIN-волна 4.5s** (204×85/4ctx = 4.35s ✓). ФИКС: CRUS_DIRECT_MAX=1600 passthrough
+  (DM=1600 дефолт харнесса). Филл-волна схлопывается в serve-путь (~2-3ms/ch).
+- **КИТ №2 (pump-архитектура A-MACHINE, −0.41 ms/ch)**: тик-ритм moonrise = pacing доставки
+  (4.6 fills/tick × 20tps = 92/s = наблюдаемые 96/s; ядро 0.9 из 2). ФИКС: waves2-pump —
+  прямое beginChunkLoadForNonFullSync(FEATURES/LIGHT, PRIO_HIGHEST) на MAIN каждый poll
+  (CoverStage.pumpChunk passthrough; механизм доказан staging'ом SS/BIOMES/TERRAIN).
+  Вердикт: 7860/13.65 (−0.41, weak+ в паре с 8099/14.06): хвосты LIGHT/FULL схлопнулись
+  (FULL−LIGHT = 0), struct place −52% (1236→611), honest span −417ms, но волны TERRAIN/deco
+  не сжались (ctx-пулы + dep-цепь). PUMP=1 = дефолт харнесса (kill-switch CRUS_WAVES_PUMP=0).
+- **XPOOL=8 DL=4 под pump = НЕЙТРАЛЬНО (8003/13.89)**: волны = CPU-bound; больше лейнов =
+  больше stretch на лейн, стена та же. acq 7.36→4.39s (ожидалось), TERRAIN −0.45s, но deco
+  +stretch. Матрица конкурентности = НЕ рычаг при CPU-связке.
+- **PACK=1 = ОТКЛОНЁН (11003/19.10, РЕГРЕССИЯ +5 ms/ch)**: packSections (нативный скан
+  98304 шорт) = 1.44ms/ch vs layoutBulk 1.18ms/ch + tryBuildPackTables Java-скан ×372 serve
+  = +4 CPU-s (workers 10.21→14.33). «pack 0.04ms» = миф на этом боксе. PARKED навсегда;
+  passthrough остаётся (PACK= default пуст).
+- ГЛУБОКИЙ АНАЛИЗ (freeze-инлайн PARKED): freeze_native читает LIVE heights (freeze_heights
+  crossing) — гейт = flush-граница. Overlay-aware скан/эмулированная MB-карта имеют
+  cross-lane дыру видимости (concurrent deco лейны пишут margin'ы соседей — читающий чанк
+  их не видит в своём overlay) = парити-риск. Гейт оставлен; MB-handshake 768 PARKED.
+- СЛЕД: (1) DM-нога (полный prewarm) → ABAB confirm; (2) DL=4 под свободные ядра;
+  (3) порты patch_grass/cave_vines (RNG-контракт 26.3 feature-классов: RandomSelector-
+  Feature, RandomNeighborSpreadFeature, ProjectedRandomPatchySquare — НОВЫЕ классы, decomp
+  требуется); (4) freeze-merge при сериализованных лейнах; (5) ЦЕЛЬ 5 = контент-срезы.

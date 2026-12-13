@@ -145,6 +145,20 @@ public final class SyncGen {
             int[] ready = new int[4];
             boolean[] doneW = new boolean[4];
             long deadline = System.currentTimeMillis() + 120000L;
+            // cont-198 A-MACHINE: direct FEATURES/LIGHT task pump. The
+            // ticket-graph propagation paces the task delivery at ~4.6
+            // fills/tick (the tick rhythm) — the box runs ~0.9 of 2 cores and
+            // the phases sum instead of overlapping. beginChunkLoadForNon-
+            // FullSync (the CoverStage staging mechanism, proven for
+            // SS/BIOMES/TERRAIN and the FEATURES/LIGHT margins) creates the
+            // status tasks DIRECTLY — the pump runs one main-thread sweep per
+            // poll (repeat calls no-op; virgin holders no-op), the tasks then
+            // execute on the pool at machine speed. The burst ticket layers
+            // stay armed: holder materialization, the FULL path, unload
+            // protection. Kill-switch: CRUS_WAVES_PUMP=0.
+            boolean pump = !"0".equals(System.getenv("CRUS_WAVES_PUMP"));
+            boolean pumpBroken = false;
+            World pumpWorld = var0;
             while (System.currentTimeMillis() < deadline) {
                int tC = 0;
                int fC = 0;
@@ -174,6 +188,31 @@ public final class SyncGen {
                   }
                }
                if (doneW[3]) break;
+               if (pump && !pumpBroken && (!doneW[1] || !doneW[2])) {
+                  try {
+                     runOnMain(() -> {
+                        Object sf = CoverStage.pumpStatusFeatures();
+                        Object sl = CoverStage.pumpStatusLight();
+                        Object ph = CoverStage.pumpPrioHighest();
+                        if (sf == null && sl == null) {
+                           return;
+                        }
+                        for (int zx = 0; zx <= var3; zx++) {
+                           for (int zz = 0; zz <= var3; zz++) {
+                              if (sf != null) {
+                                 CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
+                              }
+                              if (sl != null) {
+                                 CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
+                              }
+                           }
+                        }
+                     });
+                  } catch (Throwable varPT) {
+                     pumpBroken = true;
+                     LOG.warning("[waves2] pump lane failed once, disabled: " + varPT);
+                  }
+               }
                Thread.sleep(10L);
             }
             if (!doneW[3]) {

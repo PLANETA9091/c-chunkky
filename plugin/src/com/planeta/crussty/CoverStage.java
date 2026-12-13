@@ -597,6 +597,47 @@ public final class CoverStage {
       STAGED_ACTIVE = false;
    }
 
+   // cont-198 A-MACHINE: the direct-task pump lane for the window drivers —
+   // beginChunkLoadForNonFullSync passthrough without the timer/pyramid
+   // machinery. The driver (waves2) calls pumpChunk per interior chunk per
+   // pass; moonrise creates the status task DIRECTLY (no ticket-propagation
+   // pacing) and the pool executes it at machine speed. Idempotent: a repeat
+   // call on a chunk already scheduled/at the status no-ops; a virgin holder
+   // (null) no-ops too — the repeat passes converge as holders materialize.
+   public static Object pumpStatusFeatures() {
+      initHandles();
+      return ST_FEATURES;
+   }
+
+   public static Object pumpStatusLight() {
+      initHandles();
+      return ST_LIGHT;
+   }
+
+   public static Object pumpPrioHighest() {
+      initHandles();
+      return PRIO_HIGHEST;
+   }
+
+   public static boolean pumpChunk(World var0, int var1, int var2, Object var3, Object var4) {
+      if (var0 == null || var3 == null || var4 == null) {
+         return false;
+      }
+      if (!initHandles()) {
+         return false;
+      }
+      try {
+         Object var5 = schedulerFor(var0);
+         if (var5 == null) {
+            return false;
+         }
+         Object var6 = mBegin.invoke(var5, var1, var2, var3, var4);
+         return Boolean.TRUE.equals(var6);
+      } catch (Throwable var7) {
+         return false;
+      }
+   }
+
    private static boolean initHandles() {
       if (ready) {
          return true;

@@ -133,6 +133,9 @@ CRUS_CVERD_UNIF="${CVU:-}" \
 CRUS_FILL_THREADS_263="${FT263:-}" \
 CRUS_CTX_POOL="${XPOOL:-}" \
 CRUS_PROV_RESOLVE="${PR:-}" \
+CRUS_WAVES_PUMP="${PUMP:-}" \
+CRUS_DIRECT_MAX="${DM:-1600}" \
+CRUS_PACK="${PACK:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid
@@ -306,14 +309,21 @@ PW="${PW:-1}"
 if [ "$PW" = "1" ]; then
   echo "--- prewarm rect +ring1 (direct driver, idle span) ---"
   $RCON "crusprewarm $W0X $W0Z $WN 30000" | tail -1
-  # poll until the driver drained the queue (queued==0 && busy==0)
+  # cont-198: poll until the driver drained the queue (queued==0 && busy==0)
+  # STABLY — 6 consecutive idle polls. The old single-poll break caught the
+  # between-batch gap of the 20ms park loop and false-armed the window while
+  # the driver was still filling (DM-leg evidence: 204 window serves missed
+  # the racing cache = live fills, 398 driver fills stole the ctx pool).
+  PWSTABLE=0
   for i in $(seq 1 240); do
     s=$($RCON "crusprewarmstat" 2>/dev/null | grep -o "queued=[0-9]* busy=[0-9]*")
     q=$(echo "$s" | grep -o "queued=[0-9]*" | cut -d= -f2)
     b=$(echo "$s" | grep -o "busy=[0-9]*" | cut -d= -f2)
     if [ -n "$q" ] && [ -n "$b" ] && [ "$q" = "0" ] && [ "$b" = "0" ]; then
-      echo "--- prewarm queue drained after ${i} polls ---"
-      break
+      PWSTABLE=$((PWSTABLE + 1))
+      [ "$PWSTABLE" -ge 6 ] && { echo "--- prewarm queue drained STABLE after ${i} polls ---"; break; }
+    else
+      PWSTABLE=0
     fi
     sleep 0.5
   done

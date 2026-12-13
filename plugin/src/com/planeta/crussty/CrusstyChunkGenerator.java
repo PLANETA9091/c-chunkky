@@ -1357,6 +1357,16 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
       label371:
       while (true) {
+         // cont-198: the driver pauses while the measured window is armed —
+         // the prewarm covered rect+ring1 BEFORE the arm; in-window driver
+         // fills steal fill-ctx + CPU from the demand path (measured DM-leg:
+         // 398 live driver fills inside the volley = the TERRAIN wave
+         // inflated 3x, 204 window serves missed the racing cache). The
+         // window rect clears only on the next stats reset (the leg ends).
+         if (GenStats.windowRect() != null) {
+            LockSupport.parkNanos(100000000L);
+            continue;
+         }
          int var14 = 0;
 
          while (var14 < var9) {
