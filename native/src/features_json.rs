@@ -693,11 +693,16 @@ pub fn provider_ref_json(s: &str) -> Option<String> {
     crate::asset(&path).and_then(|b| String::from_utf8(b.to_vec()).ok())
 }
 
-/// CRUS_PROV_RESOLVE — cont-196 named-provider native resolution (default
-/// ON; "=0" restores the blanket Java fallback for every named provider ref).
+/// CRUS_PROV_RESOLVE — cont-196 named-provider native resolution. DEFAULT
+/// OFF: the CI decoab fill-bytes gate (judge track 40,40) flagged the
+/// resolution as an OUTPUT CHANGE on the vanilla track (cave_vines + the
+/// flower family ran native instead of the skip lane) — the BlockColumn port
+/// on those features is not judge-verified yet, so the shipped default keeps
+/// the blanket Java fallback (bit-exact by construction). The A/B leg arms
+/// CRUS_PROV_RESOLVE=1; the default flips only after a region_diff verdict.
 fn prov_resolve_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CRUS_PROV_RESOLVE").ok().as_deref() != Some("0"))
+    *ON.get_or_init(|| std::env::var("CRUS_PROV_RESOLVE").ok().as_deref() == Some("1"))
 }
 
 fn decode_state_provider(j: &Json) -> Option<StateSrc> {
