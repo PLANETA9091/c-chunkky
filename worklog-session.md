@@ -1,3 +1,74 @@
+## cont-196 (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263: union-решётка aquifer-prefill (324 probe-прогулки → ОДИН volume-walk, setup −62%), corner-cache штамп prefill, band-memo униформности walk'а, deco-анблок (dripstone_cluster alias + named-provider резолв) — probe: fill 7.935 → 5.200 ms/ch (−34%), hash bf313c6efbfa9e65 БИТ-ТОЧЕН
+
+- **RECOVERY #23**: рецикл снёс ПРОЕКТ целиком (c-faster/ нет в песочнице) + JDK
+  25.0.5.1+2 + rust-std (метадата-стабы вместо rlib — «only metadata stub found
+  for rlib dependency std»). Восстановление: git clone canon (HEAD e46ef71a
+  cont-195 финал), Temurin jdk-25.0.5.1+2 github release, rust-std 1.100.1 dist
+  tarball поверх тулчейна (44→64 файла lib/), registry/src rm+fetch (RECOVERY #19
+  прецедент). Токен-гигиена: клон с токеном в URL → немедленный
+  `git remote set-url` (урок cont-195 применён на практике), пуш = разовый URL.
+- **БАЗА СЕССИИ (честное окно 24×24, канон cont-195: SG=4 PW=1 WR=0 POOL=0 NT=1
+  BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 CPUPROBE=1 FP=1 XPOOL=4 FT263=1)**:
+  **wall 9866ms = 17.13 ms/ch** — полоса cont-195 (9.82-10.57s) ✓ бокс
+  валидирован после рецикла. honest span 6158.9 (e2e=10.69 span/чанк).
+  Волны: TERRAIN 6198 | FEATURES 9425 | LIGHT 9621 | FULL 9687.
+  Счётчики: features=38270/delegate=360/skip=348; fillconc mean=3.12 max=4.
+  [deleg-names]: terralith:savanna/dripstone=206, minecraft:patch_grass_forest=78,
+  minecraft:cave_vines=76 (DELEG batch 1829.5ms/360) — РОВНО 3 цели deco-фронта.
+  [batch-kind]: FREEZE=3898ms/577/29934, DELEG=1829.5, END=398.5; acq 8551.70
+  (не крит-путь — POOL=0 вердикт cont-194 в силе).
+- **ФИЛЛ-АРХИТЕКТУРА (смена, исполняющая программу «fill ≤3 CPU-s»)**:
+  1) **union-prefill** (df263.rs find_top_surface_union_prefill + хук в
+     Aquifer263::prefill): aquifer-сетап самплил surface_level DF 324 ОТДЕЛЬНЫМИ
+     1×n×1 probe-объёмами (find_surface_from_batched) — каждый платил полный
+     dispatch 182-узлового Tectonic prelim-surface дерева за 49-точечную
+     колонку. Замена: ОДНА прогулка по union-решётке (step quart/cell/quart,
+     points = ТОЧНО точки проб), верх-вниз скан колонки verbatim.
+     terr_setup 2.6 → 0.98 ms/fill (−62%).
+  2) **prefill corner-stamp** (fill263.rs aquifer_prefill_inner): ctx без штампа
+     = corner-cache bypass. Для пак-дерева без Интерполированных в surf-дереве
+     (diag: interpkey bin — surf-дерево 182 узла, 0 Interp, N FlatCache)
+     нейтрально; для vanilla-форменных деревьев — взаимодействие с thin-probe
+     путём.
+  3) **thin-probe corner path** (interpolated_volume fastpath): 1×n×1
+     решётка-выровненные колонки получают corner-table маршрут (probe = lattice
+     corner, веса 0 → значение = corner value, cont-192 batch note) — вставки
+     под ТЕМ ЖЕ ключом узла, что и полный филл → филловская 5×49×5 прогулка
+     ложится в ~100% попаданий. На текущем пак-дереве нейтрально (thin_hit=0 —
+     surf-дерево без Interp); для vanilla-форменных = будущий рычаг.
+  4) **flat_memo** (SamplerCtx263): point-путь FlatCache memoизируется per
+     (node ptr, cx, cz) — «pure-function cheap» был ложью для пак-масштаба
+     subtree. (Нейтрален для volume-пути: тот уже 1 eval/колонку.)
+  5) **unimemo band-memo** (aquifer263.rs UniMemo + CRUS_AQ_UNIMEMO=0):
+     вердикт warm-uniform 12-статусного скана кэшируется на (колонка, y-band):
+     uniform band возвращает s.at(y) с НУЛЁМ cache-чтений на клетку
+     (cont-194 доказательство сохранено; read-only — impurity-урок не задет).
+     umh=99074/окно probe.
+- **PROBE ВЕРДИКТ (pack263probe, 12×12 @3000,3000, serial warm, stage-таймеры)**:
+  fill 7.935 → **5.200 ms/ch (−34%)**; stage/филл: setup 2.6→0.98, walk
+  2.4→1.28, sample 3.6 (без изменений). **pack263 window fill-bytes hash
+  bf313c6efbfa9e65 ИДЕНТИЧЕН базлайну во всех конфигурациях правок** (fill
+  байт-точен); exact 99.03% / other=0 (сравнение с legacy — известные
+  air-flips на f32-пересечениях).
+- **ДЕКО-АНБЛОК (готово к окну)**: (a) alias «minecraft:dripstone_cluster» →
+  SpeleothemCluster-парсер + старые имена полей (dripstone_block_layer_thickness,
+  chance_of_dripstone_column_at_max_distance_from_center,
+  max_distance_from_edge_affecting_chance_of_dripstone_column) — terralith
+  пишет до-26.3 имена; (b) named-provider резолв (features_json
+  provider_ref_json + PROVIDER_BODIES сид из assets в features_master +
+  embedded-manifest fallback; kill-switch CRUS_PROV_RESOLVE=0) — cave_vines
+  (cave_vines_body/head = weighted списки) и 18 terralith-фич с
+  state:state_provider блоком уходят в native BlockColumn-порт;
+  (c) missing-cfg (terralith patch_grass_forest → dangling «minecraft:patch_grass»
+  ref) ОСТАВЛЕН на Java-делегате — сервер мог поднять vanilla fallback
+  (feature=minecraft:grass, ставит short_grass) — паритет без region_diff не
+  трогаем.
+- NEXT: (1) release build (fill+deco одним билдом, атрибуция по счётчикам:
+  fill263 prof vs batch-kind/deleg-names) + честное окно ABAB; (2) парити-гейт
+  region_diff на пак-регионе после окна; (3) если umh/thin-профили подтвердят —
+  walk-остаток (FREEZE-батч 3.9s wall — следующий кит deco); (4) struct
+  place/func 1.3s wall.
+
 # c-faster worklog
 
 Проект: нативный генератор чанков (Rust .so) для Paper 1.21.8, цель — полный чанк за 1мс даже с датапаками, бит-в-бит паритет с ванилью (судья: reference/*.crsf, снятые с настоящей ванили).

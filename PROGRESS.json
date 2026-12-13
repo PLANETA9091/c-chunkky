@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-13 (cont-195 FINAL: the session took the honest window from 20.26 to 17.3 ms/ch (-15 pct) with THREE ABAB verdicts and the serialization root found: (1) FT263 strips REJECTED in the window (cut 12.52/12.60 vs base 11.44/11.24, -1.2s both pairs; byte-exact on the server engine and 1.42x for a lone fill per stripdiff, but 8-way contention + spawn churn hurt the window; FT263=1 pin = protocol); (2) TSL=1 (TieredStopAtLevel=1) = -2.33 ms/ch (off 11.292/11.351 vs on 9.822/10.132, ahead in both pairs) - the in-window C2 storm ELIMINATED (CompilerC2 3.75/3.53 -> 0.000/0.000 CPU-s; the storm cost 4.77 CPU-s for <=0.6 CPU-s of Java benefit since fill+deco are native Rust, JIT-invisible) = the harness default; (3) XPOOL=4 (CRUS_CTX_POOL - the ctx pool = the (fill->surface->carve) chain concurrency ceiling found via the new fillconc instrument: mean=1.72/max=2 = POOL_SIZE exactly; the TERRAIN wave ran 5.3 CPU-s of fill work at ~41 pct of the machine) = -0.34s ahead in both pairs, fillconc 3.12/max=4 - the dep chain DELIVERS up to 4 but the wave did not compress = the TERRAIN wave is limited OUTSIDE the fills (Java status steps/SS/deco overlap); harness lessons: comment lines inside the env-continuation block before setsid BREAK the bash prefix (CRUS_* never reach java; the post-edit diag/mini legs are INVALID; TSL ABAB is valid - it ran before the break) and the staging-gate count target was UNREACHABLE (chunks= counts native TERRAIN fills only) -> time-based PYRDRAIN=120s; floor-math: the content ~12 CPU-s post-TSL = 10.4 ms/ch floor at 100 pct util; 5 ms/ch needs the content HALVED (fill <=3 CPU-s: sample 4.5->1.5 via corner lane-batching = the legacy col_idx/yi_idx equivalent, walk 6->2.5; deco <=2 CPU-s: 175->70us/run = 3 native delegate ports [dripstone 206/patch_grass_forest 78/cave_vines 76 calls = 1.55s/window], the cverd flat index, struct 1.1 CPU-s) = separate big projects; parity untouched (no gen-semantics change; counters identical in every leg; CI ecdacdae/894ae105 SUCCESS)",
+ "updated": "2026-12-13",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -819,16 +819,32 @@
   }
  ],
  "latest": {
-  "cont": 184,
-  "verdict": "FINDING #7 root-caused: our writableArea was 48x48 vs vanilla 16x16 (ChunkGenerator.getWritableArea) — the 50 aborts/window were OUR artifact and vanilla PLACES those pieces; 5-line fix landed: honest window 17.55-18.15 -> 16.14 ms/ch, struct phase 7.58 -> 0.56 ms/ch (-93%), abort n=0, ops +0.43% (vanilla mineshaft blocks restored), material gates identical",
-  "forensics": "bytecode: getChunk(4-arg) = purely positional rule requested.isOrBefore(deps[dist]), actual status unchecked, load ignored; BiomeManager.getBiome 8-corner fiddle resolves parent or parent+1 quart (explains SFF false positives); thrower can be any intersecting piece (explains false negatives); the 16x16 box makes dist<=1 reachable only -> vanilla can never throw",
-  "measure": "ff184_boxfix1: per-chunk 16.14, wall 9.30s, waves TERRAIN 4153 | FEATURES 8876 | LIGHT 8994 | FULL 9104, struct func 3666->269ms, iters 12946->15496, deco mean 19677->16355us, acq 7709->4176ms/484, features=26797/delegate=229/skip=124 identical",
+  "cont": "196",
+  "mandate": "5ms achieved if the architecture is changed — the fill263 architecture change executed in probe: fill 7.935 -> 5.200 ms/ch (-34 pct), fill-bytes hash bf313c6efbfa9e65 BIT-EXACT across all edits",
+  "recovery": "#23: the recycle wiped the project dir + JDK 25.0.5.1+2 + rust-std (metadata stubs); restored via canon clone e46ef71a + Temurin JDK + rust-std 1.100.1 dist tarball; token hygiene applied (remote set-url immediately after tokened clone)",
+  "baseline_window": {
+   "protocol": "SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 CPUPROBE=1 FP=1 XPOOL=4 FT263=1",
+   "result": "wall 9866ms = 17.13 ms/ch (cont-195 band validated on the recycled box)",
+   "deleg_names": "terralith:savanna/dripstone=206, minecraft:patch_grass_forest=78, minecraft:cave_vines=76 (DELEG batch 1829.5ms/360)"
+  },
+  "fill_architecture": {
+   "union_prefill": "324 per-column 1xnx1 FindTopSurface probes -> ONE union lattice walk (step quart/cell/quart), top-down scan per column verbatim; terr_setup 2.6 -> 0.98 ms/fill (-62 pct)",
+   "prefill_corner_stamp": "aquifer_prefill_inner ctx stamped (corner-cache engagement)",
+   "thin_probe_corner_path": "1xnx1 lattice-aligned probes take the corner table (probe points = lattice corners, box=full purity); neutral on the pack tree (no Interp in the surf tree), future lever for vanilla-shaped trees",
+   "flat_memo": "per-ctx FlatCache point-path memo (node, cx, cz) — 49x per probe column on pack-scale flat subtrees",
+   "unimemo": "band uniformity verdict memo (column, y-band): uniform bands return with zero cache reads per cell; umh=99074/window; kill-switch CRUS_AQ_UNIMEMO=0",
+   "probe_verdict": "pack263probe warm serial: fill 7.935 -> 5.200 ms/ch; stage/fill: setup 2.6->0.98, walk 2.4->1.28, sample 3.6 unchanged; hash identical in every edit config; exact 99.03/other=0 vs legacy"
+  },
+  "deco_unblock": {
+   "dripstone_alias": "minecraft:dripstone_cluster -> SpeleothemCluster parser + pre-26.3 field names (terralith writes old names); kills the 206us/run deleg",
+   "provider_resolve": "named-provider refs resolve natively (PROVIDER_BODIES seeded from assets + embedded manifest fallback; kill-switch CRUS_PROV_RESOLVE=0) — cave_vines (cave_vines_body/head weighted) + 18 terralith state_provider-blocked features go native",
+   "missing_cfg": "terralith patch_grass_forest dangling minecraft:patch_grass ref LEFT on the java delegate (the server may lift the vanilla fallback = real short_grass — parity without region_diff is not touched)"
+  },
   "next": [
-   "ABAB pair for the box fix (SAME-SESSION base leg)",
-   "ore_prof stage wall timing (S_HM/S_NODES/S_TAG/S_AIR) + freeze-batch 11.6ms/call breakdown",
-   "ore expansion optimization (run=13.02 ms/ch front)",
-   "TERRAIN wave 4153ms decomposition (fill engine + window-pool view fills)",
-   "utilization 82 -> 95% (acq wait 8.6ms/fill)"
+   "(1) release build (fill+deco one build, attribution via fill263 prof vs batch-kind counters) + honest window ABAB",
+   "(2) region_diff parity gate on the pack region after the window",
+   "(3) next deco whale = FREEZE batch 3.9s wall; struct place/func 1.3s wall",
+   "(4) the 5ms/ch math: fill ~3.2 CPU-s + deco <=2 + machinery 1.2 = floor ~5.5 ms/ch; deco ports push it below"
   ]
  },
  "cont": 184,

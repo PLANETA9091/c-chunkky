@@ -275,6 +275,16 @@ impl Gen263 {
 
     fn aquifer_prefill_inner(&self, volume: &DensityVolume) -> AquiferPrefill263 {
         let mut ctx = SamplerCtx263::cached();
+        // cont-196: stamp the live generation — the prefill's FindTopSurface
+        // probes walk the SHARED initial_density interpolated subtree through
+        // interpolated_volume, which without the stamp bypasses the cross-fill
+        // corner cache (324 quart positions x 196-corner grids per fill =
+        // 63.5k corner evals, ~72% intra-fill duplicate). With the stamp the
+        // probes dedupe against the fill's own corner walk (same node ptr
+        // keys, position-pure values — the cont-89 strips theorem) and vice
+        // versa: the fill's 5x49x5 walk lands as 100% hits on the setup's
+        // warmed corners.
+        ctx.cc_gen = crate::df263::corner_live_stamp();
         let cfg = crate::aquifer263::AquiferConfig263 {
             barrier: self.aquifer_cfg.barrier.clone(),
             floodedness: self.aquifer_cfg.floodedness.clone(),

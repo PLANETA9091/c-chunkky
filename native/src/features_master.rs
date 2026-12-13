@@ -196,16 +196,25 @@ pub fn build_deco_ctx_src(
     // shorthand) — the decoder routes those features to the java fallback
     // (bit-exact) instead of emitting bogus ops the java lane drops.
     let mut alias_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut provider_bodies: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for p in assets.paths() {
         let Some((_, rest)) = p.split_once("/worldgen/") else { continue };
         if let Some(f) = rest.strip_prefix("block_state_provider/") {
             if let Some(f) = f.strip_suffix(".json") {
                 let ns = p.split('/').next().unwrap_or("").to_string();
                 alias_set.insert(format!("{ns}:{f}"));
+                // cont-196: keep the body for native named-provider resolution
+                if let Some(bytes) = assets.get(p) {
+                    if let Ok(text) = std::str::from_utf8(bytes) {
+                        provider_bodies.insert(format!("{ns}:{f}"), text.to_string());
+                    }
+                }
             }
         }
     }
     let _ = crate::features_json::PACK_PROVIDER_NAMES.set(alias_set);
+    let _ = crate::features_json::PROVIDER_BODIES.set(provider_bodies);
 
     let reg = crate::features_json::decode_registry(
         configured.into_iter(),

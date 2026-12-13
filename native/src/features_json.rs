@@ -672,6 +672,34 @@ fn provider_aliases() -> &'static HashSet<String> {
     })
 }
 
+/// cont-196: named-provider body resolution. The pack provider JSONs are
+/// seeded by features_master (PROVIDER_BODIES) next to PACK_PROVIDER_NAMES;
+/// the vanilla 26.3 provider entries resolve through the embedded manifest.
+/// Returns the provider definition text for a bare-string reference.
+pub static PROVIDER_BODIES: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+pub fn provider_ref_json(s: &str) -> Option<String> {
+    if let Some(map) = PROVIDER_BODIES.get() {
+        if let Some(body) = map.get(s) {
+            return Some(body.clone());
+        }
+    }
+    // embedded-manifest fallback (vanilla provider entries)
+    let (ns, name) = s.split_once(':')?;
+    if name.contains('/') || ns.is_empty() {
+        return None;
+    }
+    let path = format!("{ns}/worldgen/block_state_provider/{name}.json");
+    crate::asset(&path).and_then(|b| String::from_utf8(b.to_vec()).ok())
+}
+
+/// CRUS_PROV_RESOLVE — cont-196 named-provider native resolution (default
+/// ON; "=0" restores the blanket Java fallback for every named provider ref).
+fn prov_resolve_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_PROV_RESOLVE").ok().as_deref() != Some("0"))
+}
+
 fn decode_state_provider(j: &Json) -> Option<StateSrc> {
     // RuleBasedBlockStateProvider wrapper: {"fallback": provider, "rules":
     // [{"if_true": predicate, "then": provider}]} (no "type" key). Only used
@@ -702,6 +730,23 @@ fn decode_state_provider(j: &Json) -> Option<StateSrc> {
     // scanned worldgen/block_state_provider/ assets.
     if j.as_str().is_some() && j.get("id").is_none() {
         if let Some(s) = j.as_str() {
+            // cont-196: resolve NAMED provider references natively — the
+            // provider definition (weighted list of states for cave_vines_body/
+            // head, flower_*, the pack soil/fungal patches) decodes through the
+            // same typed arms below and unblocks the feature. Unresolvable
+            // refs keep the Java deco fallback (bit-exact by construction).
+            // Kill-switch CRUS_PROV_RESOLVE=0 restores the blanket fallback.
+            if prov_resolve_enabled() {
+                if let Some(body) = provider_ref_json(s) {
+                    if let Some(parsed) =
+                        crate::json::parse(&body).ok().as_ref().and_then(decode_state_provider)
+                    {
+                        if !matches!(parsed, StateSrc::Unsupported(_)) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+            }
             if provider_aliases().contains(s) {
                 return Some(StateSrc::Unsupported("state_provider"));
             }
@@ -1706,7 +1751,13 @@ pub fn decode_configured_feature(name: &str, j: &Json, reg: &mut FeatureRegistry
                     .unwrap_or(0.0) as f32,
             }
         }
-        "minecraft:speleothem_cluster" => {
+        // cont-196: legacy-name alias — pre-26.3 packs (TerraliLith at pack
+        // format 121) still emit "minecraft:dripstone_cluster"; the 26.3
+        // codec accepts both names for the same SpeleothemClusterFeature
+        // (the embedded vanilla manifest is already on the new name). Without
+        // the alias the feature parsed Unsupported and DELEGATED to Java
+        // (206us/run, the largest deleg-names entry of the honest window).
+        "minecraft:dripstone_cluster" | "minecraft:speleothem_cluster" => {
             // 26.3 renamed dripstone_cluster; exact codec fields per the
             // SpeleothemClusterFeature decompile.
             let Some(Some(base)) = cfg.get("base_block").map(state_string) else {
@@ -1724,8 +1775,10 @@ pub fn decode_configured_feature(name: &str, j: &Json, reg: &mut FeatureRegistry
             let Some(Some(radius)) = cfg.get("radius").map(decode_int_provider) else {
                 return FeatureCfg::Unsupported("sc-radius");
             };
-            let Some(Some(layer_thickness)) =
-                cfg.get("speleothem_block_layer_thickness").map(decode_int_provider)
+            let Some(Some(layer_thickness)) = cfg
+                .get("speleothem_block_layer_thickness")
+                .or_else(|| cfg.get("dripstone_block_layer_thickness"))
+                .map(decode_int_provider)
             else {
                 return FeatureCfg::Unsupported("sc-layer");
             };
@@ -1758,10 +1811,16 @@ pub fn decode_configured_feature(name: &str, j: &Json, reg: &mut FeatureRegistry
                 wetness,
                 chance_at_max: cfg
                     .get("chance_of_speleothem_at_max_distance_from_center")
+                    .or_else(|| {
+                        cfg.get("chance_of_dripstone_column_at_max_distance_from_center")
+                    })
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0) as f32,
                 max_edge: cfg
                     .get("max_distance_from_edge_affecting_chance_of_speleothem")
+                    .or_else(|| {
+                        cfg.get("max_distance_from_edge_affecting_chance_of_dripstone_column")
+                    })
                     .and_then(|v| v.as_i64())
                     .unwrap_or(1) as i32,
                 max_center_bias: cfg

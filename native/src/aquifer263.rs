@@ -119,6 +119,7 @@ pub struct Aquifer263 {
     surface_level_cache: HashMap<i64, i32>,
     should_schedule: bool,
     gather_cache: Option<ColGather>,
+    uni_memo: Option<UniMemo>,
 }
 
 // ---- cont-194: substance-walk split counters (stage-gated) -----------------
@@ -166,6 +167,16 @@ pub fn aq_colg_enabled() -> bool {
     *ON.get_or_init(|| env_switch("CRUS_AQ_COLG"))
 }
 
+/// CRUS_AQ_UNIMEMO — the cont-196 band uniformity memo (default ON; "=0"
+/// restores the per-cell scan verbatim — the A/B baseline).
+pub fn aq_unimemo_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_switch("CRUS_AQ_UNIMEMO"))
+}
+
+pub static PROF_WALK_UNIMEMO_HIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// One column-band gather: the 12 scan candidates for (gx0, gz0, gy) with
 /// their grid indices, packed positions and xz-distances. Valid while the
 /// column (x, z) and the y-anchor band stay unchanged — the walk descends 12
@@ -182,6 +193,34 @@ struct ColGather {
     bx: i32,
     bz: i32,
     cands: [(usize, i64, i32); 12], // (grid index, packed pos, dx*dx + dz*dz)
+}
+
+/// cont-196 band uniformity memo: the verdict of the warm-uniform 12-status
+/// scan for ONE (column, y-anchor band). The scan is read-only over
+/// aquifer_cache (fill-invariant once Some), so the verdict is stable for the
+/// whole band: uniform -> EVERY cell of the band collapses to
+/// (status.at(y), should_schedule=false) (the cont-194 proof); non-uniform ->
+/// every cell takes the vanilla path. Uniform bands cover most cave air
+/// cells — the memo removes the per-cell 12-slot re-scan (the scan converges
+/// as soon as the band's statuses warm, and from then on the band's cells
+/// return with ZERO cache reads). Kill-switch CRUS_AQ_UNIMEMO=0.
+struct UniMemo {
+    gx0: i32,
+    gz0: i32,
+    gy: i32,
+    bx: i32,
+    bz: i32,
+    /// 1 = uniform (status valid), 2 = non-uniform (vanilla path for every
+    /// cell of this band).
+    state: u8,
+    status: FluidStatus,
+}
+
+impl UniMemo {
+    #[inline]
+    fn matches(&self, gx0: i32, gz0: i32, gy: i32, bx: i32, bz: i32) -> bool {
+        self.gx0 == gx0 && self.gz0 == gz0 && self.gy == gy && self.bx == bx && self.bz == bz
+    }
 }
 
 #[inline]
@@ -282,7 +321,18 @@ impl Aquifer263 {
             step_z: 4,
         };
         let mut buf = ctx.scratch.acquire(qvol.size());
-        (cfg.surface_level.clone()).sample_volume(ctx, &mut buf, &qvol);
+        // cont-196: the surface scan as ONE union lattice walk (the 324
+        // per-column 1xn1 probes each paid the full 182-node tree dispatch
+        // for a 49-point column). Generic volume-sample fallback for
+        // non-FindTopSurface forms.
+        if !crate::df263::find_top_surface_union_prefill(
+            &cfg.surface_level.clone(),
+            ctx,
+            &mut buf,
+            &qvol,
+        ) {
+            (cfg.surface_level.clone()).sample_volume(ctx, &mut buf, &qvol);
+        }
         let mut max_y = i32::MIN;
         let mut surface_level_cache = HashMap::new();
         for z in 0..qvol.size_z {
@@ -338,6 +388,7 @@ impl Aquifer263 {
             surface_level_cache: pre.surface_level_cache.clone(),
             should_schedule: false,
             gather_cache: None,
+            uni_memo: None,
         }
     }
 
@@ -465,35 +516,138 @@ impl Aquifer263 {
         // lesson forbids eager status resolution; here nothing is resolved and
         // call order changes only for cells whose whole chain was cache hits.
         if block_y > -54 && aq_uni_enabled() {
-            let mut uni: Option<FluidStatus> = None;
-            let mut all_same = true;
-            'uni: for x1 in 0..=1 {
-                for y1 in -1..=1 {
-                    for z1 in 0..=1 {
-                        let idx =
-                            self.get_index(x_anchor + x1, y_anchor + y1, z_anchor + z1);
-                        match self.aquifer_cache[idx] {
-                            Some(s) => match uni {
-                                None => uni = Some(s),
-                                Some(p) => {
-                                    if p != s {
-                                        all_same = false;
-                                        break 'uni;
+            // cont-196 band memo: a proven verdict for THIS (column, band)
+            // answers immediately. Uniform = the cont-194 collapse; the
+            // non-uniform verdict just skips the per-cell re-scan.
+            let memo_hit: Option<(u8, FluidStatus)> = self.uni_memo.as_ref().and_then(|m| {
+                if m.matches(x_anchor, z_anchor, y_anchor, block_x, block_z) {
+                    Some((m.state, m.status))
+                } else {
+                    None
+                }
+            });
+            if let Some((state, s)) = memo_hit {
+                match state {
+                    1 => {
+                        PROF_WALK_UNIMEMO_HIT
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.should_schedule = false;
+                        return Some(s.at(block_y));
+                    }
+                    2 => { /* proven non-uniform — vanilla path below */ }
+                    _ => { /* cold retry — scan below */ }
+                }
+            }
+            if aq_unimemo_enabled() {
+                // memoized scan: same 12 read-only probes as the per-cell
+                // scan below; the verdict is cached for the band.
+                let mut uni: Option<FluidStatus> = None;
+                let mut all_same = true;
+                'unim: for x1 in 0..=1 {
+                    for y1 in -1..=1 {
+                        for z1 in 0..=1 {
+                            let idx = self
+                                .get_index(x_anchor + x1, y_anchor + y1, z_anchor + z1);
+                            match self.aquifer_cache[idx] {
+                                Some(s) => match uni {
+                                    None => uni = Some(s),
+                                    Some(p) => {
+                                        if p != s {
+                                            all_same = false;
+                                            break 'unim;
+                                        }
                                     }
+                                },
+                                None => {
+                                    all_same = false;
+                                    break 'unim;
                                 }
-                            },
-                            None => {
-                                all_same = false;
-                                break 'uni;
                             }
                         }
                     }
                 }
-            }
-            if all_same {
-                let s = uni.unwrap();
-                self.should_schedule = false;
-                return Some(s.at(block_y));
+                if all_same {
+                    let s = uni.unwrap();
+                    self.uni_memo = Some(UniMemo {
+                        gx0: x_anchor,
+                        gz0: z_anchor,
+                        gy: y_anchor,
+                        bx: block_x,
+                        bz: block_z,
+                        state: 1,
+                        status: s,
+                    });
+                    self.should_schedule = false;
+                    return Some(s.at(block_y));
+                }
+                // non-uniform is memoizable ONLY when the scan completed (all
+                // 12 statuses present). A cold break may warm later within the
+                // band — do not freeze the verdict.
+                let complete = {
+                    let mut complete = true;
+                    'chk: for x1 in 0..=1 {
+                        for y1 in -1..=1 {
+                            for z1 in 0..=1 {
+                                let idx = self.get_index(
+                                    x_anchor + x1,
+                                    y_anchor + y1,
+                                    z_anchor + z1,
+                                );
+                                if self.aquifer_cache[idx].is_none() {
+                                    complete = false;
+                                    break 'chk;
+                                }
+                            }
+                        }
+                    }
+                    complete
+                };
+                if complete {
+                    self.uni_memo = Some(UniMemo {
+                        gx0: x_anchor,
+                        gz0: z_anchor,
+                        gy: y_anchor,
+                        bx: block_x,
+                        bz: block_z,
+                        state: 2,
+                        status: uni.unwrap_or(FluidStatus {
+                            fluid_level: 0,
+                            ty: FluidTy::Air,
+                        }),
+                    });
+                }
+                // fall through to the vanilla path (identical semantics)
+            } else {
+                let mut uni: Option<FluidStatus> = None;
+                let mut all_same = true;
+                'uni: for x1 in 0..=1 {
+                    for y1 in -1..=1 {
+                        for z1 in 0..=1 {
+                            let idx =
+                                self.get_index(x_anchor + x1, y_anchor + y1, z_anchor + z1);
+                            match self.aquifer_cache[idx] {
+                                Some(s) => match uni {
+                                    None => uni = Some(s),
+                                    Some(p) => {
+                                        if p != s {
+                                            all_same = false;
+                                            break 'uni;
+                                        }
+                                    }
+                                },
+                                None => {
+                                    all_same = false;
+                                    break 'uni;
+                                }
+                            }
+                        }
+                    }
+                }
+                if all_same {
+                    let s = uni.unwrap();
+                    self.should_schedule = false;
+                    return Some(s.at(block_y));
+                }
             }
         }
         let mut distance_sqr1 = i32::MAX;

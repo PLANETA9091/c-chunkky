@@ -179,6 +179,15 @@ pub struct SamplerCtx263 {
     /// the cached thread-local ctx may carry a stale stamp from a previous
     /// fill, which then simply bypasses the cache.
     pub cc_gen: u64,
+    /// cont-196: per-ctx FlatCache point-path memo keyed (node ptr, cx, cz).
+    /// The aquifer surface scan's probe columns hit the same cell corner for
+    /// every probe point (49x per column) and the FindTopSurface point path
+    /// re-walks the flat subtree per call ("pure-function cheap" is false for
+    /// Tectonic-scale subtrees — the pack prelim-surface tree carries several
+    /// FlatCache nodes over 100+ node chains). Pure function of (node,
+    /// corner) — the memo returns identical bits. Lives per ctx (per fill /
+    /// strip), bounded by the fill's own column demand.
+    pub flat_memo: std::collections::HashMap<(u64, i32, i32), f32>,
 }
 
 impl SamplerCtx263 {
@@ -189,6 +198,7 @@ impl SamplerCtx263 {
             beard: crate::beard263::Beardifier263::empty(),
             vv: false,
             cc_gen: 0,
+            flat_memo: std::collections::HashMap::new(),
         }
     }
 
@@ -199,6 +209,7 @@ impl SamplerCtx263 {
             beard: crate::beard263::Beardifier263::empty(),
             vv: false,
             cc_gen: 0,
+            flat_memo: std::collections::HashMap::new(),
         }
     }
 
@@ -436,6 +447,7 @@ pub fn prof263_reset() {
     PROF_WALK_STONE.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_WALK_SKIP.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_WALK_LAVA.store(0, std::sync::atomic::Ordering::Relaxed);
+    crate::aquifer263::PROF_WALK_UNIMEMO_HIT.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Per-fill mean snapshot in the fill263bench format (ms/chunk).
@@ -501,24 +513,27 @@ pub fn prof263_snapshot() -> String {
         let b_ns = PROF_WALK_BARRIER_NS.load(std::sync::atomic::Ordering::Relaxed);
         let b_calls = PROF_WALK_BARRIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
         s.push_str(&format!(
-            " walk[barrier={:.3}ms n={} full={} early={} stone={} skip={} lava={}]",
+            " walk[barrier={:.3}ms n={} full={} early={} stone={} skip={} lava={} umh={}]",
             b_ns as f64 / 1e6 / n,
             b_calls,
             PROF_WALK_FULL.load(std::sync::atomic::Ordering::Relaxed),
             PROF_WALK_EARLY.load(std::sync::atomic::Ordering::Relaxed),
             PROF_WALK_STONE.load(std::sync::atomic::Ordering::Relaxed),
             PROF_WALK_SKIP.load(std::sync::atomic::Ordering::Relaxed),
-            PROF_WALK_LAVA.load(std::sync::atomic::Ordering::Relaxed)
+            PROF_WALK_LAVA.load(std::sync::atomic::Ordering::Relaxed),
+            PROF_WALK_UNIMEMO_HIT.load(std::sync::atomic::Ordering::Relaxed)
         ));
     }
     // Cross-fill corner cache activity (cont-89): raw window totals — hits
     // must dominate on steady-state windows (each fill's 5x5x49 grid is 36%
     // new in a 2D field); box = sub-box samples taken instead of full grids.
     s.push_str(&format!(
-        " cc[hits={} miss={} box={}]",
+        " cc[hits={} miss={} box={} thin_hit={} thin_miss={}]",
         PROF_CC_HIT.load(std::sync::atomic::Ordering::Relaxed),
         PROF_CC_MISS.load(std::sync::atomic::Ordering::Relaxed),
-        PROF_CC_BOX.load(std::sync::atomic::Ordering::Relaxed)
+        PROF_CC_BOX.load(std::sync::atomic::Ordering::Relaxed),
+        PROF_CC_THIN_HIT.load(std::sync::atomic::Ordering::Relaxed),
+        PROF_CC_THIN_MISS.load(std::sync::atomic::Ordering::Relaxed)
     ));
     // Surface-rules per-cond-kind evaluation counts (raw window totals;
     // divide by fills for the per-chunk demand — tells the next walk
@@ -801,6 +816,20 @@ pub static CORNER_LIVE: std::sync::atomic::AtomicU64 =
 pub static PROF_CC_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_CC_MISS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_CC_BOX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// cont-196 thin-probe corner path (1 x n x 1 aquifer surface probes):
+/// full-grid hits / miss-walks counts.
+pub static PROF_CC_THIN_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PROF_CC_THIN_MISS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The corner-cache engagement predicate shared by the slowpath and the
+/// cont-196 thin-probe branch (same semantics: live generation stamp or the
+/// u64::MAX test sentinel).
+#[inline]
+fn cc_cache_engaged(ctx: &SamplerCtx263) -> bool {
+    ctx.cc_gen == u64::MAX
+        || (ctx.cc_gen != 0
+            && ctx.cc_gen == CORNER_LIVE.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Lock-free open-addressing corner table (cont-89 rev2). The Mutex+HashMap
 /// design measured 6-8ms/fill of machinery on the CFS-throttled CI runner
@@ -2613,9 +2642,19 @@ impl DfSam263 {
                 // 1.21.8 FlatCache: the value pre-image is the CELL CORNER
                 // (floorDiv(coord,4)*4, y=0) — identical for every point of
                 // the cell, so the per-call recompute is pure-function cheap.
+                // cont-196: NOT cheap for pack-scale flat subtrees (the
+                // aquifer surface scan re-walks the same corner subtree 49x
+                // per probe column). The ctx memo returns identical bits:
+                // pure function of (node, corner).
                 let cx = x.div_euclid(4) * 4;
                 let cz = z.div_euclid(4) * 4;
-                a.sample_value(ctx, cx, 0, cz)
+                let key = (std::sync::Arc::as_ptr(a) as u64, cx, cz);
+                if let Some(&v) = ctx.flat_memo.get(&key) {
+                    return v;
+                }
+                let v = a.sample_value(ctx, cx, 0, cz);
+                ctx.flat_memo.insert(key, v);
+                v
             }
             DfSam263::Shifted {
                 shift_x,
@@ -2960,6 +2999,50 @@ fn interpolated_volume(
         && floor_mod(vol.min_y, cell_y) == 0
         && floor_mod(vol.min_z, cell_xz) == 0
     {
+        // cont-196: thin lattice-aligned COLUMN probes (the aquifer-prefill
+        // surface scan's 1 x n x 1 FindTopSurface probes) resolve on their
+        // own lattice corners (the cont-192 batch note — a probe point IS a
+        // cell corner, weights 0, value = the corner tree value), so their
+        // points are cacheable under the SAME node key the full-grid fills
+        // insert. Route them through the corner table: the fill's own 5x49x5
+        // walk then lands as ~100% hits on the setup's warmed corners (the
+        // probe positions are a superset of the chunk's cell-corner columns).
+        // Misses fall back to the plain pass-through walk + insert (the same
+        // box contract corner_grid_cached already provides). Kill-switch:
+        // CRUS_CORNER_CACHE=0 keeps ctx.cc_gen at 0 -> bypass (below).
+        if vol.size_x == 1
+            && vol.size_z == 1
+            && vol.step_y == cell_y
+            && vol.size_y > 1
+            && cc_cache_engaged(ctx)
+        {
+            let node_ptr = std::sync::Arc::as_ptr(a_arc) as u64;
+            if corner_grid_cached(a_arc, ctx, ctx.cc_gen, node_ptr, out, vol) {
+                PROF_CC_THIN_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            a.sample_volume(ctx, out, vol);
+            for iz in 0..vol.size_z {
+                for ix in 0..vol.size_x {
+                    for iy in 0..vol.size_y {
+                        if let Some(pos) = pack_corner_pos(
+                            vol.block_x(ix),
+                            vol.block_y(iy),
+                            vol.block_z(iz),
+                        ) {
+                            corner_insert(
+                                ctx.cc_gen,
+                                node_ptr,
+                                pos,
+                                out[vol.index_unchecked(ix, iy, iz)],
+                            );
+                        }
+                    }
+                }
+            }
+            PROF_CC_THIN_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         return a.sample_volume(ctx, out, vol);
     }
     debug_assert_eq!(vol.step_x, 1);
@@ -3422,6 +3505,104 @@ fn find_surface_from_batched(
     }
     ctx.scratch.release(pb);
     result
+}
+
+/// cont-196: the aquifer-prefill surface scan as ONE union lattice walk.
+/// The per-column batched probes (1 x n x 1 each, 324 of them per fill) each
+/// pay the full tree dispatch for a 49-point column — the dispatch, not the
+/// per-point math, dominates (182-node Tectonic prelim-surface tree). This
+/// walks the tree ONCE over the union lattice (every probe point of every
+/// column = (qx, lower + k*cell, qz) — step (quart, cell, quart)), then
+/// replicates the top-down scan per column verbatim. Bit-exact: the union
+/// points are exactly the probe points, the per-point values are position-
+/// pure, and the scan loop is the same code shape. Returns false when the
+/// root is not the recognized FindTopSurface form (caller falls back to the
+/// generic volume sample).
+pub fn find_top_surface_union_prefill(
+    root: &SamRef,
+    ctx: &mut SamplerCtx263,
+    out: &mut [f32],
+    qvol: &DensityVolume,
+) -> bool {
+    let DfSam263::FindTopSurface {
+        density,
+        upper_bound,
+        lower_bound,
+        cell_height,
+    } = &**root
+    else {
+        return false;
+    };
+    // upper_bound slice at y=0 (same as the FindTopSurface volume branch).
+    let slice = DensityVolume {
+        size_x: qvol.size_x,
+        size_y: 1,
+        size_z: qvol.size_z,
+        min_x: qvol.min_x,
+        min_y: 0,
+        min_z: qvol.min_z,
+        step_x: qvol.step_x,
+        step_y: 1,
+        step_z: qvol.step_z,
+    };
+    let mut sb = ctx.scratch.acquire(slice.size());
+    upper_bound.sample_volume(ctx, &mut sb, &slice);
+    // per-column n (same shape as find_surface_from_batched) + max for the
+    // union lattice height.
+    let cols = (slice.size_x * slice.size_z) as usize;
+    let mut tops = vec![i32::MIN; cols];
+    let mut max_n = 0usize;
+    for i in 0..cols {
+        let top_y = mth_floor_f32(sb[i] / *cell_height as f32) * *cell_height;
+        tops[i] = top_y;
+        if top_y > *lower_bound {
+            let n = ((top_y - lower_bound) / cell_height + 1) as usize;
+            max_n = max_n.max(n);
+        }
+    }
+    if max_n == 0 {
+        // every column degenerates to lower_bound
+        for v in out.iter_mut() {
+            *v = *lower_bound as f32;
+        }
+        ctx.scratch.release(sb);
+        return true;
+    }
+    let union = DensityVolume {
+        size_x: qvol.size_x,
+        size_y: max_n as i32,
+        size_z: qvol.size_z,
+        min_x: qvol.min_x,
+        min_y: *lower_bound,
+        min_z: qvol.min_z,
+        step_x: qvol.step_x,
+        step_y: *cell_height,
+        step_z: qvol.step_z,
+    };
+    let mut ub = ctx.scratch.acquire(union.size());
+    density.sample_volume(ctx, &mut ub, &union);
+    // per-column top-down scan (verbatim find_surface_from_batched tail)
+    for z in 0..qvol.size_z {
+        for x in 0..qvol.size_x {
+            let col = (z * qvol.size_x + x) as usize;
+            let top_y = tops[col];
+            let base = col * max_n;
+            let mut result = *lower_bound;
+            if top_y > *lower_bound {
+                let n = ((top_y - lower_bound) / cell_height + 1) as usize;
+                for k in (0..n).rev() {
+                    if ub[base + k] > 0.0 {
+                        result = lower_bound + (k as i32) * cell_height;
+                        break;
+                    }
+                }
+            }
+            out[col] = result as f32;
+        }
+    }
+    ctx.scratch.release(ub);
+    ctx.scratch.release(sb);
+    true
 }
 
 fn find_surface_from(

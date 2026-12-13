@@ -1,3 +1,20 @@
+## cont-196 В РАБОТЕ (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263 исполнена в probe: fill 7.935 → **5.200 ms/ch (−34%)** (setup −62% union-решёткой, walk −47% band-memo), hash bf313c6efbfa9e65 БИТ-ТОЧЕН; deco-анблок (dripstone alias + provider-resolve) в билде; окно ABAB — следующий шаг
+
+- **БАЗА**: окно 24×24 канон cont-195 = **17.13 ms/ch** (wall 9866; полоса
+  17.3 ✓ бокс валидирован после RECOVERY #23 — рецикл снёс проект целиком:
+  clone canon e46ef71a + Temurin JDK + rust-std 1.100.1 dist + registry fetch).
+- **ФИЛЛ (архитектура)**: union-prefill (324 probe-объёма → ОДИН walk,
+  terr_setup 2.6→0.98 ms/fill), prefill corner-stamp, thin-probe corner path,
+  flat_memo, unimemo (umh=99k/окно). Probe pack263probe: fill **5.200** ms/ch
+  warm (−34%), hash бит-точен во всех правках.
+- **ДЕКО**: deleg-names окна = 3 цели (savanna/dripstone 206 / patch_grass_forest
+  78 / cave_vines 76 µs/ран, DELEG 1.83s). dripstone_cluster alias (старые имена
+  полей пака) + named-provider резолв (cave_vines_body/head + 18 terralith
+  фич) → native; missing-cfg (dangling patch_grass ref) честно оставлен Java
+  (parity-безопасность).
+- Артефакты: find_top_surface_union_prefill, UniMemo, provider_ref_json,
+  interpkey diag bin, umh/thin_hit счётчики.
+
 ## cont-195 ФИНАЛ (2026-12-13): «сделай 5мс» — сессия: 20.26 → **17.3 ms/ch** (−15%); три вердикта (FT263 REJECTED / TSL=1 −2.33 / XPOOL=4 слабо+), корень сериализации филлов (ctx-пул) найден и конфигурируем; харнесс-уроки (env-блок, стейджинг-гейт); floor-math 5 ms/ch = контент вдвое (отдельные проекты)
 
 - **БАЗА 20.26 ms/ch** (wall 11668/576; полоса cont-194 ✓). CPU-карта: C2 4.09s =
