@@ -62,6 +62,10 @@ commands:
     description: cont-168 - raw moonrise NewChunkHolder state for one chunk (staging diagnostics)
     usage: /crusholderstat <cx> <cz>
     permission: crussty.genstats
+  crusdelegdump:
+    description: cont-197 - dump the live resolved placed-feature configs (DataFixer-applied) for the deleg targets
+    usage: /crusdelegdump [name ...]
+    permission: crussty.genstats
 permissions:
   crussty.genstats:
     description: Allows viewing generation stats

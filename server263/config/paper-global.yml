@@ -1,0 +1,4 @@
+chunk-system:
+  gen-parallelism: 'true'
+  io-threads: -1
+  worker-threads: -1

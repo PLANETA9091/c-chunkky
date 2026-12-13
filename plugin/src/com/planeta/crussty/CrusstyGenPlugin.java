@@ -103,6 +103,16 @@ public final class CrusstyGenPlugin extends JavaPlugin {
    }
 
    public boolean onCommand(CommandSender var1, Command var2, String var3, String[] var4) {
+      if (var2.getName().equals("crusdelegdump")) {
+         try {
+            Class varDD = Class.forName("com.planeta.crussty.DelegDump");
+            varDD.getMethod("dump", World.class, CommandSender.class, String[].class)
+               .invoke(null, this.getServer().getWorlds().get(0), var1, var4);
+         } catch (Throwable varDDt) {
+            var1.sendMessage("[CrusstyGen] crusdelegdump failed: " + varDDt);
+         }
+         return true;
+      }
       if (var2.getName().equals("crussyncgen")) {
          if (var4.length < 3) {
             var1.sendMessage("usage: /crussyncgen <cx> <cz> <n>");

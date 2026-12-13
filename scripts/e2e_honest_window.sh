@@ -132,6 +132,7 @@ CRUS_WALK_REGIONS="${WRG:-}" CRUS_AQ_UNI="${AQU:-}" CRUS_AQ_COLG="${AQG:-}" \
 CRUS_CVERD_UNIF="${CVU:-}" \
 CRUS_FILL_THREADS_263="${FT263:-}" \
 CRUS_CTX_POOL="${XPOOL:-}" \
+CRUS_PROV_RESOLVE="${PR:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid

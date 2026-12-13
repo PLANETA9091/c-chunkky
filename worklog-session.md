@@ -1,4 +1,59 @@
-## cont-196 (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263: union-решётка aquifer-prefill (324 probe-прогулки → ОДИН volume-walk, setup −62%), corner-cache штамп prefill, band-memo униформности walk'а, deco-анблок (dripstone_cluster alias + named-provider резолв) — probe: fill 7.935 → 5.200 ms/ch (−34%), hash bf313c6efbfa9e65 БИТ-ТОЧЕН
+## cont-197 (2026-12-13, sandbox #24): «5мс достигнута если архитектуру сменить» — RECOVERY #24, база 15.24/14.80, полная декомпозиция стены, dripstone-делегат = no-op, region_diff FAIL (341937), crusdelegdump
+
+- **RECOVERY #24**: рецикл снёс ВСЁ (c-faster/, JDK 25, rust bin/+lib/ кроме
+  rustlib, registry/src, /tmp). Восстановление: anon-clone canon (4b8737b);
+  JDK 25.0.5.1+2 = Debian deb-экстракт (harness/jdk25_deb_extract.sh) +
+  **fix_jdk_deb_conf.sh пересоздан с нуля** (потерян session-local: merge
+  jre-дерева поверх jdk + материализация 20 симлинков conf/* + системный
+  cacerts; java -version ОК); rustc: dist-тарбол rustc-1.100.1 с датой канала
+  **2026-11-27** (первая попытка 2026-11-05 = 404 — cargo built-date ≠ dist
+  date!); registry/src rm + cargo fetch. Release .so = 8993856 байт =
+  cont196a бит-в-бит. plugin/build.sh: JDK 25 на PATH.
+- **УРОК**: не редактировать выполняющийся скрипт (bash incremental read —
+  правка e2e_honest_window.sh mid-run сломала парсинг: «ull: command not
+  found»; сирота-сервер убит, нога перезапущена).
+- **PROBE ЧЕСТНО (relfast, pack263probe 12×12 warm)**: fill 3.94 ms (sample
+  1.613 + walk 1.250 + prefill 1.037 + setup 0.037); hash bf313c6efbfa9e65 =
+  cont-196 ИДЕНТИЧЕН ✓. release-LTO переносит вес в sample (автовекторизация
+  шела) — relfast-профили НЕ пропорциональны release-профилиям.
+- **БАЗА ОКНА (канон-протокол)**: base 8781ms=15.24, нога A 8526=14.80 —
+  полоса ✓. Волны: TERRAIN 4918-5053 | FEATURES 8276-8532 | LIGHT/FULL хвосты
+  ~100-150. Workers 11.38 CPU-s / 17.56 = **67% утил, idle 6.2 CPU-s**.
+- **ДЕРЕВО СТЕНЫ (нога A, CPUPROBE+FP+структуры)**:
+  - TERRAIN 4918ms: честный филл-контент ~1.9 CPU-s (400 нативных × ~4.7
+    CPU-ms; native=29.48ms wall/fill; fillconc 2.73/max=4); acq 11425ms/676 =
+    **16.9ms ожидания ctx-пула на филл** (XPOOL=4) — главный компонент волны;
+    biome_fill 1697 × (4.28ms wall / 0.53 cpu) — живой SS/BIOMES каскад в окне.
+  - deco run 6.03s wall: FREEZE-batches 4304.5ms/577/29934 (batch-t honest
+    sumdt 3.426-3.78ms/call → ~2.0-2.2 CPU-s lane), DELEG 1359.4ms/360,
+    END 363.6ms/676. run-top: freeze 286ms, trees/flower/bush/grass ~122ms,
+    ore_gold/copper/monster_room/gravel/disk/coal ~99.5ms, canyon/cliff 99.5ms
+    (×676, batchWall/n dilution).
+  - DELEG-анатомия: **savanna/dripstone (206) = NO-OP** — «placed feature
+    missing in registry» (поиск в server-реестре fails: .dpz невидим Paper,
+    виден только native loader) → DELEGATE_MISSING. Реальные делегаты:
+    patch_grass_forest 78 + cave_vines 76 ≈ 154 × 8.8ms ≈ 1.36s ✓.
+    **Парк cont-196 закрыт: порт dripstone НЕ нужен (парити = скип)**.
+  - struct 1858-1918ms: startsForStructure 7.47-18.31ms/20332 (дёшев!),
+    место стоимости = **391 vanilla placeInChunk × 4.9ms** — vanilla-мандат
+    (parity) — PARK.
+- **REGION_DIFF ВЕРДИКТ (CRUS_PROV_RESOLVE=1, парк cont-196a)**: нога A
+  (PR=0) vs нога B (PR=1), мир сохранён post-flush, region_diff.py на окне
+  576 чанков (3000..3023)²: **TOTAL diffs 341937** (gravel↔iron_ore,
+  short_grass↔tall_grass — RNG-поток provider-портов расходится). Вердикт:
+  **FAIL** — дефолт остаётся OFF, A/B остаётся запаркован, CI red был прав.
+- **cave_vines-порт (PR=1)**: счётчики точны (features 38346, delegate 284,
+  cave_vines ушёл из deleg-names); wall-НЕЙТРАЛЕН (8526 vs 8628 в паре) —
+  lane-выгода ~0.5-0.9s не видна в стене (2 deco лейна перекрываются).
+- **ИНСТРУМЕНТЫ**: (1) crusdelegdump — rcon-дамп живых резолved конфигов
+  (DelegDump.java; 26.3: PlacedFeature держит Holder<Feature>, конфиг =
+  поля рекорда; reflection-дамп placement-модификаторов + полей). (2)
+  fix_jdk_deb_conf.sh пересоздан. (3) region_diff процедурный шаблон (ноги
+  A/B + SAVE=1 + world cp + diff 576 чанков).
+- **NEXT**: нога C (XPOOL=8 + RP=1) — acq-гипотеза + honest per-run
+  атрибуция; CI=1 (META_INTERIOR interior-стейдж pre-arm); срезы FREEZE-батчей
+  по атрибуции; мат-цель wall 8781→2880 (5 ms/ch): контент 11.8→5.8 CPU-s +
+  утил 67→100%.
 
 - **RECOVERY #23**: рецикл снёс ПРОЕКТ целиком (c-faster/ нет в песочнице) + JDK
   25.0.5.1+2 + rust-std (метадата-стабы вместо rlib — «only metadata stub found

@@ -1,3 +1,54 @@
+## cont-197 (2026-12-13): «5мс достигнута если архитектуру сменить» — RECOVERY #24 (рекцикл снёс проект+JDK+тулчейн целиком), база окна пере-валидирована (15.24/14.80 ms/ch), полная декомпозиция стены окна, САВАННА/DRIPSTONE-делегат = тихий no-op (парк закрыт — порт НЕ нужен), region_diff-вердикт по CRUS_PROV_RESOLVE = FAIL (341937 диффов), новый инструмент crusdelegdump; в полёте XPOOL=8+RP=1
+
+- **RECOVERY #24**: рецикл песочницы #24 снёс ВСЁ: c-faster/, JDK 25, rust-тулчейн
+  (bin/ + lib/ кроме rustlib), registry/src. Восстановление: anon-clone canon
+  (HEAD 4b8737b cont-196a), JDK 25.0.5.1+2 Debian deb-экстракт + **fix_jdk_deb_conf.sh
+  ПЕРЕСОЗДАН** (session-local скрипт потерян; 20 симлинков conf/*+cacerts),
+  rustc 1.100.1 dist-тарбол (дата канала **2026-11-27** — cargo 1.100.1 built
+  2026-11-05 ≠ dist-дата!), registry/src rm+fetch (Recovery #10 прецедент).
+  Release .so воспроизведён бит-в-бит по размеру (8993856 = cont196a).
+  УРОК: не редактировать выполняющийся скрипт харнесса (bash читает
+  инкрементально — сдвиг байтов сломал парсинг mid-run, нога перезапущена).
+- **БАЗА (честное окно 24×24, канон SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1
+  PKFT=1 SAVE=1 WN=23 CPUPROBE=1 FP=1 XPOOL=4 FT263=1)**: base 8781ms =
+  **15.24 ms/ch**, нога A 8526 = **14.80** — полоса cont-196a ✓.
+- **ДЕКОМПОЗИЦИЯ СТЕНЫ (нога A)**: TERRAIN 4918 | FEATURES-хвост 3411 |
+  LIGHT 99 | FULL 144. CPU: workers 11.38 CPU-s из 17.56 = **67% утил,
+  idle 6.2 CPU-s**. Контент филла честный ~1.9 CPU-s (400 нативных филлов
+  × ~4.7 CPU-ms; fillconc 2.73/max=4), TERRAIN-волна = acq-ожидание ctx-пула
+  (16.9 ms/fill!) + dep-каскад SS/BIOMES (1697 живых biome-вызовов в окне).
+- **САВАННА/DRIPSTONE-ДЕЛЕГАТ = ТИХИЙ NO-OP (парк cont-196 ЗАКРЫТ, порт НЕ
+  нужен)**: серверная vanilla-реестра НЕ видит паки (.dpz читает только
+  нативный loader плагина — CrusstyChunkGenerator сканирует *.zip+*.dpz,
+  Paper — только *.zip) → lookup PLACED_FEATURE fail → DELEGATE_MISSING →
+  return. Лог: «deco delegate: placed feature missing in registry:
+  terralith:savanna/dripstone» (1 warning, 206 молчаливых скипов). DELEG-стена
+  1359-1379ms = patch_grass (78) + cave_vines (76) реальные (~8.8ms/делегат)
+  + 206 no-op вызовов × батч-граница. Нативный порт dripstone = ДОБАВИЛ БЫ
+  фичу, которой нет в референсе — парити = скип как сейчас.
+- **STRUCT (1.86-1.92s wall) = 391 РЕАЛЬНЫЙ vanilla placeInChunk** (4.9ms
+  каждый) — startsForStructure сам тривиален (7.47-18.31ms на 20332 вызовов),
+  место-поиск дёшев. placeInChunk = vanilla-мандат (parity) — PARK.
+- **REGION_DIFF ВЕРДИКТ (parked CRUS_PROV_RESOLVE=1)**: **FAIL — 341937
+  block-диффов** на окне 576 чанков (gravel↔iron_ore, short_grass↔tall_grass
+  — RNG-поток нативных provider-портов расходится с Java-делегатами). CI red
+  был ПРАВ. Дефолт остаётся OFF, A/B-лейн остаётся запаркован; процедурный
+  шаблон вердикта зафиксирован (нога A/нога B + region_diff.py, SAVE=1 флаш).
+- **cave_vines-порт (PR=1 нога B): wall-НЕЙТРАЛЕН** (8526 vs 8628, шум) —
+  счётчики как задумано (features 38346/delegate 284, cave_vines ушёл из
+  deleg-names ✓) — выгода порта ~0.86s lane НЕ видна в стене окна (2 deco
+  лейна перекрывают её статусной работой).
+- **ИНСТРУМЕНТ: crusdelegdump** (DelegDump.java, NMS-компаньон) — дамп ЖИВЫХ
+  резолved placed-feature конфигов из реестры сервера (DataFixer-применённые
+  значения; 26.3: ConfiguredFeature упразднён — конфиг = поля Feature-рекорда).
+  Убивает «угадать дефолты = паритет-риск» для будущих портов.
+- **NEXT (в полёте)**: нога C XPOOL=8+RP=1 (acq-гипотеза: пул ctx = биндер
+  волны теперь, когда филл ускорен; + честная per-run атрибуция для срезов
+  FREEZE-батчей 4304ms wall / 2180ms lane-time). Затем CI=1 (META_INTERIOR —
+  interior SS/BIOMES стейдж pre-arm, cont-169 инфраструктура готова).
+  Мат-цель: wall 8781 → 2880ms (5 ms/ch) = контент ~5.8 CPU-s при ~100% утил
+  (сейчас 11.8 CPU-s при 67%).
+
 ## cont-196 В РАБОТЕ (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263 исполнена в probe: fill 7.935 → **5.200 ms/ch (−34%)** (setup −62% union-решёткой, walk −47% band-memo), hash bf313c6efbfa9e65 БИТ-ТОЧЕН; deco-анблок (dripstone alias + provider-resolve) в билде; окно ABAB — следующий шаг
 
 - **БАЗА**: окно 24×24 канон cont-195 = **17.13 ms/ch** (wall 9866; полоса
