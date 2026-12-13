@@ -2712,7 +2712,7 @@ pub fn place_vegetation_patch(
 ) -> bool {
     let i = cfg.xz_radius.sample(rng) + 1;
     let i1 = cfg.xz_radius.sample(rng) + 1;
-    let mut runner = VegRunner { ctx, ops, overlay: std::cell::RefCell::new(std::collections::HashMap::new()) };
+    let mut runner = VegRunner { ctx, ops, overlay: std::cell::RefCell::new(std::collections::HashMap::new()), ov_air: std::cell::RefCell::new(std::collections::HashMap::new()) };
     let set = runner.place_ground_patch(cfg, rng, pos, i, i1);
     // distribution iterates the JAVA hash order
     let order = set.order();
@@ -2729,6 +2729,15 @@ struct VegRunner<'a, 'b> {
     ctx: &'a PlaceCtx<'a>,
     ops: &'b mut Vec<crate::features_place::DecoOp>,
     overlay: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), String>>,
+    /// cont-197 numeric mirror of the runner overlay (1 = the write is air).
+    /// The patch walks query is_air thousands of times per patch; the old
+    /// path served every query through the String overlay + state_block_name
+    /// parse (~0.5us each). The mirror answers with a u8 hash read (~20ns);
+    /// miss falls through to the level's numeric is_air (snapshot IS_AIR
+    /// flag). Same decisions by construction: the mirror entry is written
+    /// from the same state string the overlay records, classified once per
+    /// write (writes are the few queries; reads are the many).
+    ov_air: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), bool>>,
 }
 
 impl<'a, 'b> VegRunner<'a, 'b> {
@@ -2747,14 +2756,22 @@ impl<'a, 'b> VegRunner<'a, 'b> {
 
     fn emit(&mut self, pos: BlockPos, state: &str) {
         self.ctx.emit_aux(self.ops, pos, state, 0, 0);
+        let air = {
+            let n = crate::features_deco::state_block_name(state);
+            matches!(n, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
+        };
         self.overlay.borrow_mut().insert((pos.x, pos.y, pos.z), state.to_string());
+        self.ov_air.borrow_mut().insert((pos.x, pos.y, pos.z), air);
     }
 
     fn is_air(&self, p: BlockPos) -> bool {
-        if let Some(s) = self.full(p) {
-            let n = crate::features_deco::state_block_name(&s);
-            return matches!(n, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air");
+        if let Some(&air) = self.ov_air.borrow().get(&(p.x, p.y, p.z)) {
+            return air;
         }
+        // no runner write here: the level's own is_air is numeric when the
+        // feature overlay misses (snapshot IS_AIR flag) and answers the
+        // PlaceCtx overlay verbatim when it hits — identical semantics to
+        // the old full()-based check, minus the String decode.
         self.ctx.level.is_air(p)
     }
 
@@ -2875,16 +2892,6 @@ impl<'a, 'b> VegRunner<'a, 'b> {
                 None => false,
             };
             if !same_block {
-                let replaceable = match &cur {
-                    Some(s) => self
-                        .ctx
-                        .level
-                        .tag_is(mp, cfg.replaceable.as_str())
-                        .then_some(())
-                        .map(|_| crate::features_deco::state_block_name(s)),
-                    None => None,
-                };
-                let _ = replaceable;
                 // the replaceable predicate tests the WORLD state
                 if !self.ctx.level.tag_is(mp, cfg.replaceable.as_str()) {
                     return i != 0;
