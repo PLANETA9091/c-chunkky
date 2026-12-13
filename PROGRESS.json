@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-13 (cont-197: recovery #24, base 15.24/14.80 ms/ch re-validated, wall decomposition, dripstone delegate=no-op, region_diff PR verdict=FAIL, crusdelegdump tool)",
+ "updated": "2026-12-13 (cont-197e: session 15.24 -> 13.77 ms/ch (-9.6 pct): veg numeric mirror, biof ctx-shared memo, no-op DELEG compaction, place_placed_resolved hoist, region_diff PR verdict=FAIL permanent; scheduling matrix verdicts (WT/XPOOL/DL/SG all at local optimum); floor 8.1 ms/ch at 100 pct util — moonrise internals next)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -553,8 +553,8 @@
   {
    "id": "cont-197",
    "date": "2026-12-13",
-   "result": "recovery #24 (full recycle), base window 15.24/14.80 ms/ch re-validated, wall decomposition (acq 16.9ms/fill = wave binder hypothesis, idle 6.2 CPU-s), dripstone delegate = silent no-op (park closed), region_diff verdict on CRUS_PROV_RESOLVE=1: FAIL 341937 diffs (default stays OFF), crusdelegdump instrument, cave_vines port wall-neutral",
-   "next": "XPOOL=8+RP=1 leg in flight; CI=1 META_INTERIOR staging; FREEZE-batch per-run cuts"
+   "result": "recovery #24 + honest window re-validated + 5 architecture changes landed (15.24 -> 13.77 ms/ch): veg numeric mirror, biof shared memo, no-op DELEG compaction (delegate 360->155), place_placed_resolved, region_diff verdict FAIL (CRUS_PROV_RESOLVE stays OFF). Scheduling matrix: SG0/SG2/WT4/WT2+XP2/DL4 all neutral-or-worse (waves2 burst = already pipelined, local optimum). Wall closure: TERRAIN = ctx chain 29.5ms wall (3.8x contention), tail = deco queue 11.3ms/chunk. Floor-math: 8.1 ms/ch at 100 pct util — moonrise status machine next big project",
+   "next": "moonrise status machine (3.4 CPU-s), freeze-inline native verdicts, struct port, verified patch_grass port"
   }
  ],
  "e2e_structure_2026_11_28": {
