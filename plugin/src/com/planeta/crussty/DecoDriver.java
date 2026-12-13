@@ -645,6 +645,17 @@ public final class DecoDriver extends BlockPopulator {
       }
 
       int var25 = ChunkGenNative.decoChunkPlan(var1, var22, var24);
+      // cont-197: compact out the perma-missing delegate names BEFORE any
+      // batch crossing — the pack features absent from the SERVER registry
+      // (.dpz invisible to Paper) delegate into "placed feature missing in
+      // registry" -> DELEGATE_MISSING -> a silent no-op, but every such run
+      // still costs a DELEG batch boundary + the Java delegate hop (~2ms
+      // wall each, 206 runs/window). After the first chunk learns the
+      // missing set, the entries are dropped from the runs array: the output
+      // is bit-identical (the delegate never placed anything) and each
+      // feature run re-seeds independently (setFeatureSeed(deco, gid, step)),
+      // so removing dead runs does not touch the surviving runs' streams.
+      var25 = compactMissingRuns(var24, var25);
       DecoStats.PLAN_TOTAL.addAndGet(System.nanoTime() - var18);
       if (var7) {
          StringBuilder var26 = new StringBuilder();
@@ -765,6 +776,40 @@ public final class DecoDriver extends BlockPopulator {
       DecoStats.RUN_TOTAL.addAndGet(var17);
       DecoStats.APPLY_TOTAL.addAndGet(var19);
       return var16;
+   }
+
+   /**
+    * cont-197: drop the runs whose placed feature is a known silent no-op
+    * delegate (DELEGATE_MISSING = the pack names the server registry does
+    * not have; .dpz packs are invisible to Paper's vanilla registry, only
+    * the native loader reads them). In-place compaction of the (step, gid)
+    * pair array; returns the new run count. The plan order of the surviving
+    * runs is preserved 1:1.
+    */
+   private static int compactMissingRuns(int[] var0, int var1) {
+      Set<String> var2 = DELEGATE_MISSING;
+      if (var2.isEmpty() || var1 <= 0) {
+         return var1;
+      }
+      String[][] var3 = PLAN;
+      if (var3 == null) {
+         return var1;
+      }
+      int var4 = 0;
+      for (int var5 = 0; var5 < var1; var5++) {
+         int var6 = var0[var5 * 2];
+         int var7 = var0[var5 * 2 + 1];
+         String var8 = var6 >= 0 && var6 < var3.length
+            && var7 >= 0 && var7 < var3[var6].length ? var3[var6][var7] : null;
+         if (var8 == null || !var2.contains(var8)) {
+            if (var4 != var5) {
+               var0[var4 * 2] = var6;
+               var0[var4 * 2 + 1] = var7;
+            }
+            var4++;
+         }
+      }
+      return var4;
    }
 
    private int runChunkBatched(

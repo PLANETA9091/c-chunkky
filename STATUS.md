@@ -88,6 +88,18 @@
   (диаг цепочки supported), release .so 8996456 (veg+biof), орegana ноги
   /home/z/my-project/scripts/logs/cont197/{base,legA..legF}.
 
+- **cont-197c (третий срез, leg G): no-op DELEG-компакция = 13.99 ms/ch
+  (wall 8056)**. Механика: DecoDriver.compactMissingRuns(var24, var25) —
+  после decoChunkPlan массив (step,gid)-пар компактируется: имена из
+  DELEGATE_MISSING (пак-фичи, отсутствующие в серверной реестре — .dpz
+  невидим Paper) выбрасываются ДО батч-пересечения. Раньше каждый такой ран
+  платил DELEG-границу + Java-хоп (~2ms wall × 206/окно). Первая нога учит
+  сет (delegate=155: 154 реальных + 1 учитель), дальше чисто. ПАРИТИ:
+  бит-идентично по конструкции — делегат never placed, каждый ран
+  рид-синится независимо (setFeatureSeed(deco, gid, step)), порядок
+  выживших 1:1. Счётчики: delegate 360→155 ✓, [deleg-names] savanna/dripstone=1
+  (учитель), features=38270 (плановый счётчик, вкл. компактированные).
+  Сессия: 15.24 → 13.99 (−8.2%).
 ## cont-196 В РАБОТЕ (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263 исполнена в probe: fill 7.935 → **5.200 ms/ch (−34%)** (setup −62% union-решёткой, walk −47% band-memo), hash bf313c6efbfa9e65 БИТ-ТОЧЕН; deco-анблок (dripstone alias + provider-resolve) в билде; окно ABAB — следующий шаг
 
 - **БАЗА**: окно 24×24 канон cont-195 = **17.13 ms/ch** (wall 9866; полоса
