@@ -87,6 +87,14 @@
   a335ee8e с филл-фиксами нетронутыми (legacy-движок без df263-путей).
   Окно 14.73 включало cave_vines-выигрыш (~−0.3s) — конт-196a окно покажет
   филл-only эффект (~15.0 ожидаемо).
+- **ОКНО cont-196a ВЕРДИКТ (the shipped defaults: provider-resolve OFF)**:
+  **wall 9001ms = 15.63 ms/ch (baseline 9866/17.13 = −1.50 = −8.8%)**.
+  СЧЁТЧИКИ БИТ-ТОЧНЫ: features=38270/delegate=360/skip=348 идентичны
+  базлайну (cave_vines вернулся в deleg-names ✓ паритет-безопасный дефолт).
+  TERRAIN 6198→4360 (**−1.84s — филл-архитектура**), honest span
+  6158.9→4326.5 (**−30%**), fill263: terr_setup 2.039, terr_walk 7.204,
+  umh=78147. fill-only эффект = −8.8% стена; вариант с deco-портами
+  (14.73 = −14%) паркован за CRUS_PROV_RESOLVE=1 до region_diff.
 - NEXT (следующие киты до 5 ms/ch): FREEZE batch-boundary wall 4.1s (run-top
   freeze = только 284ms — 3.8s = флаш/машина границ — декомпозировать),
   struct place/func 1.14s, TERRAIN sample (perlin 70M pts/окно — floor ~2.6s),
