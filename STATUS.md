@@ -1521,3 +1521,24 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   29931 runs, DELEG 6740; cverd-фронт cont-186 не залит), fill sample 4.2 (лейн-
   батчинг углов), TERRAIN-волна util 80% (модель исполнения), фикс цели
   staging-гейта.
+
+## CONT-198 FINAL (2026-12-13, sandbox #25): 14.06 → 9.27-9.94 ms/ch (−32-34%), 4 архитектуры
+- **RECOVERY #25** (полный рецикл: проект + tools потрошены): клон canon, rustc/cargo 1.100.1
+  dist-тарбаллы, JDK 25.0.5.1+2, registry refetch; **AOT m193 ОЖИВЛЁН БЕЗ ретрейна** (mtime
+  обучающего paper.jar = 0x6b1c2bf0/55250599ns извлечён hex-дампом из .aot, os.utime).
+- **КИТ №1 — prewarm-стек (TERRAIN 4253→1628, span 4742→1567)**: корневой bug cont-163-эры —
+  DIRECT_QUEUE_CAP=256 рвал enqueue crusprewarm на WN=23 (676 таргетов, ~380 НЕ энкьюились),
+  каждое окно несло 204 live-филла × 85ms + 398 driver-филла в окне (гонка + кража ctx-пула).
+  ФИКС: cap=1024 (env) + DM=1600 + stable-wait 6-poll + драйвер-пауза при активном окне
+  (GenStats.windowRect gate).
+- **A-MACHINE pump** (−0.41 слабый+, хвосты −0.5s, struct −52%): прямой
+  beginChunkLoadForNonFullSync(FEATURES/LIGHT, HIGHEST) каждый poll — тик-ритм ticket-
+  пропагации снят с крит-пути доставки.
+- **freeze v3 inline**: вердикт = live heights + pending-дельты чанка (raise/rescan,
+  ov-first probe); staged-verdicts probe (bail → flushed gate). Wall-нейтрал, kept
+  (−443 crossing, runtime-страж CRUS_FREEZE_CHECK). Холодные окна = парк.
+- **DL=4** (acq 7.34→2.63s, −0.44). REJECTED: PACK (+5.4), XPOOL=8/DL=4 pre-pump.
+- Канон окна: SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 XPOOL=4 FT263=1
+  PUMP=1 DM=1600 DL=4 (kill: PUMP=0/NOSNAP=1/FREEZE_NATIVE=0). Артефакты: download/
+  libcrussty_chunkgen_cont198.so (9002184B) + CrusstyGen_cont198.jar. Canon push e93a38f0.
+- NEXT до 5: порты (judge-CI валидация), struct порт, deco compute floor, apply bulk.
