@@ -78,6 +78,15 @@
 - **ПУШИ**: canon e46ef71a..48f81dc7 SUCCESS; зеркало x7717 403 (грант токена,
   прецедент cont-194 — записано). Токен в git config: 0 (проверено).
   CI: 49098680648 (48f81dc7) in_progress; e46ef71a SUCCESS.
+- **CI RED → ФИКС (cont-196a)**: native job (fill-bytes gate 40,40) —
+  60f3a874fd9d9855 != a335ee8e: provider-resolve ИЗМЕНИЛ вывод vanilla-трека
+  bench (cave_vines + flower-семья ушли из skip-лейна в native BlockColumn —
+  порт не judge-verified на этих фичах). ДЕФОЛТ CRUS_PROV_RESOLVE = OFF
+  (blanket java fallback, бит-точен по конструкции); A/B = CRUS_PROV_RESOLVE=1;
+  дефолт флипается только после region_diff вердикта. decoab локально вернул
+  a335ee8e с филл-фиксами нетронутыми (legacy-движок без df263-путей).
+  Окно 14.73 включало cave_vines-выигрыш (~−0.3s) — конт-196a окно покажет
+  филл-only эффект (~15.0 ожидаемо).
 - NEXT (следующие киты до 5 ms/ch): FREEZE batch-boundary wall 4.1s (run-top
   freeze = только 284ms — 3.8s = флаш/машина границ — декомпозировать),
   struct place/func 1.14s, TERRAIN sample (perlin 70M pts/окно — floor ~2.6s),
