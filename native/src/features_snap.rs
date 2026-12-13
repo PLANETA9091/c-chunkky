@@ -595,20 +595,17 @@ pub struct ChunkLevel<'a> {
     uid_names: &'a [String],
     /// BiomeManager.obfuscateSeed(world seed) — the zoom fiddle seed
     zoom_seed: i64,
-    /// cont-186: the loader is a PURE function of (chunk, sec_y) over the
-    /// turn's frozen terrain buffers (build_snap_section from terr_refs/
-    /// grid_refs) — a reloaded section is byte-identical, so per-run epoch
-    /// staleness is re-stamped away instead of paying the reload
-    /// (~80-100 byte-identical rebuilds per fill measured). flip-to-false
-    /// contract: a LIVE-region loader must set this false (staleness is
-    /// then semantically real).
-    frozen_loader: bool,
     /// cont-186: (quart x,y,z, uid) -> BiomeFilter verdict memo. The level
     /// lives exactly one fill and biomes are frozen pre-deco (the overlay is
     /// checked separately), so entries never invalidate. Key = the winning
     /// zoom quart (pure math — a hit skips the ensure/loader AND the name
     /// read); count-chain attempts (sulfur 1-5, patch steps) repeat quarts.
-    biof_memo: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
+    /// cont-197: SHARED across chunks (borrowed from DecoCtx.biof_memo,
+    /// capped) — the key is absolute coords, the verdict is a pure function
+    /// of (quart, uid, zoom seed), biomes never change within a world, so
+    /// ctx-lifetime reuse is bit-identical while border quarts repeat 4-9x
+    /// across a window.
+    biof_memo: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
     /// CRUS_DECO_NOSNAP=1: bypass the snapshot (all queries -> the JNI
     /// bridge — the pre-snapshot semantics; bisect tool)
     no_snap: bool,
@@ -637,6 +634,12 @@ pub struct ChunkLevel<'a> {
     /// Fed by the decoStates/decoSetFlags handshake (one JNI at boot, zero
     /// runtime cost). None = unknown state (skip the WG-map update).
     st_flags: &'a dyn Fn(&str) -> Option<u8>,
+    /// cont-186: the loader is a PURE function of (chunk, sec_y) over the
+    /// turn's frozen terrain buffers — a reloaded section is byte-identical,
+    /// so per-run epoch staleness is re-stamped away instead of paying the
+    /// reload. flip-to-false contract: a LIVE-region loader must set this
+    /// false (staleness is then semantically real).
+    frozen_loader: bool,
     /// cont-184: per-fill OCEAN_FLOOR_WG column cache. The ore vein gate
     /// re-reads the same ~1-2k columns ~20k times per fill (cont-184 A/B on
     /// the sandbox window: the 404ns/read first read was polluted by the
@@ -708,6 +711,7 @@ impl<'a> ChunkLevel<'a> {
         zoom_seed: i64,
         st_flags: &'a dyn Fn(&str) -> Option<u8>,
         frozen_loader: bool,
+        biof_memo: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
@@ -716,7 +720,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default() }
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default() }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -1327,7 +1331,16 @@ impl DecoLevel for ChunkLevel<'_> {
                         .biome_at_quart(qx, qy, qz)
                         .is_some();
                     if resolvable {
-                        self.biof_memo.borrow_mut().insert(key, v);
+                        let mut m = self.biof_memo.borrow_mut();
+                        // cont-197 shared-memo cap: 300k entries (~24MB) —
+                        // biomes never change so entries stay valid; the cap
+                        // only bounds memory. Full-clear (not LRU): the
+                        // window working set is ~quart^3 x uids and rebuilds
+                        // in one wave anyway.
+                        if m.len() >= 300_000 {
+                            m.clear();
+                        }
+                        m.insert(key, v);
                     }
                     v
                 }

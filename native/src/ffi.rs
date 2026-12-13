@@ -3718,6 +3718,9 @@ mod s1_batch_parity {
         let mut recorded = Vec::new();
         let mut max_n = 0usize;
         let (loader, hml, stf) = mock_closures();
+        let biof_memo_local: std::cell::RefCell<
+            std::collections::HashMap<(i32, i32, i32, u32), bool>,
+        > = Default::default();
         for &(step, gid) in runs {
             let name = &plan.steps[step][gid];
             if !crate::features_place::placed_fully_supported(&state.reg, name, 0) {
@@ -3729,7 +3732,7 @@ mod s1_batch_parity {
                 mock, &scope.ov, &scope.ov_cols, &scope.snap,
                 &loader, &hml, &[], 0, &stf,
                 true, // the mock loader serves a static world (frozen)
-            );
+            &biof_memo_local);
             let n = crate::features_master::run_feature_master(
                 state, &level, seed, None, origin, name, step, gid, out,
             );
@@ -3757,11 +3760,14 @@ mod s1_batch_parity {
         // one per decoRunBatch call; the tag memo is not observable on the
         // stone mock — see the module comment)
         let (loader, hml, stf) = mock_closures();
+        let biof_memo_local: std::cell::RefCell<
+            std::collections::HashMap<(i32, i32, i32, u32), bool>,
+        > = Default::default();
         let level = crate::features_snap::ChunkLevel::new(
             mock, &scope.ov, &scope.ov_cols, &scope.snap,
             &loader, &hml, &[], 0, &stf,
             true, // the mock loader serves a static world (frozen)
-        );
+            &biof_memo_local);
         let progress = std::cell::Cell::new((0usize, 0usize));
         let clock = || 0u64;
         let mut i = 0usize;

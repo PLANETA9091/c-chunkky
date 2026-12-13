@@ -49,6 +49,45 @@
   Мат-цель: wall 8781 → 2880ms (5 ms/ch) = контент ~5.8 CPU-s при ~100% утил
   (сейчас 11.8 CPU-s при 67%).
 
+## cont-197b (2026-12-13): «5мс достигнута если архитектуру сменить» — ноги A-F: декомпозиция -> два нативных среза (veg numeric mirror + shared biof memo) = **14.29 ms/ch (−6.2% от 15.24)**; FREEZE-стена 4304→3416; вердикты XPOOL=8 нейтрален, CI=1 волна −938ms но эластичный хвост, PR=0 навсегда (region_diff FAIL)
+
+- **НОВЫЕ НОГИ (контаминированная нога E1 = 21.71 INVALID — два rustc LTO
+  бинов жгли ядра во время ноги; УРОК: cargo build НИКОГДА не совмещать с
+  ногой; --lib сборка = 34s, бины = 6.5 мин — бины НЕ нужны для .so)**:
+  - нога D (CI=1 META_INTERIOR): TERRAIN 4918→3980 (−938ms!) но wall 8554
+    НЕЙТРАЛЕН — эластичный deco-хвост поглотил (хвост = критпуть).
+  - нога C (XPOOL=8): acq 11425→4753 (−58%) но wall 8738 НЕЙТРАЛЕН — acq-ждущее
+    не биндер; dep-каскад/статусная цепочка = пейсер волны.
+  - нога E2 (canyon-срез + CI=1): **8237 = 14.30**; нога F (+biof-share):
+    **8230 = 14.29** — полоса устойчива, пара «впереди» vs D (−3.7%).
+- **СРЕЗ 1 — veg numeric mirror** (features_tree.rs VegRunner): is_air шёл
+  через String state_full + state_block_name parse ~0.5µs × ~1.4k запросов/
+  патч; теперь численный mirror overlay (ov_air: pos→bool, классификация 1 раз
+  на ЗАПИСЬ — записи редки, чтения массы) + фоллбэк на численный level.is_air
+  (снапшот IS_AIR флаг). Dead double tag_is в place_ground убит (чистый
+  запрос, парити-нейтрально). Mock-бенч: canyon 763→302µs/ран (−60%).
+  Голдены 116/116 бит-идентичны; decoab fill-bytes A/B идентичны.
+- **СРЕЗ 2 — shared biof memo** (features_snap.rs + features_master.rs):
+  biof_memo переехал из per-chunk ChunkLevel в ctx-lifetime DecoCtx.biof_memo
+  (капа 300k, full-clear). Кейсы = абсолютные quart-координаты, вердикт =
+  чистая функция (quart, uid, zoom-seed), биомы заморожены pre-deco → шеринг
+  между чанками/окнами бит-идентичен; border-quarts повторяются 4-9x в окне.
+  biof был 29% ore-стоимости (decoab OT=1: ore 566ms/64ч, cverd 31% / biof 29%
+  / hm 7.5% / gq 7%).
+- **ВЕРДИКТ ОКНА**: FREEZE-batch стена 4304.5→3416.4 (−889ms = canyon-срез
+  лёг в честное окно); DELEG 1359→995; wall 8526→8230 (−296 — хвост эластичен,
+  TERRAIN-волна и deco-хвост перекрываются). **14.29 ms/ch** (E2/F полоса).
+- **РЕЗЮМЕ МАТЕМАТИКИ до 5**: контент ~10.9 CPU-s (филл 1.9 + runs 2.2 + struct
+  1.0 + deleg 1.0 + biomes 0.9 + machinery ~2.5 + JIT 0.4); floor при 100% утил
+  = 5.45s = 9.5 ms/ch; цель 2.88s = срезать ЕЩЁ 4.1 CPU-s — остаются НЕ
+  тронутыми machinery (2.5, статусная цепочка moonrise) и struct (1.0,
+  vanilla placeInChunk) — ГЛУБОКАЯ модель исполнения = следующий фронт
+  (архитектура волны: batch-деки/inline-статусы), точечные срезы runs
+  (cverd-flat, ore exact-path) и verified порты (patch_grass −0.6).
+- Артефакты: featurebench.rs (тайминг-бенч фичи на пак-ассетах), suppwalk.rs
+  (диаг цепочки supported), release .so 8996456 (veg+biof), орegana ноги
+  /home/z/my-project/scripts/logs/cont197/{base,legA..legF}.
+
 ## cont-196 В РАБОТЕ (2026-12-13): «5мс достигнута если архитектуру сменить» — смена архитектуры fill263 исполнена в probe: fill 7.935 → **5.200 ms/ch (−34%)** (setup −62% union-решёткой, walk −47% band-memo), hash bf313c6efbfa9e65 БИТ-ТОЧЕН; deco-анблок (dripstone alias + provider-resolve) в билде; окно ABAB — следующий шаг
 
 - **БАЗА**: окно 24×24 канон cont-195 = **17.13 ms/ch** (wall 9866; полоса

@@ -5097,6 +5097,7 @@ mod tests {
         ov_cols: std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         uid: Vec<String>,
+        biof: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
     }
 
     fn h7_env() -> H7Env {
@@ -5107,6 +5108,7 @@ mod tests {
             ov_cols: std::cell::RefCell::new(std::collections::HashMap::new()),
             snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -4, 24)),
             uid: Vec::new(),
+            biof: Default::default(),
         }
     }
 
@@ -5140,6 +5142,7 @@ mod tests {
             0,
             &st_flags,
             true, // the mock loader serves a static world (frozen)
+            &env.biof,
         )
     }
 

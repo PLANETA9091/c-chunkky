@@ -1353,6 +1353,7 @@ impl BridgeDeco {
         let t_expand = std::time::Instant::now();
         let chunk_ov: RefCell<OvMap> = Default::default();
         let chunk_ov_cols: RefCell<HashMap<(i32, i32), Vec<i32>>> = Default::default();
+        let biof_memo_local: RefCell<HashMap<(i32, i32, i32, u32), bool>> = Default::default();
         let chunk_snap = RefCell::new(crate::features_snap::SnapRegion::new(
             cx,
             cz,
@@ -1457,6 +1458,9 @@ impl BridgeDeco {
             // FROZEN terrain buffers — pure per (chunk, sec_y); per-run
             // epoch staleness re-stamps instead of reloading.
             true,
+            // cont-197: the bridge keeps the per-call memo scope (the shared
+            // ctx-level memo rides the JNI paths only).
+            &biof_memo_local,
         );
 
         // ---- expand every run of the chunk plan ---------------------------

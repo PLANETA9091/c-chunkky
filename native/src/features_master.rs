@@ -42,6 +42,15 @@ pub struct DecoCtx {
     /// writes; the ops flush to the region after each feature, but the
     /// snapshot + later features must see them live)
     pub chunk_ov: std::cell::RefCell<crate::features_snap::OvMap>,
+    /// cont-197: shared (quart x,y,z, uid) -> BiomeFilter verdict memo for
+    /// the whole ctx lifetime (capped in features_snap). Keys are absolute
+    /// quart coords; the verdict is a pure function of (quart, uid, zoom
+    /// seed) and biomes never change within a world, so sharing across
+    /// chunks/windows is bit-identical to the per-chunk memo while border
+    /// quarts repeat 4-9x across a window (biof was 29 pct of the ore-run
+    /// cost, mostly misses paying the ensure/loader).
+    pub biof_memo:
+        std::cell::RefCell<HashMap<(i32, i32, i32, u32), bool>>,
     /// (x, z) -> ys of the chunk overlay entries in that column — the EnvScan
     /// column fastpath's window probe (maintained by write_overlay / the
     /// ops-dropped removal; cleared with chunk_ov)
@@ -268,6 +277,7 @@ pub fn build_deco_ctx_src(
         plan,
         biome_features,
         uid_names,
+        biof_memo: Default::default(),
         chunk_ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
             std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
         )),
