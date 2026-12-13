@@ -11102,3 +11102,20 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   CPU: workers 6.78 = 1.15/2 ядер (57%) — deco-фаза = узкое место (acq 7.34s при 2 лейнах).
   Урок: скрытый протокольный bug таскался весь cont-163→19x; "канонические" базы 13.77-14.06
   = волна live-филлов + гонка, не serve-путь.
+
+- **PORTS ВЕРДИКТ (PR=1 A/B, region_diff 576 чанков)**: TOTAL 4124 diffs — паттерн
+  deepslate_gold_ore↔gravel / clay↔deepslate_diamond_ore = РАНЕЕ-SKIPPED террафитовые
+  state_provider фичи теперь ставятся (skip=348 → ставится); порты cave_vines/patch_grass
+  = ПАРИТИ-ТОЧНЫ (ни одного deleg-диффа). wall = НЕЙТРАЛ (9.19 vs 9.27 — deco CPU-bound,
+  порты двигают lane-время, не CPU). РЕШЕНИЕ: PR=0 остаётся каноном; порты PARKED до
+  judge-CI валидации (правильный компаратор = ваниль-истина, не A/B-мир; region_diff
+  A/B = сравнение с skip-миром, не с ванилью).
+- **DL=4 вердикт на новой базе**: 5337/9.27 (−0.44 vs DM3 9.71), acq 7.34→2.63s — weak+,
+  принято в канон (deco-фаза CPU-bound: 3.05s на 4.5 CPU-s = 1.48 ядра).
+- **freeze v3 РЕАЛИЗОВАНА (A-MACHINE-2)**: inline-freeze — вердикт = live heights crossing
+  + pending-op дельты (vanilla raise/rescan на overlay-записях чанка, ov-first probe);
+  staged-verdicts probe в run_batch_core (bail → flushed gate path — мост никогда не читает
+  un-flushed регион); гейт снимается для freeze_inline_ok уровней (no_snap/no_hm off).
+  Concurrent-lane race band = без изменений. Валидация: CRUS_FREEZE_CHECK=1 (per-column
+  A/B vs Java batch) + ABAB окна. Kill-переключатели: CRUS_DECO_NOSNAP=1 / CRUS_FREEZE_
+  NATIVE=0 = гейт возвращается.

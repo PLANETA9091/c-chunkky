@@ -657,6 +657,21 @@ pub trait DecoLevelExt: DecoLevel {
     fn freeze_heights(&self, _ox: i32, _oz: i32) -> Option<[i32; 256]> {
         None
     }
+    /// cont-198 freeze v3: the level can evaluate the freeze verdicts INLINE
+    /// (mid-batch, written > 0) — the verdict computes the heights the flush
+    /// WOULD produce: the live crossing base + the chunk's own un-applied op
+    /// deltas (vanilla raise/rescan on the overlay writes). The concurrent
+    /// deco-lane race band is unchanged (as shipped). Default false = the
+    /// flush gate stays (the pre-198 semantics).
+    fn freeze_inline_ok(&self) -> bool {
+        false
+    }
+    /// cont-198 freeze v3: stage the native verdicts for the NEXT
+    /// freeze_native call on this level (the inline pre-probe). false = the
+    /// native pass cannot run — the caller must use the flush gate.
+    fn freeze_stage_verdicts(&self, _ox: i32, _oz: i32) -> bool {
+        false
+    }
     /// cont-157: batched 16x16 column verdicts anchored at (ox, oz), row-major
     /// (dz outer, dx inner: index i -> column (ox + i&15, oz + i>>4)). The
     /// per-column lane costs 256 JNI crossings per freeze run — the top deco

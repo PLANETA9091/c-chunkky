@@ -658,10 +658,28 @@ pub fn run_batch_core(
         }
         // freeze gate: the feature itself still runs at the NEXT call start
         // (written == 0 there), seeing the flushed live region like the old
-        // per-feature protocol
+        // per-feature protocol. cont-198 freeze v3: levels with the inline
+        // lane armed (freeze_inline_ok) skip the gate — the verdicts compute
+        // the live heights + the chunk's own un-applied op deltas natively,
+        // so a mid-batch freeze is exact without the flush (the concurrent
+        // deco-lane race band is unchanged). A mid-batch bail still falls to
+        // the bridge lane below — with written > 0 that lane reads the
+        // UN-flushed region, so the inline lane must be dropped the moment
+        // it cannot run native: the bail path marks the level and the gate
+        // re-arms for the rest of the process (log once).
         if is_freeze_like(name) && written > 0 {
-            boundary = BatchBoundary::Freeze;
-            break;
+            if !level.freeze_inline_ok() {
+                boundary = BatchBoundary::Freeze;
+                break;
+            }
+            // cont-198: the inline pre-probe — stage the verdicts before
+            // committing to the mid-batch run. A staging miss (structural
+            // bail) means the bridge lane would read the UN-flushed region
+            // mid-batch: take today's flushed gate path instead.
+            if !level.freeze_stage_verdicts(origin.x, origin.z) {
+                boundary = BatchBoundary::Freeze;
+                break;
+            }
         }
         let t0 = clock();
         let staged = run_feature_staged(state, level, deco_seed, paper_seed, origin, name, step, gid);

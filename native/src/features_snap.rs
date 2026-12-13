@@ -606,6 +606,12 @@ pub struct ChunkLevel<'a> {
     /// ctx-lifetime reuse is bit-identical while border quarts repeat 4-9x
     /// across a window.
     biof_memo: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
+    /// cont-198 freeze v3: the staged verdicts from the inline pre-probe
+    /// (run_batch_core stages the pass before running the freeze mid-batch;
+    /// the real run consumes the staged verdicts — zero double compute).
+    /// The level lives exactly one batch call, so the staging window is the
+    /// probe -> run gap inside one call (no staleness possible).
+    freeze_staged: std::cell::RefCell<Option<[i32; 256]>>,
     /// CRUS_DECO_NOSNAP=1: bypass the snapshot (all queries -> the JNI
     /// bridge — the pre-snapshot semantics; bisect tool)
     no_snap: bool,
@@ -720,7 +726,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default() }
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None) }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -1780,7 +1786,30 @@ impl DecoLevelExt for ChunkLevel<'_> {
         self.inner.freeze_java_lane()
     }
     fn freeze_native(&self, ox: i32, oz: i32) -> Option<[i32; 256]> {
+        if let Some(v) = self.freeze_staged.borrow_mut().take() {
+            return Some(v);
+        }
         self.freeze_native_impl(ox, oz)
+    }
+    /// cont-198 freeze v3: the inline pre-probe. The pass is pure (no RNG,
+    /// bail-before-op), so staging it here and consuming the verdicts in the
+    /// real run is bit-identical — and a None staging (structural miss) tells
+    /// the batch core to take the flushed gate path instead of letting the
+    /// bridge lane read the un-flushed region mid-batch.
+    fn freeze_stage_verdicts(&self, ox: i32, oz: i32) -> bool {
+        match self.freeze_native_impl(ox, oz) {
+            Some(v) => {
+                *self.freeze_staged.borrow_mut() = Some(v);
+                true
+            }
+            None => false,
+        }
+    }
+    fn freeze_inline_ok(&self) -> bool {
+        // freeze v3 (cont-198): the inline lane needs the snapshot + the WG
+        // handshake machinery (the delta rescan probes ov->snap; no_hm = the
+        // emulated maps are off = the delta base is unreliable).
+        !self.no_snap && !self.no_hm
     }
 }
 
@@ -2086,17 +2115,80 @@ impl<'a> ChunkLevel<'a> {
         let mut out = [0i32; 256];
         // freeze v2: ONE crossing for the live MOTION_BLOCKING heights
         // the Java side takes CHUNK coords (getChunk) — the origin is blocks
-        let heights = self.inner.freeze_heights(ox >> 4, oz >> 4);
-        let heights: Option<[Option<i32>; 256]> = heights.map(|h| {
+        let Some(h) = self.inner.freeze_heights(ox >> 4, oz >> 4) else {
+            freeze_bail!("freeze_heights bridge miss (old jar)");
+        };
+        let mut heights: [Option<i32>; 256] = {
             let mut a = [None; 256];
             for i in 0..256 {
                 a[i] = Some(h[i]);
             }
             a
-        });
-        let Some(heights) = heights else {
-            freeze_bail!("freeze_heights bridge miss (old jar)");
         };
+        // freeze v3 (cont-198): the chunk's own UN-APPLIED op deltas — the
+        // vanilla Heightmap.update raise/rescan for every overlay write on
+        // each column, on top of the live base. This is what the flush
+        // WOULD produce for our ops, so the verdict is exact for our writes
+        // without the flush boundary. The concurrent-lane race band is
+        // unchanged (the live base reads the same races as the gate lane).
+        // The rescan probes ov-first (our writes) then the snapshot (the
+        // pre-deco world) — the flushed + concurrent blocks between them
+        // ride the same race band as the live-region gate lane.
+        if !self.no_snap && !self.no_hm {
+            let mut pending: Vec<(i32, i32, i32, u8)> = Vec::new();
+            for ((x, z), ys) in self.ov_cols.borrow().iter() {
+                for y in ys.iter() {
+                    let Some(st) = (self.ov.borrow().get(&(*x, *y, *z))).cloned() else {
+                        continue;
+                    };
+                    let Some(f) = (self.st_flags)(&st) else {
+                        continue;
+                    };
+                    pending.push((*x, *y, *z, f));
+                }
+            }
+            // op-production order is per-write; the raise direction is
+            // order-insensitive for a single map, and rescan correctness is
+            // preserved because the probe resolves ov-first.
+            for (x, y, z, f) in pending {
+                let idx = ((z & 15) as usize) * 16 + (x & 15) as usize;
+                let Some(first) = heights[idx] else {
+                    continue;
+                };
+                // u8 st_flags: bit0 = IS_AIR, bit1 = BLOCKS_MOTION (the same
+                // word hm_update uses for the WS/OF maps). MB predicate =
+                // motion | fluid; the u8 word has no fluid bit — a pure
+                // fluid write (waterlogged air) rides the race band, every
+                // solid/leaf/motion write is exact.
+                let opaque_mb = f & 2 != 0;
+                // vanilla raise: counting write at/above the top
+                if opaque_mb {
+                    if y >= first {
+                        heights[idx] = Some(y + 1);
+                    }
+                } else if first - 1 == y {
+                    // non-counting write landed exactly at top-1: rescan down
+                    let min_y = self.inner.min_y();
+                    let mut yy = y - 1;
+                    let mut settled = false;
+                    while yy >= min_y {
+                        match self.col_flags_at(x, yy, z) {
+                            Some(cf) => {
+                                if cf & 3 != 0 {
+                                    heights[idx] = Some(yy + 1);
+                                    settled = true;
+                                    break;
+                                }
+                                yy -= 1;
+                            }
+                            // unsnapshotted space: keep the base value
+                            None => break,
+                        }
+                    }
+                    let _ = settled;
+                }
+            }
+        }
         // intra-pass write shadow: the ICE/SNOW verdicts of THIS pass must be
         // visible to later reads (vanilla setBlock is live) without touching
         // the real overlay — the emit loop applies the writes at op
