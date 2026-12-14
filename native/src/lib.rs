@@ -49,6 +49,10 @@ pub mod surface263;
 pub mod bridge_deco;
 pub mod cplugin;
 pub mod ffi;
+/// cont-201: the self-written SIGPROF CPU sampler (STATUS cont-200 NEXT #1) —
+/// the ore candidate-path attribution tool. DEFAULT OFF (CRUS_PROF=1);
+/// diagnostic-only, zero parity surface.
+pub mod prof;
 
 include!(concat!(env!("OUT_DIR"), "/assets_manifest.rs"));
 

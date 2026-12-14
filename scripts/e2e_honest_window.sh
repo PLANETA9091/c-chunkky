@@ -3,8 +3,8 @@
 # DRAIN fully (stable fill count + forceload release + settle), then reset,
 # arm the honest window, forceload the measured 12x12 and snapshot stats.
 set -uo pipefail
-REPO=/home/z/my-project/c-faster
-SRV="${SRV_DIR:-/home/z/my-project/server263}"
+REPO=/home/z/my-project/repos/c-chunkky
+SRV="${SRV_DIR:-/home/z/my-project/repos/c-chunkky/server263}"
 JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 $REPO/harness/rcon.py localhost 25576 crussty"
 W0X="${W0X:-3000}"; W0Z="${W0Z:-3000}"
@@ -100,6 +100,8 @@ echo $! > fifo.pid
 # setsid BREAK the prefix — every CRUS_* var silently vanishes from the java
 # env (the diag/mini legs after the first TSL edit ran takeover-less legacy
 # terrain; their walls are INVALID as legs). Keep this block contiguous.
+# cont-201 NOTE: CPROF/CPROF_OUT ride the env block below (SIGPROF sampler;
+# a comment line INSIDE the block breaks the prefix — keep the block clean).
 JVM_FLAGS_ADD="${JVM_FLAGS_ADD:--XX:AOTCache=/home/z/my-project/tools/paper263_m193.aot -XX:TieredStopAtLevel=1}"
 CRUS_NATIVE_CARVERS=1 CRUS_CARVE_IN_FILL=1 CRUS_NATIVE_DECO=1 CRUS_BIOME_GRID=1 \
 CRUS_PROFILE="${PROF:-1}" CRUS_FILL_THREADS="${FT:-1}" CRUS_COL_CACHE="${CC:-}" \
@@ -136,6 +138,7 @@ CRUS_PROV_RESOLVE="${PR:-}" \
 CRUS_WAVES_PUMP="${PUMP:-}" \
 CRUS_DIRECT_MAX="${DM:-1600}" \
 CRUS_PACK="${PACK:-}" \
+CRUS_PROF="${CPROF:-}" CRUS_PROF_OUT="${CPROF_OUT:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid

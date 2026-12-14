@@ -50,12 +50,12 @@ pub struct DecoCtx {
     /// quarts repeat 4-9x across a window (biof was 29 pct of the ore-run
     /// cost, mostly misses paying the ensure/loader).
     pub biof_memo:
-        std::cell::RefCell<HashMap<(i32, i32, i32, u32), bool>>,
+        std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>>,
     /// (x, z) -> ys of the chunk overlay entries in that column — the EnvScan
     /// column fastpath's window probe (maintained by write_overlay / the
     /// ops-dropped removal; cleared with chunk_ov)
     pub chunk_ov_cols:
-        std::cell::RefCell<HashMap<(i32, i32), Vec<i32>>>,
+        std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
     /// lazy 3x3 region section snapshot (perf pass — no per-query JNI)
     pub chunk_snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
     /// WG heightmap snapshots per region chunk: (cx, cz) -> 512 i32 (WS_WG+OF_WG,
@@ -66,7 +66,7 @@ pub struct DecoCtx {
     /// RefCell allows in-place vanilla Heightmap.update bookkeeping on the
     /// overlay writes (update-on-write keeps later height() reads exact).
     pub chunk_hms:
-        std::cell::RefCell<HashMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>>,
+        std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>>,
     /// BiomeManager.obfuscateSeed(world seed) — the biome zoom fiddle seed
     pub chunk_zoom_seed: std::cell::Cell<i64>,
     /// S1 sub-batch (cont139): ops of a feature that overflowed the pinned ops
@@ -281,9 +281,9 @@ pub fn build_deco_ctx_src(
         chunk_ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
             std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
         )),
-        chunk_ov_cols: std::cell::RefCell::new(HashMap::new()),
+        chunk_ov_cols: std::cell::RefCell::new(Default::default()),
         chunk_snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -1024, 26)),
-        chunk_hms: std::cell::RefCell::new(HashMap::new()),
+        chunk_hms: std::cell::RefCell::new(Default::default()),
         chunk_zoom_seed: std::cell::Cell::new(0),
         batch_carry: std::cell::RefCell::new(Vec::new()),
     })
@@ -726,6 +726,10 @@ pub fn run_batch_core(
         r += 1;
         progress.set((completed, written));
     }
+
+    // cont-201: SIGPROF sampler ring watch — flush the raw-sample tail when
+    // the ring is half full (no-op unless CRUS_PROF=1; zero parity surface).
+    crate::prof::maybe_flush("batch");
 
     BatchResult {
         completed,

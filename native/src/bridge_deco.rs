@@ -1352,8 +1352,8 @@ impl BridgeDeco {
         // (build_deco_ctx) — pinned here.
         let t_expand = std::time::Instant::now();
         let chunk_ov: RefCell<OvMap> = Default::default();
-        let chunk_ov_cols: RefCell<HashMap<(i32, i32), Vec<i32>>> = Default::default();
-        let biof_memo_local: RefCell<HashMap<(i32, i32, i32, u32), bool>> = Default::default();
+        let chunk_ov_cols: RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> = Default::default();
+        let biof_memo_local: RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>> = Default::default();
         let chunk_snap = RefCell::new(crate::features_snap::SnapRegion::new(
             cx,
             cz,
@@ -1361,7 +1361,7 @@ impl BridgeDeco {
             26,
         ));
         let chunk_hms: RefCell<
-            HashMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>,
+            crate::features_snap::CoordMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>,
         > = Default::default();
 
         // ---- the deterministic terrain level ------------------------------
@@ -1592,7 +1592,7 @@ pub struct BridgeLevel<'a> {
     terr: &'a [std::sync::Arc<[u16; OUT_LEN]>],
     registry: &'a [String],
     ov: &'a RefCell<OvMap>,
-    ov_cols: &'a RefCell<HashMap<(i32, i32), Vec<i32>>>,
+    ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
     bd: Option<&'a BridgeDeco>,
 }
 
@@ -1606,7 +1606,7 @@ impl<'a> BridgeLevel<'a> {
         terr: &'a [std::sync::Arc<[u16; OUT_LEN]>],
         registry: &'a [String],
         ov: &'a RefCell<OvMap>,
-        ov_cols: &'a RefCell<HashMap<(i32, i32), Vec<i32>>>,
+        ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
         bd: Option<&'a BridgeDeco>,
     ) -> Self {
         BridgeLevel { min_y, max_y, cx, cz, terr, registry, ov, ov_cols, bd }
@@ -2005,6 +2005,7 @@ pub fn build_snap_section(
         bio_pal,
         bio_raw,
         air_state: std::cell::Cell::new(0),
+        cell_flags: std::sync::OnceLock::new(),
     }
 }
 

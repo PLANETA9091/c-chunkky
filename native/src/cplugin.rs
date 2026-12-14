@@ -144,6 +144,9 @@ pub unsafe extern "C" fn cplugin_init(
     options: *const c_char,
 ) -> i32 {
     cplug_sdk::init(api, vm);
+    // cont-201: the SIGPROF CPU sampler rides the module-load path (DEFAULT
+    // OFF — installs only under CRUS_PROF=1; zero parity surface).
+    crate::prof::maybe_install();
 
     let opts = if options.is_null() {
         String::new()

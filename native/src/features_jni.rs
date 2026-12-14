@@ -1449,11 +1449,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
     // setBlock is live) AND the point queries must not upcall per query —
     // the snapshot serves them natively (flags computed in Java).
     let ov: &std::cell::RefCell<crate::features_snap::OvMap> = &d.chunk_ov;
-    let ov_cols: &std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>> =
+    let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
-        std::collections::HashMap<
+        crate::features_snap::CoordMap<
             (i32, i32),
             Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
         >,
@@ -1677,6 +1677,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     if n_runs <= 0 || start_run < 0 || start_run >= n_runs {
         return -1;
     }
+    // cont-201: the SIGPROF CPU sampler installs at the first deco batch —
+    // this is the JNI lane every deco run (ore included) rides. DEFAULT OFF
+    // (CRUS_PROF=1); idempotent; zero parity surface.
+    crate::prof::maybe_install();
     let tbl = *env;
     let b_t0 = b_now();
     // cont-175: the sessions lock is held ONLY to resolve the ctx pointer —
@@ -1748,11 +1752,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // section reloads can happen inside a batch: delegates/freezes are
     // boundaries and the live region is frozen while ops are pending).
     let ov: &std::cell::RefCell<crate::features_snap::OvMap> = &d.chunk_ov;
-    let ov_cols: &std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>> =
+    let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
-        std::collections::HashMap<
+        crate::features_snap::CoordMap<
             (i32, i32),
             Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
         >,
@@ -2091,11 +2095,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         return -1;
     };
     let ov: &std::cell::RefCell<crate::features_snap::OvMap> = &d.chunk_ov;
-    let ov_cols: &std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>> =
+    let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
-        std::collections::HashMap<
+        crate::features_snap::CoordMap<
             (i32, i32),
             Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
         >,

@@ -3635,7 +3635,7 @@ mod s1_batch_parity {
     /// decoDelegateMark).
     struct ChunkScope {
         ov: std::cell::RefCell<crate::features_snap::OvMap>,
-        ov_cols: std::cell::RefCell<HashMap<(i32, i32), Vec<i32>>>,
+        ov_cols: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         hms: std::cell::RefCell<
             HashMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>,
@@ -3648,7 +3648,7 @@ mod s1_batch_parity {
                 ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
                     std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
                 )),
-                ov_cols: std::cell::RefCell::new(HashMap::new()),
+                ov_cols: std::cell::RefCell::new(Default::default()),
                 snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -1024, 26)),
                 hms: std::cell::RefCell::new(HashMap::new()),
             }
@@ -3719,7 +3719,7 @@ mod s1_batch_parity {
         let mut max_n = 0usize;
         let (loader, hml, stf) = mock_closures();
         let biof_memo_local: std::cell::RefCell<
-            std::collections::HashMap<(i32, i32, i32, u32), bool>,
+            crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>,
         > = Default::default();
         for &(step, gid) in runs {
             let name = &plan.steps[step][gid];
@@ -3761,7 +3761,7 @@ mod s1_batch_parity {
         // stone mock — see the module comment)
         let (loader, hml, stf) = mock_closures();
         let biof_memo_local: std::cell::RefCell<
-            std::collections::HashMap<(i32, i32, i32, u32), bool>,
+            crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>,
         > = Default::default();
         let level = crate::features_snap::ChunkLevel::new(
             mock, &scope.ov, &scope.ov_cols, &scope.snap,

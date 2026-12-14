@@ -100,6 +100,18 @@ pub struct SnapSection {
     /// prune fires only when every neighbor's section PROVABLY has no air —
     /// the exact scan's answer would be false there).
     pub air_state: std::cell::Cell<u8>,
+    /// cont-201: lazily materialized per-CELL flag words ([u32; 4096], ONE
+    /// unpack pass per section). The first SIGPROF composition histogram put
+    /// snap_flag at 4.3% of native CPU — the per-query palette unpack (bits
+    /// decode inside with_snap) dominated every flag query. The array serves
+    /// ANY mask in one indexed load with NO decode. Layout: low u16 = the
+    /// same pal[v].1 word the per-query path read (bit 15 COLLISION_FULL
+    /// stays intact — it rides the low half); high u16 = 0xFFFF iff the cell
+    /// decoded (unpack OK) AND its palette entry exists — the exact None
+    /// cases of the per-query path (missing section/stale epoch are handled
+    /// by with_snap_idx above this layer). Sections are borrowed shared —
+    /// OnceLock, rebuilt on reload (fresh section object).
+    pub cell_flags: std::sync::OnceLock<std::boxed::Box<[u32; 4096]>>,
 }
 
 impl SnapSection {
@@ -473,6 +485,7 @@ pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
         bio_pal,
         bio_raw,
         air_state: std::cell::Cell::new(0),
+        cell_flags: std::sync::OnceLock::new(),
     })
 }
 
@@ -505,7 +518,81 @@ impl std::hash::Hasher for OvHasher {
     fn write_i32(&mut self, v: i32) {
         self.0 = (self.0 ^ ((v as u64).wrapping_mul(0x9E3779B97F4A7C15))).rotate_left(29);
     }
+    // cont-201: the same multiply-xor mix for the other int widths — the hot
+    // memos key on (i32,i32,i32,u32) / (usize,u16) tuples; the std default
+    // impls would forward every field to write() (SipHash cost again).
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.write_i32(v as i32);
+    }
+    #[inline]
+    fn write_u16(&mut self, v: u16) {
+        self.write_i32(v as i32);
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.write_i32(v as i32);
+    }
+    #[inline]
+    fn write_i16(&mut self, v: i16) {
+        self.write_i32(v as i32);
+    }
+    #[inline]
+    fn write_i8(&mut self, v: i8) {
+        self.write_i32(v as i32);
+    }
+    #[inline]
+    fn write_i64(&mut self, v: i64) {
+        self.0 = (self.0
+            ^ ((v as u64).wrapping_mul(0x9E3779B97F4A7C15))
+            ^ ((v as u64) >> 32).wrapping_mul(0xC2B2AE3D27D4EB4F))
+            .rotate_left(29);
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.write_i64(v as i64);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.write_i64(v as i64);
+    }
+    #[inline]
+    fn write_isize(&mut self, v: isize) {
+        self.write_i64(v as i64);
+    }
 }
+
+/// cont-201: FNV-1a for the str-keyed intern maps — std's RandomState is
+/// per-process-seeded SipHash-1-3 (~30-40ns per probe); the interner only
+/// ever LOOKS UP (ids come from the dense Vec side), so the hash function
+/// choice is output-neutral (probe order cannot change a lookup result).
+pub struct StrHasher(u64);
+impl Default for StrHasher {
+    fn default() -> Self {
+        StrHasher(0xCBF29CE484222325) // FNV offset basis
+    }
+}
+impl std::hash::Hasher for StrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, b: &[u8]) {
+        let mut h = self.0;
+        for &byte in b {
+            h ^= byte as u64;
+            h = h.wrapping_mul(0x100000001B3);
+        }
+        self.0 = h;
+    }
+}
+
+/// cont-201: coordinate-keyed map with the fast multiply-xor hasher — the
+/// sampler showed the std SipHash memos at 14.1% of native CPU (biof_memo,
+/// biome_quart_ids, gate_hm, tag_memo, ov_cols are ALL lookup-only or
+/// documented order-insensitive; see each field's doc).
+pub type CoordMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<OvHasher>>;
 
 /// cont-116: OvMap with the fast coordinate hasher.
 pub type OvMap = std::collections::HashMap<(i32, i32, i32), String, std::hash::BuildHasherDefault<OvHasher>>;
@@ -586,8 +673,11 @@ impl GateGrid {
 // per-id bitset caches key on a dense u32 instead of String clones. Biome
 // sets are fixed at pack load; ids are assigned once under the write lock.
 static BIOME_INTERN: std::sync::LazyLock<
-    std::sync::RwLock<(std::collections::HashMap<Box<str>, u32>, Vec<Box<str>>)>,
-> = std::sync::LazyLock::new(|| std::sync::RwLock::new((Default::default(), Vec::new())));
+    std::sync::RwLock<(
+        std::collections::HashMap<Box<str>, u32, std::hash::BuildHasherDefault<StrHasher>>,
+        Vec<Box<str>>,
+    ),
+>> = std::sync::LazyLock::new(|| std::sync::RwLock::new((Default::default(), Vec::new())));
 
 pub fn biome_intern(name: &str) -> u32 {
     if let Ok(m) = BIOME_INTERN.read() {
@@ -617,7 +707,7 @@ pub struct ChunkLevel<'a> {
     /// (x, z) -> ys of the chunk overlay entries in that column (the
     /// EnvScan column fastpath's window probe — maintained by write_overlay,
     /// pruned by the ops-dropped removal, cleared with the overlay)
-    ov_cols: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>>,
+    ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
     snap: &'a std::cell::RefCell<SnapRegion>,
     /// bridge fallback loader for missing sections
     loader: &'a dyn Fn(i32, i32, i32) -> Option<SnapSection>,
@@ -639,19 +729,19 @@ pub struct ChunkLevel<'a> {
     /// of (quart, uid, zoom seed), biomes never change within a world, so
     /// ctx-lifetime reuse is bit-identical while border quarts repeat 4-9x
     /// across a window.
-    biof_memo: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
+    biof_memo: &'a std::cell::RefCell<CoordMap<(i32, i32, i32, u32), bool>>,
     /// cont-200 BIOF-ID: quart -> interned biome id (the zoom result per
     /// quart; biomes frozen pre-gen so entries never invalidate). Replaces
     /// the (quart x uid) verdict memo: the verdict collapses to a bitset
     /// test on the per-biome uid table (same source of truth as the legacy
     /// slow path). Keys are absolute quarts; the level lives one fill.
-    biome_quart_ids: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), u32>>,
+    biome_quart_ids: std::cell::RefCell<CoordMap<(i32, i32, i32), u32>>,
     /// cont-200 BIOF-ID: interned biome id -> (epoch, len, fp, uid bitset) —
     /// the biome_uid_bits table keyed by id (no String map probe on the hot
     /// path). Epoch/fingerprint stamps invalidate exactly like the shared
     /// BIOME_UID_SETS table does.
     biome_bits_cache:
-        std::cell::RefCell<std::collections::HashMap<u32, (u64, usize, u64, std::sync::Arc<Vec<u64>>)>>,
+        std::cell::RefCell<CoordMap<u32, (u64, usize, u64, std::sync::Arc<Vec<u64>>)>>,
     /// cont-198 freeze v3: the staged verdicts from the inline pre-probe
     /// (run_batch_core stages the pass before running the freeze mid-batch;
     /// the real run consumes the staged verdicts — zero double compute).
@@ -703,7 +793,7 @@ pub struct ChunkLevel<'a> {
     /// pre-cache chain by construction. Owned (not borrowed): ChunkLevel is
     /// built fresh per fill/run, so the cache scope dies with the level —
     /// no cross-fill staleness.
-    gate_hm: std::cell::RefCell<std::collections::HashMap<(i32, i32), i32>>,
+    gate_hm: std::cell::RefCell<CoordMap<(i32, i32), i32>>,
     /// cont-184: per-fill Arc cache for the WG handshake Vecs. The miss path
     /// (hm_loader) cost ~2.6us under load: the shared hms LRU mutex (contended
     /// across lanes) + a 2KB clone + Arc/Mutex alloc — and the ore gate makes
@@ -716,7 +806,7 @@ pub struct ChunkLevel<'a> {
     /// (the mutation lives: vanilla live-map semantics) — and in BOTH cases
     /// the cached Arc here is exactly the value the pre-cache chain served.
     gate_hm_arc: std::cell::RefCell<
-        std::collections::HashMap<(i32, i32), std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
+        CoordMap<(i32, i32), std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
     >,
     /// cont-184: the per-fill height grid (built on the ~32nd gate) — None
     /// until then (sparse-gate fills never pay the build).
@@ -735,7 +825,7 @@ pub struct ChunkLevel<'a> {
     /// cell, ~35K+ candidates/chunk) answers with one short str compare +
     /// one int-keyed map get instead of the registry Mutex + string-hash +
     /// member-set scan.
-    tag_memo: std::cell::RefCell<Vec<(String, HashMap<(usize, u16), bool>)>>,
+    tag_memo: std::cell::RefCell<Vec<(String, CoordMap<(usize, u16), bool>)>>,
 }
 
 impl<'a> ChunkLevel<'a> {
@@ -755,7 +845,7 @@ impl<'a> ChunkLevel<'a> {
     pub fn new(
         inner: &'a dyn DecoLevelExt,
         ov: &'a std::cell::RefCell<OvMap>,
-        ov_cols: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>>,
+        ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
         snap: &'a std::cell::RefCell<SnapRegion>,
         loader: &'a dyn Fn(i32, i32, i32) -> Option<SnapSection>,
         hm_loader: &'a dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
@@ -763,7 +853,7 @@ impl<'a> ChunkLevel<'a> {
         zoom_seed: i64,
         st_flags: &'a dyn Fn(&str) -> Option<u8>,
         frozen_loader: bool,
-        biof_memo: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
+        biof_memo: &'a std::cell::RefCell<CoordMap<(i32, i32, i32, u32), bool>>,
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
@@ -834,7 +924,7 @@ impl<'a> ChunkLevel<'a> {
                 return;
             }
         }
-        let mut m = HashMap::new();
+        let mut m: CoordMap<(usize, u16), bool> = Default::default();
         m.insert(key, answer);
         memo.push((tag.to_string(), m));
     }
@@ -1122,6 +1212,25 @@ impl<'a> ChunkLevel<'a> {
         z: i32,
         f: impl Fn(&SnapSection, usize) -> Option<T>,
     ) -> Option<T> {
+        self.with_snap_idx(x, y, z, |sec, idx| {
+            let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
+            f(sec, v)
+        })
+    }
+
+    /// cont-201: the section-resolution HALF of with_snap — hands the closure
+    /// the CELL INDEX (0..4096) instead of the decoded palette value. Flag
+    /// queries (snap_flag) read the prebuilt cell_flags array directly and
+    /// skip the per-query unpack entirely; value queries (names, states)
+    /// keep the decode via with_snap above.
+    #[inline]
+    fn with_snap_idx<T>(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        f: impl Fn(&SnapSection, usize) -> Option<T>,
+    ) -> Option<T> {
         if self.no_snap {
             return None;
         }
@@ -1136,8 +1245,7 @@ impl<'a> ChunkLevel<'a> {
                         let idx = ((y & 15) as usize) << 8
                             | ((z & 15) as usize) << 4
                             | (x & 15) as usize;
-                        let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
-                        return f(sec, v);
+                        return f(sec, idx);
                     }
                 }
             }
@@ -1152,16 +1260,40 @@ impl<'a> ChunkLevel<'a> {
         }
         let idx =
             ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
-        let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
-        f(sec, v)
+        f(sec, idx)
     }
 
     /// flag-only cell query (no name fetch — the old flag() decoded the
     /// palette name it never used)
+    ///
+    /// cont-201: serves from the lazily-built per-CELL flag array (ONE unpack
+    /// pass per section) with NO per-query decode — the SIGPROF histogram
+    /// showed the per-query palette unpack at 4.3% of native CPU. Exact
+    /// semantics: the low half holds the same pal[v].1 word the per-query
+    /// path read (bit 15 COLLISION_FULL rides the low half — every mask is
+    /// < 1<<15 within the low u16 only when valid; see below); the valid half
+    /// reproduces the per-query None cases (unpack miss / palette-entry miss);
+    /// missing/stale sections stay None via with_snap_idx.
     #[inline]
     fn snap_flag(&self, x: i32, y: i32, z: i32, mask: u16) -> Option<bool> {
-        self.with_snap(x, y, z, |sec, v| {
-            Some(sec.pal.get(v)?.1 & mask != 0)
+        self.with_snap_idx(x, y, z, |sec, idx| {
+            let fl = sec.cell_flags.get_or_init(|| {
+                let mut a = std::boxed::Box::new([0u32; 4096]);
+                for i in 0..4096usize {
+                    if let Some(v) = unpack(&sec.bits, &sec.raw, i) {
+                        if let Some(&(_, f)) = sec.pal.get(v as usize) {
+                            // low u16 = the palette flag word, high u16 = valid
+                            a[i] = (f as u32) | 0xFFFF_0000;
+                        }
+                    }
+                }
+                a
+            });
+            let w = fl[idx];
+            if w >> 16 == 0 {
+                return None;
+            }
+            Some((w as u16) & mask != 0)
         })
     }
 }

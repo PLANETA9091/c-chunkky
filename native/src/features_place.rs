@@ -5180,16 +5180,17 @@ mod tests {
             bio_pal: vec![0],
             bio_raw: vec![],
             air_state: std::cell::Cell::new(0),
+            cell_flags: std::sync::OnceLock::new(),
         }
     }
 
     /// Synthetic snapshot env: 3x3 region around chunk (0,0), y -64..320.
     struct H7Env {
         ov: std::cell::RefCell<crate::features_snap::OvMap>,
-        ov_cols: std::cell::RefCell<std::collections::HashMap<(i32, i32), Vec<i32>>>,
+        ov_cols: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         uid: Vec<String>,
-        biof: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
+        biof: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>>,
     }
 
     fn h7_env() -> H7Env {
@@ -5197,7 +5198,7 @@ mod tests {
             ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
                 std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
             )),
-            ov_cols: std::cell::RefCell::new(std::collections::HashMap::new()),
+            ov_cols: std::cell::RefCell::new(Default::default()),
             snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -4, 24)),
             uid: Vec::new(),
             biof: Default::default(),
