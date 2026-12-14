@@ -11270,3 +11270,23 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   против новых классов). XPOOL=8: OOM (Killed 137). Оба REJECT.
 - УРОК: bioft-замер OT=1 (Instant::now ×0.5M) завышал cost — реальный
   срез run −771ms lane, не −2.3s.
+
+### cont-200b (продолжение): gen4 AOT ПРИНЯТ (-9.6%: 9.36 vs 10.35), XPOOL6 нейтрал, per-run dt-атрибуция (run-top был even-split артефактом)
+
+- GEN4 DEPLOY (TSL=1 + gen4.aot против cont-200 классов): 9.63/9.09
+  (mean 9.36) vs ARCH 10.22/10.47 (mean 10.35) = **−0.99 ms/ch, обе пары
+  впереди — ПРИНЯТО**. Бут 24→21s. Кумулятив сессии: BASE 11.03 → 9.36
+  = −15.1%.
+- XPOOL=6: 9.71 — НЕЙТРАЛ (пул ctx не биндер; acq-ожидание = зависимостная
+  природа). XPOOL=8 OOM ранее. Канон XPOOL=4.
+- RUN-TOP АРТЕФАКТ НАЙДЕН: RUN_BY_NAME делит wall батча ПОРОВНУ на раны
+  (DecoDriver: var26/var35) — одинаковые totals у разных фич = averaging
+  артефакт, не квантизация. Нативные per-run dt (clock в run_batch_core)
+  не возвращались в Java. ФИКС: per_run_out теперь пары (n, dt_us) —
+  native features_master/features_jni + Java DecoDriver (PER_RUN_BUF ×2,
+  RUN_BY_NAME.merge от нативного dt). Diagnostic-only (парити-нейтрально).
+  Goldens 116/116 ✓.
+- HARD FLOOR модель (fast, 2 ядра): gen CPU 8.06 CPU-s → 4.03s = 7.0 ms/ch
+  при 100% утил; сейчас 9.09-9.63 (утил 73%). До 5.0: контент −30% +
+  утил ≥96%. Очередь срезов: snap-sec native (0.4-0.6 CPU-s), per-run
+  content (атлас после dt-атрибутации), LIGHT-хвост 527ms.

@@ -2070,7 +2070,7 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
         // same resolutions, memoized).
         static APPLY_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let dbg = *APPLY_DBG.get_or_init(|| std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1"));
-        let mut rot_cache: std::collections::HashMap<(u32, u8), Option<u32>> = Default::default();
+        let mut rot_cache: std::collections::HashMap<(u16, u8), Option<u16>> = Default::default();
         if dbg {
             let deep: Vec<(i32, u16)> = ops
                 .iter()

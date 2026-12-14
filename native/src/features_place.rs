@@ -2729,7 +2729,15 @@ pub mod ore_prof {
     pub const S_BIOF: usize = 12;
     /// cont-186: biome_has_feature stage wall (diag-gated, add_time).
     pub const S_BIOFT: usize = 13;
-    static CALLS: [AtomicU64; 14] = [
+    /// cont-200b: the vein box triple-loop wall (the uninstrumented bulk —
+    /// tag/nodes/hm/air/cverd cover ~1 pct of orebody, the rest lives here)
+    pub const S_BOXW: usize = 14;
+    /// cont-200b: the candidate path wall (bitset -> rel/writable ->
+    /// verdicts -> rule tests -> emit)
+    pub const S_CANDW: usize = 15;
+    static CALLS: [AtomicU64; 16] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
@@ -2749,7 +2757,9 @@ pub mod ore_prof {
     /// NEXT: call counts alone could not attribute the ~9 ms ore block; the
     /// timer pair is accepted under the diag gate — ~845 calls/fill x ~40ns
     /// is <4% of the measured stage, and only relative shares are read).
-    static TIMES: [AtomicU64; 14] = [
+    static TIMES: [AtomicU64; 16] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
         AtomicU64::new(0),
@@ -2858,7 +2868,7 @@ pub mod ore_prof {
     /// (tag, nodes, height-gate, air, cell-verdicts, gate-max-queries,
     /// ore-wall, plan-build, grid-builds, grid-copies, -, classify-build)
     /// accumulated stage ns.
-    pub fn drain_times() -> [u64; 14] {
+    pub fn drain_times() -> [u64; 16] {
         [
             TIMES[0].swap(0, Ordering::Relaxed),
             TIMES[1].swap(0, Ordering::Relaxed),
@@ -2874,6 +2884,8 @@ pub mod ore_prof {
             TIMES[11].swap(0, Ordering::Relaxed),
             TIMES[12].swap(0, Ordering::Relaxed),
             TIMES[13].swap(0, Ordering::Relaxed),
+            TIMES[14].swap(0, Ordering::Relaxed),
+            TIMES[15].swap(0, Ordering::Relaxed),
         ]
     }
 
@@ -2901,7 +2913,7 @@ pub mod ore_prof {
         if timing_on() {
             let t0 = std::time::Instant::now();
             let r = f();
-            WALL[slot].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            WALL[slot].fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             r
         } else {
             measure(slot, f)
@@ -3139,6 +3151,14 @@ fn place_ore(
     // HashSet keyed by absolute coords DEDUPED aliased cells as distinct —
     // the last vanilla-divergent corner of the ore path (plus: no hashing).
     let mut tested: Vec<u64> = vec![0u64; ((width * height * width) as usize + 63) / 64];
+    // cont-200b: the box triple loop is the uninstrumented bulk of orebody
+    // (tag/nodes/hm/air/cverd cover ~1 pct) — gate-paired wall + iteration
+    // count so the next diag leg can split box-iteration vs candidate path.
+    let t_boxw = if crate::features_place::ore_prof::diag_on() {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
     for (px, py, pz, rad) in &pts {
         let rad = *rad;
         if rad < 0.0 {
@@ -3163,7 +3183,31 @@ fn place_ore(
                 if !(dx * dx + dy * dy < 1.0) {
                     continue;
                 }
-                for iz in bz_lo..=bz_hi {
+                // cont-200c ROW-RANGE SKIP: the vanilla dz test
+                // (dx²+dy²+dz² < 1) passes => the exact sum < 1 (rounding is
+                // monotonic: fl(s) < 1 => s < 1) => |dz| < sqrt(1−dxy) => the
+                // passing iz cells form ONE contiguous range around pz−0.5.
+                // Compute that range in f64 (the fl(sqrt/hw error is ~ulp,
+                // 9 orders below the 0.5-cell grid) and EXPAND it by ±1 cell
+                // so every rounding corner stays inside; the kept cells still
+                // run the EXACT vanilla test below. Parity by construction.
+                // Kill-switch CRUS_ORE_ROWSKIP=0 = the vanilla full box.
+                let dxy = dx * dx + dy * dy;
+                static ROWSKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                let rowskip = *ROWSKIP.get_or_init(|| {
+                    !std::env::var("CRUS_ORE_ROWSKIP").map_or(false, |v| v == "0")
+                });
+                let b = 1.0 - dxy;
+                let (row_lo, row_hi) = if b > 0.0 && rowskip {
+                    let hw = rad * b.sqrt();
+                    let zc = pz - 0.5;
+                    let lo = ((zc - hw).floor() as i32 - 1).max(bz_lo);
+                    let hi = ((zc + hw).ceil() as i32 + 1).min(bz_hi);
+                    (lo, hi)
+                } else {
+                    (bz_lo, bz_hi)
+                };
+                for iz in row_lo..=row_hi {
                     let dz = (iz as f64 + 0.5 - pz) / rad;
                     if !(dx * dx + dy * dy + dz * dz < 1.0) || ctx.level.is_outside_build_height(iy) {
                         continue;
@@ -3260,6 +3304,10 @@ fn place_ore(
                 }
             }
         }
+    }
+    if let Some(t0) = t_boxw {
+        ore_prof::TIME_MUT(ore_prof::S_BOXW)
+            .fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
     true
 }

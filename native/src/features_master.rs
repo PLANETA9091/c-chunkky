@@ -625,8 +625,10 @@ pub fn run_batch_core(
     if !carry.is_empty() {
         let drained = serialize_ops(carry, out, written);
         written += drained;
-        if 0 < per_run_out.len() {
+        if 1 < per_run_out.len() {
+            // cont-200 per-run attribution: pairs (op-count, native dt_us)
             per_run_out[0] = drained as i32;
+            per_run_out[1] = 0;
         }
         per_run.push((drained, 0));
         carry.drain(..drained);
@@ -701,8 +703,10 @@ pub fn run_batch_core(
             written += n;
             per_run.push((n, dt));
             let k = completed;
-            if k < per_run_out.len() {
-                per_run_out[k] = n as i32;
+            if k * 2 + 1 < per_run_out.len() {
+                // cont-200 per-run attribution: (n, dt_us) pairs
+                per_run_out[k * 2] = n as i32;
+                per_run_out[k * 2 + 1] = (dt / 1000).min(i32::MAX as u64) as i32;
             }
             completed += 1;
             r += 1;
@@ -712,8 +716,10 @@ pub fn run_batch_core(
         }
         written += n;
         let k = completed;
-        if k < per_run_out.len() {
-            per_run_out[k] = n as i32;
+        if k * 2 + 1 < per_run_out.len() {
+            // cont-200 per-run attribution: (n, dt_us) pairs
+            per_run_out[k * 2] = n as i32;
+            per_run_out[k * 2 + 1] = (dt / 1000).min(i32::MAX as u64) as i32;
         }
         per_run.push((n, dt));
         completed += 1;

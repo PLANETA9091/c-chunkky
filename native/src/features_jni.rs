@@ -170,7 +170,7 @@ fn prof_chunk_tick() {
         // wgc/cverdb/biof wall — the per-run cut front needs the shared
         // engine's stage shares, not only the ore internals.
         crate::ffi::log_warn(&format!(
-            "[ore-prof t2] gateq={:.2} orebody={:.2} bplan={:.2} gridb={:.2} s9={:.2} wgc={:.2} cverdb={:.2} bioft={:.2}ms (stage wall/window, diag)",
+            "[ore-prof t2] gateq={:.2} orebody={:.2} bplan={:.2} gridb={:.2} s9={:.2} wgc={:.2} cverdb={:.2} bioft={:.2} boxw={:.2} itern={}ms (stage wall/window, diag)",
             ot[5] as f64 / 1e6,
             ot[6] as f64 / 1e6,
             ot[7] as f64 / 1e6,
@@ -179,6 +179,8 @@ fn prof_chunk_tick() {
             ot[10] as f64 / 1e6,
             ot[11] as f64 / 1e6,
             ot[13] as f64 / 1e6,
+            ot[14] as f64 / 1e6,
+            ot[15],
         ));
     }
     // top-10 features by accumulated native wall (window only)
@@ -1814,7 +1816,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // thread-local Rust vecs flushed with ONE SetIntArrayRegion each (no
     // pin, no GC-locker); the 256KB copy (~30us) is noise against the
     // multi-ms pin stalls it removes. The meta int[3] is a stack local.
-    let per_len = plen.min(run_pairs.len());
+    // cont-200 per-run attribution: the per_run array carries (n, dt_us)
+    // PAIRS now — 2 ints per run
+    let per_len = plen.min(run_pairs.len() * 2);
     // borrow discipline: the RefMut guard cannot cross the `with` boundary, so
     // the resize happens inside and the slices are rebuilt from the (stable,
     // thread-local, never-resized-mid-call) heap storage via raw parts. The
@@ -1908,7 +1912,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         env,
         per_run as jni_sys::jarray,
         0,
-        (res.completed as jint).min(per_len as jint),
+        ((res.completed as jint) * 2).min(per_len as jint),
         per_slice.as_ptr(),
     );
     let out_ints = (res.ops_written * 6).min(olen);

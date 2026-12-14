@@ -875,8 +875,9 @@ public final class DecoDriver extends BlockPopulator {
       long var16 = 0L;
       long var18 = 0L;
       int[] var20 = PER_RUN_BUF.get();
-      if (var20 == null || var20.length < var10) {
-         var20 = new int[Math.max(var10, 64)];
+      // cont-200 per-run attribution: 2 slots per run (op-count, native dt_us)
+      if (var20 == null || var20.length < var10 * 2) {
+         var20 = new int[Math.max(var10 * 2, 128)];
          PER_RUN_BUF.set(var20);
       }
 
@@ -923,9 +924,14 @@ public final class DecoDriver extends BlockPopulator {
                int var37 = var22 + var36;
                int var38 = var9[var37 * 2];
                int var39 = var9[var37 * 2 + 1];
-               int var40 = var34 ? var30 : var20[var36];
+               int var40 = var34 ? var30 : var20[var36 * 2];
+               // cont-200 per-run attribution: the NATIVE per-run wall
+               // (dt_us x 1000 = ns) instead of the batch-wall even split —
+               // the even split averaged identical totals over same-pattern
+               // features (run-top quantization artifact).
+               long varDT = var34 ? var26 / Math.max(var35, 1) : (long)var20[var36 * 2 + 1] * 1000L;
                DecoStats.FEATURES_TOTAL.incrementAndGet();
-               DecoStats.RUN_BY_NAME.merge(PLAN[var38][var39], new long[]{var35 > 0 ? var26 / var35 : 0L, 1L}, (var0, var1x) -> {
+               DecoStats.RUN_BY_NAME.merge(PLAN[var38][var39], new long[]{varDT, 1L}, (var0, var1x) -> {
                   var0[0] += var1x[0];
                   var0[1] += var1x[1];
                   return (long[])var0;
