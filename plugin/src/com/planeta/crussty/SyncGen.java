@@ -159,27 +159,62 @@ public final class SyncGen {
             boolean pump = !"0".equals(System.getenv("CRUS_WAVES_PUMP"));
             boolean pumpBroken = false;
             World pumpWorld = var0;
+            // cont-200 PUMP-CACHE: holder refs + monotonic per-chunk status
+            // bits cached across polls. Statuses never regress while the 4
+            // FORCED ticket layers stay armed (level 31 keeps holders alive),
+            // so each (chunk,status) resolve happens at most once and the
+            // counters become incremental — the poll loop drops from
+            // O(rect x statuses) reflection calls per poll to O(rect) holder
+            // lookups on the first poll + O(new completions) afterwards.
+            int pside = var3 + 3;
+            Object[] pHolder = new Object[pside * pside];
+            boolean[] pT = new boolean[pside * pside];
+            boolean[] pF = new boolean[pside * pside];
+            boolean[] pL = new boolean[pside * pside];
+            boolean[] pU = new boolean[pside * pside];
+            int[] pCnt = new int[4];
             while (System.currentTimeMillis() < deadline) {
-               int tC = 0;
-               int fC = 0;
-               int lC = 0;
-               int uC = 0;
                for (int gz = -1; gz <= var3 + 1; gz++) {
                   for (int gx = -1; gx <= var3 + 1; gx++) {
-                     Object h = var53.invoke(var52, var1 + gx, var2 + gz);
-                     if (h == null) continue;
-                     if (var55.invoke(h, var25[2]) != null) lC++;
+                     int pi = (gz + 1) * pside + (gx + 1);
+                     Object h = pHolder[pi];
+                     if (h == null) {
+                        try {
+                           h = var53.invoke(var52, var1 + gx, var2 + gz);
+                        } catch (Throwable varHH) {
+                           continue;
+                        }
+                        if (h == null) continue;
+                        pHolder[pi] = h;
+                     }
+                     if (!pL[pi]) {
+                        try {
+                           if (var55.invoke(h, var25[2]) != null) { pL[pi] = true; pCnt[2]++; }
+                        } catch (Throwable varHL) { pHolder[pi] = null; continue; }
+                     }
                      boolean inner = gz >= 0 && gz <= var3 && gx >= 0 && gx <= var3;
                      if (!inner) continue;
-                     if (var55.invoke(h, var25[0]) != null) tC++;
-                     if (var55.invoke(h, var25[1]) != null) fC++;
-                     if (var55.invoke(h, var25[3]) != null) uC++;
+                     if (!pT[pi]) {
+                        try {
+                           if (var55.invoke(h, var25[0]) != null) { pT[pi] = true; pCnt[0]++; }
+                        } catch (Throwable varHT) { pHolder[pi] = null; continue; }
+                     }
+                     if (!pF[pi]) {
+                        try {
+                           if (var55.invoke(h, var25[1]) != null) { pF[pi] = true; pCnt[1]++; }
+                        } catch (Throwable varHF) { pHolder[pi] = null; continue; }
+                     }
+                     if (!pU[pi]) {
+                        try {
+                           if (var55.invoke(h, var25[3]) != null) { pU[pi] = true; pCnt[3]++; }
+                        } catch (Throwable varHU) { pHolder[pi] = null; continue; }
+                     }
                   }
                }
-               ready[0] = tC;
-               ready[1] = fC;
-               ready[2] = lC;
-               ready[3] = uC;
+               ready[0] = pCnt[0];
+               ready[1] = pCnt[1];
+               ready[2] = pCnt[2];
+               ready[3] = pCnt[3];
                long nowN = System.nanoTime();
                for (int i = 0; i < 4; i++) {
                   if (!doneW[i] && ready[i] >= var27[i]) {
@@ -199,10 +234,11 @@ public final class SyncGen {
                         }
                         for (int zx = 0; zx <= var3; zx++) {
                            for (int zz = 0; zz <= var3; zz++) {
-                              if (sf != null) {
+                              int pi2 = (zx + 1) * pside + (zz + 1);
+                              if (sf != null && !pF[pi2]) {
                                  CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
                               }
-                              if (sl != null) {
+                              if (sl != null && !pL[pi2]) {
                                  CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
                               }
                            }

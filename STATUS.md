@@ -1,3 +1,71 @@
+## cont-200 В РАБОТЕ (2026-12-14): «много новых архитектур, максимально сильно» — RECOVERY #26 (рекцикл #27 снёс JDK25+rustlib), УЗЕЛ ПЕРЕМЕННЫЙ (бут 23s быстрый / 43-45s медленный режим — канон этого бокса 14.56-15.50 медленный, ~10.5 быстрый с diag-надбавкой), ARCH-BIOF (квант-рейтинг BiomeFilter: bioft 2.27s/window = 35% run-хвоста), PUMP-CACHE (java driver), apply rot-cache, сборка ABAB в полёте
+
+- **RECOVERY #26**: рекцикл снёс JDK 25 (tools/jdk-25.0.5.1+2), rustlib libcore
+  (rustup/toolchains/stable потерял libcore — E0463), cargo registry/src
+  (прецедент #19), eula.txt (её не было — «Failed to load eula.txt», бут
+  умирал). Восстановление: JDK Temurin 25.0.5.1+2 tarball (adoptium API ✓),
+  rustc **1.100.1** через rustup-init (dist-стабильный, тест hello ok),
+  registry/src rm+fetch, eula=true. Клон canon HEAD c06800c (cont-199).
+  Native release собран 9002656 байт (cont-199+STRUCT POOL dead code).
+- **УЗЕЛ ПЕРЕМЕННЫЙ**: boot 43s (leg1 15.50) / 45s (base2 14.56) / 23s
+  (diag 10.50 с RP/OT/DD-надбавкой) — k8s-узел отдаёт то медленные, то
+  быстрые ядра. Полоса cont-198 (9.27-9.94) на быстром режиме, ×1.55 на
+  медленном. ВСЕ вердикты сессии = ABAB-пары в одном режиме; медленные
+  ноги помечаются бут-временем. CPU-карта (diag, fast): workers 7.21 +
+  main 0.44 + C1 0.37 + GC 0.73 = 8.75 CPU-s из 12.5 ёмкости = **70% утил,
+  30% idle**; wall 6.05s ≈ deco-lane-work 13s ÷ 2 ядра (упаковка почти
+  идеальна на суммарном уровне) → срез lane-work конвертируется в wall ~1:2.
+- **ДИАГНОСТИКА (RP=1 OT=1, fast 10.50 с надбавкой)**: [ore-prof t2]
+  orebody=65-80ms/16ч (4.1-5.0 ms/ch = ~35% run 12.11!), в нём **bioft=53.7**
+  (67% orebody) = biome_has_feature (BiomeFilter) — 2.27s/window lane;
+  [run-prof] 203µs/run средний по 24474 END-ранам; cverd=6.8ms/44k cells
+  (дёшево, H7a работает); snap-sec 49506 × 8.2µs = 405ms; struct place
+  1970-3549ms lane (vanilla-мандат); DELEG 2067ms/156 (≈6740 ранов×203µs +
+  ~700ms Java-фича + граница — порт даёт ≤0.7s, PARK остаётся); acq 5157/676.
+- **ARCH-BIOF (cont-200, native)**: биом-вердикт = чистая функция (biome,
+  uid) → collapsing (quart×uid)-memo (300k-cap ПОЛНЫЕ clear-ы = thrash,
+  working set quart^3×uids >> cap) в: zoom (pure math) → quart→biome-id
+  grid (интернер u32) → per-biome uid bitset (тот же BIOME_UID_SETS
+  epoch/fp-stamped источник истины). Убраны: String-клон биома на каждый
+  miss, uncached CRUS_BIOMECHK env-read на каждый slow-вызов (тот же
+  паттерн, что cont-197b чинил у BRIDGE_DEBUG), String-key probe. Плюс
+  кэш-гейты: can_survive BRIDGE_DEBUG (9.4k survive-вызовов), freeze
+  NATIVE/DIAG. Goldens **116/116** ✓. Ожидание: −1.5-2 CPU-s → −0.8-1s wall.
+- **PUMP-CACHE (cont-200, java driver)**: waves2 burst-цикл = O(rect×4)
+  reflection на каждый poll (676 holders × getChunkHolder+getChunkIfPresent
+  ×~550 polls) → holder-ref кэш + monotonic status-биты (статусы не
+  регрессируют при вооружённых FORCED-тикетах) + инкрементальные счётчики +
+  pump-свип пропускает done-чанки (O(remaining)) + CoverStage.pumpChunk
+  кэширует scheduler (~1.5M reflection/окно → ~0). Парити-нейтрально по
+  построению (те же вызовы, меньше повторов).
+- **APPLY rot-cache (cont-200, native)**: FLAG_ROTATED set_prop+probe на
+  каждый op → локальный (state,axis)->id кэш на fill; APPLY_DBG env-read
+  закэширован (OnceLock).
+
+- **ВЕРДИКТЫ cont-200 (ABAB, канон SG=4 WN=23, честное окно)**:
+  (1) **ARCH-пакет (BIOF-ID + PUMP-CACHE + apply rot-cache + env-гейт-кэши)
+  = ПРИНЯТО**: BASE 11.06/10.99 (mean 11.03) vs ARCH 10.22/10.47 (mean
+  10.35) = **−0.68 ms/ch (−6.2%), впереди в обеих парах**; оба бута 23-24s
+  (один режим узла). run 12.11→10.97 (−771ms lane), freeze wall 95.5→16.2
+  (−83%), apply 1.16→0.96, acq 5157→3572, workers 7.21→6.94 CPU-s.
+  (2) **AOT gen3 (WN=31) + TSL=0 + WARM_ARM=2 = DEGENERATE/REJECT**: бут
+  не уложился в 240s, окно 45953ms = 79.78 ms/ch (×7.7), workers 58.9 CPU-s
+  — gen3-кэш НЕ валиден против пересобранных классов (class bytes сменились
+  → cache miss → полный C2-шторм в окне). TSL=1 остаётся каноном; AOT-линия
+  мертва без retrain ПОД ТЕКУЩИЕ классы.
+  (3) **XPOOL=8 = OOM REJECT** (Killed/137 — heap 2G, 8 ctx не влезают;
+  и на cont-197c был wall-нейтрал) — линия закрыта.
+- **ГЕН4 AOT ТРЕНИРОВКА (в полёте)**: AOTCacheOutput против cont-200
+  классов (полный тиринг, AOTClassLinking, WN=23 warm ARM=2), деплой-нога =
+  TSL=1 + gen4 (шторм мёртв, кэш даёт C2-качество hot-методам). Цель —
+  C1-налог (0.36-0.39 CPU-s) + C1-исполнение worker-кода.
+
+- **СЛЕДУЮЩИЕ АРХИТЕКТУРЫ В ОЧЕРЕДИ**: AOT gen3 (WN=31, 185MB, tools/
+  paper263_gen3.aot уцелел) + TSL=0 + WARM_ARM=2 (шторм-kill: на старом
+  боксе workers 6.93→5.52 CPU-s при живом шторме 2.14; gen3 глубже —
+  цель шторм≈0); XPOOL=8 на переменном узле; snap-sec native build
+  (49.5k upcalls × 8.2µs = 405ms + GC-давление byte[]).
+
 ## cont-199 В РАБОТЕ (2026-12-14): «5мс достигнута если архитектуру сменит… много новых архитектур, максимально сильно!» — RECOVERY #25 (рекцикл снёс c-faster+JDK25+paper.jar), база пере-валидирована **9.48 ms/ch** (band cont-198 ✓), свежая декомпозиция 9.48-стены, STRUCT-ABORT GONE (n=0 — FINDING #7 cont-179 закрыт pump-архитектурой), PR=2 deleg-port whitelist = REJECT (61 реальный дифф, wall-нейтрал), AOT-gen тренировка в полёте
 
 - **RECOVERY #25**: рекцикл снёс c-faster/, JDK 25, paper.jar. Восстановление:

@@ -11243,3 +11243,30 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   2-ядерном боксе пер-chunk работа должна жить в треде владельца региона.
 - **AOT gen3 (WN=31, 185.2MB, +1.4MB vs WN=23) деплой в полёте**:
   TSL=0 + WARM_ARM=2 — тест «глубже = шторм-методы в кэше?».
+
+### cont-200 (2026-12-14, sandbox #27): «много новых архитектур, максимально сильно» — RECOVERY #26, узел переменный (fast/slow), ARCH-BIOF-ID + PUMP-CACHE = −6.2% ABAB, AOT-gen3 DEGENERATE, XPOOL8 OOM, gen4-тренировка
+
+- RECOVERY #26: JDK25 tarball, rustc 1.100.1 (rustup-init), registry/src
+  refetch, eula=true (бут умирал!). Клон canon c06800c.
+- УЗЕЛ ПЕРЕМЕННЫЙ: бут 23-25s (fast) vs 43-45s (slow) — тот же код.
+  Медленные ноги 14.56-15.50, быстрые 10.2-11.1. Все вердикты = ABAB
+  в одном режиме (бут-время в метке).
+- ДИАГ: orebody = 35% run-хвоста, bioft (biome_has_feature) = 67% orebody;
+  per-run 203µs × 24.5k; snap-sec 49.5k × 8µs.
+- ARCH-BIOF-ID (native): (quart,uid)-memo (300k-cap full-clear thrash) →
+  zoom → quart→biome-id grid (интернер) → per-biome uid bitset (тот же
+  epoch/fp-источник). Убраны String-клон, uncached CRUS_BIOMECHK env-read
+  (каждый slow-вызов!), String-probe. Гейт-кэши: can_survive/freeze.
+  Goldens 116/116 ✓.
+- PUMP-CACHE (java): driver poll O(rect×4) reflection → holder-кэш +
+  monotonic status-биты + инкрементальные счётчики; pump-свип O(remaining);
+  pumpChunk scheduler-кэш (~1.5M reflection/окно → ~0).
+- APPLY rot-cache: FLAG_ROTATED set_prop+probe per-op → per-fill (state,
+  axis)→id кэш; APPLY_DBG OnceLock.
+- ВЕРДИКТ ABAB (fast, boot 23-24s): BASE 11.06/10.99 vs ARCH 10.22/10.47
+  = **−0.68 ms/ch, обе пары впереди — ПРИНЯТО**. run −771ms lane, freeze
+  wall −83%, acq −31%, workers −0.27 CPU-s.
+- AOT gen3+TSL=0: DEGENERATE (79.78, шторм 58.9 CPU-s — кэш невалиден
+  против новых классов). XPOOL=8: OOM (Killed 137). Оба REJECT.
+- УРОК: bioft-замер OT=1 (Instant::now ×0.5M) завышал cost — реальный
+  срез run −771ms lane, не −2.3s.

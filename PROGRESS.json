@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-14 (cont-199 WIP: RECOVERY #25 complete (canon HEAD 605e6754 restored, JDK25 tarball, paper.jar v3-API 222 sha-match, .so bit-size=cont198); base re-validated 9.48 ms/ch (band 9.27-9.94 ok); fresh 9.48 map: struct place 1.76s, DELEG 1527ms/156, run 10.25ms/ch, apply 1.05, workers 6.93 CPU-s @62% util; STRUCT-ABORT n=0 (FINDING #7 closed by pump); PR=2 cave_vines whitelist REJECT (61 real diffs, wall-neutral) -> PR=0 canon; AOT-gen training in flight (C2-quality machine code, zero in-window compile)",
+ "updated": "2026-12-14 cont-200 WIP: RECOVERY #26 (JDK25+rustc1.100.1+eula+registry); variable node (fast boot 23s / slow 43-45s); diag: bioft=67% of orebody=35% of run-tail; ARCH-BIOF-ID (quart->biome-id grid + per-biome uid bitset, interner, env-gate caches) + PUMP-CACHE (driver reflection ~1.5M->0) + apply rot-cache = ABAB ACCEPT -0.68 ms/ch (BASE 11.03 -> ARCH 10.35, fast regime, both pairs ahead); AOT gen3+TSL=0 DEGENERATE (cache invalid vs rebuilt classes, 79.78); XPOOL=8 OOM; gen4 AOTCacheOutput training in flight (cont-200 classes)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [

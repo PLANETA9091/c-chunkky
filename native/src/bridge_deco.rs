@@ -2062,7 +2062,15 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
                 ops.len()
             ));
         }
-        let dbg = std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1");
+        // cont-200: cached gate (was a raw env read per apply call) + a
+        // per-fill rotated-state cache — the FLAG_ROTATED rewrite did
+        // set_prop (String parse + rebuild) + a String-keyed id_map probe
+        // PER OP; rotated states repeat within a fill, so a local
+        // (state, axis) -> id cache removes the repeat work (parity-neutral:
+        // same resolutions, memoized).
+        static APPLY_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let dbg = *APPLY_DBG.get_or_init(|| std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1"));
+        let mut rot_cache: std::collections::HashMap<(u32, u8), Option<u32>> = Default::default();
         if dbg {
             let deep: Vec<(i32, u16)> = ops
                 .iter()
@@ -2131,13 +2139,15 @@ pub fn deco_tail(ctx: &mut crate::ffi::Ctx, cx: i32, cz: i32, out: &mut [u16; OU
             // rewrite (Java applies trySetValue(AXIS) from the flag bits)
             let mut id = bd.deco_id_of.get(op.state as usize).copied();
             if op.flags & crate::features_place::FLAG_ROTATED != 0 {
-                if let Some(s) = bd.shared.state.states.get(op.state as usize) {
-                    let axis = ["x", "y", "z"][((op.flags >> 2) & 3) as usize];
+                let ck = (op.state, ((op.flags >> 2) & 3) as u8);
+                id = *rot_cache.entry(ck).or_insert_with(|| {
+                    let Some(s) = bd.shared.state.states.get(op.state as usize) else {
+                        return None;
+                    };
+                    let axis = ["x", "y", "z"][ck.1 as usize];
                     let final_s = crate::features_tree::set_prop(s, "axis", axis);
-                    if let Some(&rid) = bd.id_map.get(&final_s) {
-                        id = Some(rid);
-                    }
-                }
+                    bd.id_map.get(&final_s).copied()
+                });
             }
             let Some(id) = id else {
                 if dbg && dbg_lines.len() < 24 {

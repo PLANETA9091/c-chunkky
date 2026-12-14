@@ -34,6 +34,11 @@ pub static BIOME_FULL: std::sync::LazyLock<std::sync::RwLock<HashMap<String, Vec
 /// overwrites the map, so a cached set could outlive its refs otherwise).
 pub static BIOME_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// cont-200: cached CRUS_BIOMECHK gate — the raw env read was on EVERY
+/// biome_has_feature_slow call (~0.2-0.5us x ~0.5M calls/window of pure
+/// environ-lock overhead).
+static BIOMECHK_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 /// cont-191: per-biome uid BITSET of placed features (BiomeFilter O(1) leg).
 /// The linear `refs.iter().any(|p| p == placed)` scan cost O(refs) string
 /// compares per memo MISS (284+ calls/chunk); the bitset turns the verdict
@@ -577,6 +582,35 @@ impl GateGrid {
     }
 }
 
+// cont-200 BIOF-ID: global biome-name interner — the quart->id grids and
+// per-id bitset caches key on a dense u32 instead of String clones. Biome
+// sets are fixed at pack load; ids are assigned once under the write lock.
+static BIOME_INTERN: std::sync::LazyLock<
+    std::sync::RwLock<(std::collections::HashMap<Box<str>, u32>, Vec<Box<str>>)>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new((Default::default(), Vec::new())));
+
+pub fn biome_intern(name: &str) -> u32 {
+    if let Ok(m) = BIOME_INTERN.read() {
+        if let Some(&id) = m.0.get(name) {
+            return id;
+        }
+    }
+    let mut w = BIOME_INTERN.write().expect("biome intern lock");
+    let next = w.1.len() as u32;
+    let id = *w.0.entry(name.into()).or_insert(next);
+    if id == next {
+        w.1.push(name.into());
+    }
+    id
+}
+
+pub fn biome_intern_name(id: u32) -> String {
+    let r = BIOME_INTERN.read().expect("biome intern lock");
+    r.1.get(id as usize)
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 pub struct ChunkLevel<'a> {
     inner: &'a dyn DecoLevelExt,
     ov: &'a std::cell::RefCell<OvMap>,
@@ -606,6 +640,18 @@ pub struct ChunkLevel<'a> {
     /// ctx-lifetime reuse is bit-identical while border quarts repeat 4-9x
     /// across a window.
     biof_memo: &'a std::cell::RefCell<std::collections::HashMap<(i32, i32, i32, u32), bool>>,
+    /// cont-200 BIOF-ID: quart -> interned biome id (the zoom result per
+    /// quart; biomes frozen pre-gen so entries never invalidate). Replaces
+    /// the (quart x uid) verdict memo: the verdict collapses to a bitset
+    /// test on the per-biome uid table (same source of truth as the legacy
+    /// slow path). Keys are absolute quarts; the level lives one fill.
+    biome_quart_ids: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), u32>>,
+    /// cont-200 BIOF-ID: interned biome id -> (epoch, len, fp, uid bitset) —
+    /// the biome_uid_bits table keyed by id (no String map probe on the hot
+    /// path). Epoch/fingerprint stamps invalidate exactly like the shared
+    /// BIOME_UID_SETS table does.
+    biome_bits_cache:
+        std::cell::RefCell<std::collections::HashMap<u32, (u64, usize, u64, std::sync::Arc<Vec<u64>>)>>,
     /// cont-198 freeze v3: the staged verdicts from the inline pre-probe
     /// (run_batch_core stages the pass before running the freeze mid-batch;
     /// the real run consumes the staged verdicts — zero double compute).
@@ -726,7 +772,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None) }
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None) }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -1309,52 +1355,28 @@ impl DecoLevel for ChunkLevel<'_> {
         } else {
             None
         };
-        // cont-186: quart + memo FIRST — the quart is pure math, so a memo
-        // hit skips the ensure (whose loader crossings for fresh y-band
-        // sections dominated the 822-calls-per-fill wall) AND the name read.
-        // Misses fall through to the exact legacy chain (ensure -> zoom ->
-        // BIOME_FULL), and only resolved-biome verdicts are remembered.
+        // cont-200 BIOF-ID: the verdict is a pure function of (biome, uid) —
+        // the old (quart x uid) memo thrashed its 300k cap with full-clears
+        // (window working set = quart^3 x uids >> cap) and every miss paid a
+        // String clone + a per-call CRUS_BIOMECHK environ read + a String-key
+        // bitset probe. Collapse: zoom (pure math) -> quart->biome-id grid ->
+        // per-biome uid bitset (the same epoch-stamped table biome_uid_bits
+        // builds; biomes are frozen so the id caches never invalidate).
+        // Verdicts bit-identical: same bitset test as the slow path.
         let r = match self.biome_zoom_quart(pos) {
-            Some((qx, qy, qz)) => {
-                let key = (qx, qy, qz, feature);
-                // NOTE: `.copied()` detaches the Option from the RefCell
-                // guard — an `if let` scrutinee temporary lives for the
-                // WHOLE if/else, and the miss branch borrow_muts the same
-                // map below (the fill-deco panic catch silences the whole
-                // tail otherwise — caught the hard way in cont-186).
-                let hit = self.biof_memo.borrow().get(&key).copied();
-                if let Some(v) = hit {
-                    v
-                } else {
-                    self.ensure(pos.x, pos.y, pos.z);
-                    let v = self.biome_has_feature_slow(pos, feature);
-                    // only the SNAPSHOT-resolved verdict is memoable; the
-                    // slow path falls back to inner.biome_has_feature when
-                    // the quart is unsnapshotted — those stay uncached
-                    let resolvable = self
-                        .snap
-                        .borrow()
-                        .biome_at_quart(qx, qy, qz)
-                        .is_some();
-                    if resolvable {
-                        let mut m = self.biof_memo.borrow_mut();
-                        // cont-197 shared-memo cap: 300k entries (~24MB) —
-                        // biomes never change so entries stay valid; the cap
-                        // only bounds memory. Full-clear (not LRU): the
-                        // window working set is ~quart^3 x uids and rebuilds
-                        // in one wave anyway.
-                        if m.len() >= 300_000 {
-                            m.clear();
-                        }
-                        m.insert(key, v);
+            Some((qx, qy, qz)) => match self.quart_biome_id(qx, qy, qz, pos) {
+                Some(id) => match self.biome_bits_by_id(id) {
+                    Some(bits) => {
+                        let u = feature as usize;
+                        bits.get(u / 64).is_some_and(|w| (w >> (u % 64)) & 1 != 0)
                     }
-                    v
-                }
-            }
-            None => {
-                self.ensure(pos.x, pos.y, pos.z);
-                self.biome_has_feature_slow(pos, feature)
-            }
+                    None => false,
+                },
+                // unresolvable quart (outside the snap grid even after ensure)
+                // -> the inner bridge chain, exactly like the legacy branch
+                None => self.inner.biome_has_feature(pos, feature),
+            },
+            None => self.biome_has_feature_slow(pos, feature),
         };
         if let Some(t0) = t0 {
             ore_prof::add_time(ore_prof::S_BIOFT, t0.elapsed().as_nanos() as u64);
@@ -1368,7 +1390,9 @@ impl DecoLevel for ChunkLevel<'_> {
         // an untabled override can never answer wrongly.
         if !self.no_snap {
             let raw = crate::features_survive::survive_native(state, pos, self);
-            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1") {
+            // cont-200: cached gate (was a raw env read per can_survive call)
+            static CS_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *CS_DBG.get_or_init(|| std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")) {
                 static DIAG_N7: std::sync::atomic::AtomicU32 =
                     std::sync::atomic::AtomicU32::new(0);
                 if DIAG_N7.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 30 {
@@ -1885,6 +1909,51 @@ static FREEZE_CLIMATES: std::sync::RwLock<Option<std::collections::HashMap<Strin
     std::sync::RwLock::new(None);
 
 impl<'a> ChunkLevel<'a> {
+    /// cont-200: interned biome id of the zoom quart (biomes frozen; the
+    /// id cache lives for the level = one fill, keys are absolute quarts).
+    /// Mirrors the legacy resolve order: quart from the snapshot containers,
+    /// ensure() on the unsnapshotted first touch, unresolvable -> None.
+    fn quart_biome_id(&self, qx: i32, qy: i32, qz: i32, pos: BlockPos) -> Option<u32> {
+        if let Some(&id) = self.biome_quart_ids.borrow().get(&(qx, qy, qz)) {
+            return Some(id);
+        }
+        let loaded = {
+            let s = self.snap.borrow();
+            s.biome_at_quart(qx, qy, qz).is_some()
+        };
+        if !loaded {
+            self.ensure(pos.x, pos.y, pos.z);
+        }
+        let name = {
+            let s = self.snap.borrow();
+            s.biome_at_quart(qx, qy, qz).map(|b| b.to_string())?
+        };
+        let id = biome_intern(&name);
+        self.biome_quart_ids.borrow_mut().insert((qx, qy, qz), id);
+        Some(id)
+    }
+
+    /// cont-200: uid bitset by interned biome id — the same (epoch, len, fp)
+    /// stamped table biome_uid_bits builds, keyed by id to skip the String
+    /// map probe. Rebuilds always go through biome_uid_bits (one source of
+    /// truth); a missing bits table (unknown biome) answers false exactly
+    /// like biome_uid_bits -> None did.
+    fn biome_bits_by_id(&self, id: u32) -> Option<std::sync::Arc<Vec<u64>>> {
+        let ep = BIOME_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+        let (len, fp) = uid_fp(self.uid_names);
+        if let Some(&(e, l, f, ref bits)) = self.biome_bits_cache.borrow().get(&id) {
+            if e == ep && l == len && f == fp {
+                return Some(bits.clone());
+            }
+        }
+        let name = biome_intern_name(id);
+        let arc = self.biome_uid_bits(&name)?;
+        self.biome_bits_cache
+            .borrow_mut()
+            .insert(id, (ep, len, fp, arc.clone()));
+        Some(arc)
+    }
+
     /// 26.3 getTemperature(pos=(x,y,z), queryY=seaLevel): FROZEN modifier +
     /// the height-adjust term for y > sea+17. Same f64/f32 op sequence as
     /// the judge-proven surface263 get_temperature (the noises are the same
@@ -2105,12 +2174,16 @@ impl<'a> ChunkLevel<'a> {
                 return None;
             }};
         }
-        if std::env::var("CRUS_FREEZE_NATIVE").map_or(false, |v| v == "0") {
+        // cont-200: cached kill-switch + diag gates (were raw env reads per
+        // freeze attempt call)
+        static FN_KILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *FN_KILL.get_or_init(|| std::env::var("CRUS_FREEZE_NATIVE").map_or(false, |v| v == "0")) {
             freeze_bail!("kill-switch CRUS_FREEZE_NATIVE=0");
         }
         let min_y = self.min_y();
         let max_y = self.max_y();
-        let diag = std::env::var("CRUS_FREEZE_DIAG").map_or(false, |v| v == "1");
+        static FD_DIAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let diag = *FD_DIAG.get_or_init(|| std::env::var("CRUS_FREEZE_DIAG").map_or(false, |v| v == "1"));
         let mut distinct: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut out = [0i32; 256];
         // freeze v2: ONE crossing for the live MOTION_BLOCKING heights
@@ -2389,7 +2462,9 @@ impl ChunkLevel<'_> {
             let Some(placed) = self.uid_names.get(feature as usize) else {
                 return false;
             };
-            if std::env::var("CRUS_BIOMECHK").ok().as_deref() == Some("1") {
+            if *BIOMECHK_ON.get_or_init(|| {
+                std::env::var("CRUS_BIOMECHK").ok().as_deref() == Some("1")
+            }) {
                 let java = self.inner.biome_has_feature(pos, feature);
                 let native = {
                     // the diag lane keeps the exact legacy scan for the A/B

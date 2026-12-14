@@ -30,6 +30,9 @@ public final class CoverStage {
    private static Method mGetScheduler;
    private static Method mBegin;
    private static Method mSetPriority;
+   // cont-200 PUMP-CACHE: per-ServerLevel scheduler singleton cache
+   private static volatile Object PUMP_SCHED;
+   private static volatile World PUMP_SCHED_WORLD;
    private static Object ST_SS;
    // cont-168 persistent-ticket staging handles
    private static Object TICKET_TYPE;
@@ -627,9 +630,18 @@ public final class CoverStage {
          return false;
       }
       try {
-         Object var5 = schedulerFor(var0);
+         // cont-200 PUMP-CACHE: the scheduler is a per-ServerLevel singleton —
+         // cache it instead of 2 reflection invokes per pumpChunk call (the
+         // window driver sweeps the rect per poll; 676 chunks x 2 statuses x
+         // ~550 polls x 2 invokes = ~1.5M reflection calls per window).
+         Object var5 = (var0 == PUMP_SCHED_WORLD) ? PUMP_SCHED : null;
          if (var5 == null) {
-            return false;
+            var5 = schedulerFor(var0);
+            if (var5 == null) {
+               return false;
+            }
+            PUMP_SCHED = var5;
+            PUMP_SCHED_WORLD = var0;
          }
          Object var6 = mBegin.invoke(var5, var1, var2, var3, var4);
          return Boolean.TRUE.equals(var6);
