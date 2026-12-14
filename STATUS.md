@@ -1,3 +1,62 @@
+## cont-200 ИТОГ СЕССИИ (2026-12-14): «много новых архитектур, максимально сильно» — 4 ПРИНЯТЫЕ архитектуры (gen4-AOT, BIOF-ID, PUMP-CACHE, apply+env-caches [+rowskip нейтрал-keep, dt-атрибуция]), сессия 11.03 → **9.22 ms/ch mean (−16.4%)**, лучшая нога **8.79**; REJECTED с вердиктами: AOT+TSL=0 (DEGENERATE ×7.7), XPOOL=8 (OOM), XPOOL=6/DL=6 (нейтрал)
+
+- **ФИНАЛЬНЫЙ БАНД (fast-режим узла, бут 20-25s, канон SG=4 WN=23 честное окно)**:
+  BASE cont-199 = 11.06/10.99 (11.03) → ARCH-пакет = 10.22/10.47 (10.35) →
+  +gen4 = 9.63/9.09 (9.36) → финальная сборка (dt+rowskip+gen4) =
+  **9.65/8.79 (9.22)**. Кумулятив **−16.4%**, каждая ступень — ABAB-пара
+  вперёд в обеих ногах.
+- **АРХИТЕКТУРЫ СЕССИИ (все парити-сохранены, goldens 116/116 на каждой
+  сборке)**:
+  1. **GEN4 AOT-CACHE (−9.6%)**: AOTCacheOutput тренировка ПОД ТЕКУЩИЕ
+     классы (168.5MB, полный тиринг + AOTClassLinking, WN=23 warm ARM=2)
+     + деплой TSL=1. Урок cont-199 подтверждён: кэш, натренированный на
+     старых классах, НЕ валиден после пересборки (gen3+TSL=0 = шторм 58.9
+     CPU-s, 79.78 ms/ch = DEGENERATE) — retrain делает линию рабочей.
+     Бут 24→21s.
+  2. **BIOF-ID (−6.2% пакетом)**: BiomeFilter-вердикт = чистая функция
+     (biome, uid) → collapsing (quart×uid)-memo (300k-cap full-clear
+     thrash) в zoom → quart→biome-id grid (интернер) → per-biome uid
+     bitset (тот же BIOME_UID_SETS epoch/fp-источник). Убраны String-клон
+     на каждый miss + uncached CRUS_BIOMECHK env-read (per slow-call!) +
+     String-key probe. run 12.11→10.97, freeze wall −83%, acq −31%.
+  3. **PUMP-CACHE**: waves2 driver = holder-ref кэш + monotonic status-биты
+     (статусы не регрессируют при FORCED-тикетах) + инкрементальные
+     счётчики + pump-свип O(remaining) + scheduler-кэш в pumpChunk
+     (~1.5M reflection/окно → ~0).
+  4. **APPLY rot-cache + env-гейт-кэши**: FLAG_ROTATED set_prop+probe
+     per-op → per-fill (state,axis)→id кэш; APPLY_DBG/CAN_SURVIVE_DBG/
+     FREEZE gates → OnceLock (survive 9.4k calls).
+  5. **DT-АТРИБУЦИЯ (диаг-архитектура)**: run-top был even-split
+     артефактом (RUN_BY_NAME делил wall батча поровну — одинаковые totals
+     у разных фич). Натив возвращает per_run_out парами (n, dt_us);
+     run-top теперь показывает ИСТИННЫЕ per-feature затраты: ore_tuff
+     833ms + ore_dirt 720 + ore_gravel 657 = 2.2s window (27% gen CPU).
+  6. **ROW-RANGE SKIP (нейтрал, keep)**: аналитический dz-диапазон сферы
+     (vanilla-passes => exact < 1 => |dz| < sqrt(1−dxy)) с ±1-cell
+     расширением = парити по построению; kill-switch CRUS_ORE_ROWSKIP=0.
+- **REJECTED С ВЕРДИКТАМИ**: AOT gen3+TSL=0 (79.78, шторм), XPOOL=8
+  (OOM/Killed-137, heap 2G), XPOOL=6 (9.71 нейтрал), DL=6 (9.47 нейтрал),
+  ROWSKIP-A/B (9.24 vs 9.55 = шум).
+- **КАРТА ОСТАТКА (wall 5062 лучший)**: TERRAIN 1602-2302 (84 live-fill
+  батча × ~42ms interp + serve + ramp 440-452) | FEATURES-сегмент 3019-3719
+  (deco compute ~8.5 CPU-s / 2 ядра) | LIGHT-хвост 500-530. HARD FLOOR при
+  100% утил = 7.0-7.4 ms/ch (контент 8.06 CPU-s). До 5.0 нужно: контент
+  −30% (ore candidate-path ~1.7s lane — состав не атрибутируется без
+  семплирующего профайлера: perf недоступен, diag-таймеры врут из-за
+  false-sharing contention ×3 — урок cont-184 воспроизведён) + утил ≥96%.
+  ПАРITY-БЛОК: struct placeInChunk 1.84s lane (vanilla-мандат), DELEG
+  Java-фичи ~0.5s (порты REJECT ×2: 61 дифф).
+- **УЗЕЛ ПЕРЕМЕННЫЙ (важно для сравнений)**: k8s-узел отдаёт то быстрые
+  (бут 20-25s, полоса 8.8-11.1), то медленные (бут 43-45s, полоса
+  14.3-15.5, ×1.55) ядра. Все вердикты сессии = ABAB-пары в ОДНОМ режиме.
+  5.0 ms/ch на этом узле (fast) = ~3.2 на канон-боксе cont-198 — ниже
+  контентного floor-а; цель остаётся ориентиром на исходном узле.
+- **NEXT**: (1) семплирующий профайлер нативного потока (ASG/rukpick или
+  самописный SIGPROF-сэмплер — perf недоступен) → атрибуция ore candidate
+  42µs/candidate; (2) snap-sec cross-ctx dedupe (Java LRU + инвал-хуки на
+  apply/delegate — риск-зона парити, аккуратно); (3) TERRAIN-волна: 84
+  live-fill батчей при prewarm cache=676 — найти источник промахов;
+  (4) retrain gen5 при следующих сменах классов.
 ## cont-200 В РАБОТЕ (2026-12-14): «много новых архитектур, максимально сильно» — RECOVERY #26 (рекцикл #27 снёс JDK25+rustlib), УЗЕЛ ПЕРЕМЕННЫЙ (бут 23s быстрый / 43-45s медленный режим — канон этого бокса 14.56-15.50 медленный, ~10.5 быстрый с diag-надбавкой), ARCH-BIOF (квант-рейтинг BiomeFilter: bioft 2.27s/window = 35% run-хвоста), PUMP-CACHE (java driver), apply rot-cache, сборка ABAB в полёте
 
 - **RECOVERY #26**: рекцикл снёс JDK 25 (tools/jdk-25.0.5.1+2), rustlib libcore

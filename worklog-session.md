@@ -11290,3 +11290,25 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   при 100% утил; сейчас 9.09-9.63 (утил 73%). До 5.0: контент −30% +
   утил ≥96%. Очередь срезов: snap-sec native (0.4-0.6 CPU-s), per-run
   content (атлас после dt-атрибутации), LIGHT-хвост 527ms.
+
+### cont-200 ФИНАЛ (2026-12-14): сессия 11.03 → 9.22 mean (−16.4%), лучшая нога 8.79; 4+2 архитектуры приняты, 4 REJECT с вердиктами
+
+- ЛЕГИ СЕССИИ (fast-режим, boot 20-25s): base 11.06/10.99 → ARCH
+  10.22/10.47 → +gen4 9.63/9.09 → финал 9.65/**8.79**.
+- ПРИНЯТО: gen4-AOT (retrain под cont-200 классы — линия AOT ожила),
+  BIOF-ID (memo-thrash → интернер+bitset), PUMP-CACHE (driver reflection
+  ~1.5M→0), apply rot-cache + env-кэши, dt-атрибуция (run-top был
+  even-split артефактом!), row-range skip (парити-точный, нейтрал-keep).
+- REJECTED: AOT gen3+TSL=0 (79.78 — кэш невалиден против новых классов),
+  XPOOL=8 (OOM), XPOOL=6/DL=6 (нейтрал).
+- ДИАГ-УРОКИ: (1) per-iz atomic bump false-shared и завысил orebody ×3
+  (урок cont-184 воспроизведён — таймеры только per-run/per-candidate с
+  осознанной ценой); (2) boxw включал candidate-путь — ore bulk =
+  candidate path ~42µs/candidate × 40664 = ~1.7s lane, состав не вскрыт
+  (perf недоступен, paranoid=2); (3) bioft-замер OT=1 завышал (Instant ×
+  0.5M) — реальный BIOF срез −771ms lane, не −2.3s.
+- HARD FLOOR: контент 8.06 CPU-s / 2 ядра = 7.0-7.4 ms/ch при 100% утил.
+  До 5.0: ore-candidate атрибуция (самописный сэмплер), snap-sec dedupe,
+  TERRAIN 84 live-fill загадка, + утил 96%.
+- УЗЕЛ: fast (бут 20-25s) / slow (43-45s) ×1.55 — все вердикты ABAB в
+  одном режиме; цель 5.0 = ориентир исходного (быстрого) узла.

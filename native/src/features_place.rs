@@ -3216,6 +3216,15 @@ fn place_ore(
                     if bitset_get(&tested, bi) {
                         continue;
                     }
+                    // cont-200c: candidate-path wall (bitset -> verdicts ->
+                    // rule tests -> air scan -> emit) — 2 Instants per
+                    // CANDIDATE (~40k/window = 1.6ms diag overhead, safe;
+                    // the per-iz bump variant false-shared and lied).
+                    let t_cand = if crate::features_place::ore_prof::diag_on() {
+                        Some(std::time::Instant::now())
+                    } else {
+                        None
+                    };
                     bitset_set(&mut tested, bi);
                     if crate::features_place::draw_trace_on() {
                         eprintln!("[cand] {ix} {iy} {iz}");
@@ -3300,6 +3309,12 @@ fn place_ore(
                             emit(ctx, ops, pos, st, true);
                             break;
                         }
+                    }
+                    if let Some(t0) = t_cand {
+                        ore_prof::TIME_MUT(ore_prof::S_CANDW).fetch_add(
+                            t0.elapsed().as_nanos() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                     }
                 }
             }
