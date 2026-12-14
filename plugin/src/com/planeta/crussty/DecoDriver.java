@@ -141,6 +141,33 @@ public final class DecoDriver extends BlockPopulator {
       try { return Math.max(0, Math.min(2, Integer.parseInt(v.trim()))); } catch (Exception e) { return 0; }
    }
 
+   // cont-199 STRUCT POOL (CRUS_STRUCT_POOL=N threads, 0 = off = the vanilla
+   // synchronous position): the per-chunk vanilla structure placement
+   // (391 real placeInChunk x ~4.5ms = 1.76 CPU-s/window) currently runs
+   // INSIDE the deco lane flow, while the deco phase sits at ~1.48 of 2
+   // cores (workers idle half a core). A small dedicated pool overlaps the
+   // struct placement of chunk X with the plan phase (biome reads only) of
+   // its own lane flow — the lane waits for struct completion BEFORE the
+   // first feature batch, so the vanilla per-chunk order structures->
+   // features is preserved bit-exact. The task body touches only
+   // task-local state (WorldgenRandom, locals), shared-read statics
+   // (STRUCT_BY_STEP — same latent init race as the existing 4-lane
+   // regime) and DecoStats atomics. Parity by construction: same code,
+   // same region, same ordering.
+   private static final int STRUCT_POOL_N = initStructPool();
+   private static final java.util.concurrent.ExecutorService STRUCT_POOL =
+      STRUCT_POOL_N > 0 ? new java.util.concurrent.ThreadPoolExecutor(
+         STRUCT_POOL_N, STRUCT_POOL_N, 30L, java.util.concurrent.TimeUnit.SECONDS,
+         new java.util.concurrent.LinkedBlockingQueue<>(),
+         r -> { Thread t = new Thread(r, "crus-struct"); t.setDaemon(true); t.setPriority(Thread.NORM_PRIORITY - 1); return t; })
+      : null;
+
+   private static int initStructPool() {
+      String v = System.getenv("CRUS_STRUCT_POOL");
+      if (v == null || v.isBlank()) return 0;
+      try { return Math.max(0, Math.min(4, Integer.parseInt(v.trim()))); } catch (Exception e) { return 0; }
+   }
+
    private static void ffInit() {
       if (FF_TRIED) return;
       FF_TRIED = true;
@@ -633,6 +660,21 @@ public final class DecoDriver extends BlockPopulator {
       }
 
       ChunkGenNative.decoChunkBegin(var1, var3, var4, this.reg().getMinSectionY(), var16);
+      // cont-199 STRUCT POOL: submit BEFORE the plan phase (biome reads only,
+      // no block writes) so the ~4.5ms of vanilla structure placement runs on
+      // the pool while the lane plans. The lane joins right before its first
+      // feature batch.
+      java.util.concurrent.Future<Object> structFut = null;
+      if (STRUCT_POOL_N > 0) {
+         final WorldGenRegion sreg = this.reg();
+         final long sseed = var14;
+         final int scx = var3;
+         final int scz = var4;
+         structFut = STRUCT_POOL.submit(() -> {
+            runStructuresIn(sreg, sseed, scx, scz);
+            return null;
+         });
+      }
       long var18 = System.nanoTime();
       long var20 = System.nanoTime();
       String[] var22 = this.regionBiomes(var3, var4);
@@ -681,7 +723,21 @@ public final class DecoDriver extends BlockPopulator {
 
       int var34 = 0;
       long var36 = System.nanoTime();
-      this.runStructures(var14, var3, var4);
+      if (structFut != null) {
+         try {
+            structFut.get();
+         } catch (java.util.concurrent.ExecutionException ee) {
+            Throwable c = ee.getCause();
+            if (c instanceof RuntimeException re) throw re;
+            if (c instanceof Error er) throw er;
+            throw new RuntimeException(c);
+         } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(ie);
+         }
+      } else {
+         this.runStructures(var14, var3, var4);
+      }
       DecoStats.STRUCT_TOTAL.addAndGet(System.nanoTime() - var36);
       if (S1_SUBBATCH && !S1_BATCH_BROKEN) {
          var34 = this.runChunkBatched(var1, var14, var8, var10, var9, var11, var24, var25, var32, var33, var7, var6);
@@ -971,14 +1027,23 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    private void runStructures(long var1, int var3, int var4) {
-      if (NMS_GEN != null && this.reg() != null) {
+      runStructuresIn(this.reg(), var1, var3, var4);
+   }
+
+   // cont-199 struct-pool: the body takes the region EXPLICITLY (the
+   // pool thread has no REG ThreadLocal entry); all state it touches is
+   // either task-local (WorldgenRandom, locals) or shared-read (static
+   // maps, DecoStats atomics). Vanilla per-chunk order structures->
+   // features is preserved by the lane waiting before its first batch.
+   private void runStructuresIn(WorldGenRegion region, long var1, int var3, int var4) {
+      if (NMS_GEN != null && region != null) {
          long var5 = System.nanoTime();
          boolean var7 = false;
          long var8 = System.nanoTime();
 
          for (int var10 = -1; var10 <= 1 && !var7; var10++) {
             for (int var11 = -1; var11 <= 1; var11++) {
-               if (this.reg().getChunk(var3 + var11, var4 + var10).getAllReferences().size() > 0) {
+               if (region.getChunk(var3 + var11, var4 + var10).getAllReferences().size() > 0) {
                   var7 = true;
                   break;
                }
@@ -991,7 +1056,7 @@ public final class DecoDriver extends BlockPopulator {
             try {
                Map<Integer, List<Structure>> var33 = STRUCT_BY_STEP;
                if (var33 == null) {
-                  Registry<Structure> var34 = (Registry<Structure>)this.reg().registryAccess().lookupOrThrow(Registries.STRUCTURE);
+                  Registry<Structure> var34 = (Registry<Structure>)region.registryAccess().lookupOrThrow(Registries.STRUCTURE);
                   var33 = var34.stream().collect(Collectors.groupingBy(var0 -> var0.step().ordinal()));
                   STRUCT_BY_STEP = var33;
                   HashMap<Structure, String> var12 = new HashMap<>();
@@ -1004,21 +1069,21 @@ public final class DecoDriver extends BlockPopulator {
                }
 
                WorldgenRandom var35 = new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()));
-               SectionPos var36 = SectionPos.of(new ChunkPos(var3, var4), this.reg().getMinSectionY());
+               SectionPos var36 = SectionPos.of(new ChunkPos(var3, var4), region.getMinSectionY());
                DecoStats.STRUCT_PRE_NS.addAndGet(System.nanoTime() - varPre0);
                DecoStats.STRUCT_PRE_N.incrementAndGet();
                long var37 = System.nanoTime();
-               StructureManager var15 = this.reg().getLevel().structureManager().forWorldGenRegion(this.reg());
+               StructureManager var15 = region.getLevel().structureManager().forWorldGenRegion(region);
                if (!var15.shouldGenerateStructures()) {
                   return;
                }
 
-               BoundingBox var16 = this.writableArea();
+               BoundingBox var16 = writableAreaIn(region);
                int var17 = Math.max(Decoration.values().length, PLAN.length);
                DecoStats.STRUCT_SETUP_NS.addAndGet(System.nanoTime() - var37);
                long var18 = System.nanoTime();
                boolean ffAborted = false;
-               FfCtx ffCtx = FF_MODE > 0 ? FfCtx.of(this.reg()) : null;
+               FfCtx ffCtx = FF_MODE > 0 ? FfCtx.of(region) : null;
 
                outerStruct:
                for (int var20 = 0; var20 < var17; var20++) {
@@ -1028,7 +1093,7 @@ public final class DecoDriver extends BlockPopulator {
                      var35.setFeatureSeed(var1, var21, var20);
 
                      try {
-                        this.reg().setCurrentlyGenerating(() -> structName(var23));
+                        region.setCurrentlyGenerating(() -> structName(var23));
                      } catch (Throwable var31) {
                      }
 
@@ -1054,7 +1119,7 @@ public final class DecoDriver extends BlockPopulator {
                               int[] cc = ffClipCenter(var28, var16);
                               int dist = cc == null ? -1 : Math.max(Math.abs(cc[0] - var3), Math.abs(cc[1] - var4));
                               try {
-                                 var28.placeInChunk(this.reg(), var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
+                                 var28.placeInChunk(region, var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
                                  DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - var29);
                                  LOG.log(Level.SEVERE, "[ff-verify] MISMATCH: expected throw at chunk " + var3 + "," + var4 + " dist=" + dist + " depSize=" + ffCtx.depSize() + " — call SUCCEEDED (would have been wrongly skipped)");
                                  DecoStats.STRUCT_FF_MISMATCH.incrementAndGet();
@@ -1085,7 +1150,7 @@ public final class DecoDriver extends BlockPopulator {
                            break outerStruct;
                         }
                         try {
-                           var28.placeInChunk(this.reg(), var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
+                           var28.placeInChunk(region, var15, NMS_GEN, var35, var16, new ChunkPos(var3, var4));
                            DecoStats.STRUCT_PLACE_NS.addAndGet(System.nanoTime() - var29);
                         } catch (Throwable varAb) {
                            DecoStats.STRUCT_PLACE_ABORT_NS.addAndGet(System.nanoTime() - var29);
@@ -1159,6 +1224,10 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    private BoundingBox writableArea() {
+      return writableAreaIn(this.reg());
+   }
+
+   private BoundingBox writableAreaIn(WorldGenRegion region) {
       // cont-184: VANILLA ChunkGenerator.getWritableArea — the CENTER chunk's
       // own 16x16, y from minY+1 (ChunkGenerator.java:526). The former 48x48
       // band let a piece clamped-center sit on the band edge; BiomeManager's
@@ -1169,10 +1238,10 @@ public final class DecoDriver extends BlockPopulator {
       // in {cx-1, cx} and the +1-quart corner stays in {cx-1, cx, cx+1}:
       // dist <= 1, BIOMES <= deps[1] => vanilla can NEVER throw here, and it
       // PLACES those pieces. Vanilla-exact box => aborts impossible + parity.
-      ChunkPos var1 = this.reg().getCenter();
+      ChunkPos var1 = region.getCenter();
       int var2 = var1.getMinBlockX();
       int var3 = var1.getMinBlockZ();
-      return new BoundingBox(var2, this.reg().getMinY() + 1, var3, var2 + 15, this.reg().getMinY() + this.reg().getHeight() - 1, var3 + 15);
+      return new BoundingBox(var2, region.getMinY() + 1, var3, var2 + 15, region.getMinY() + region.getHeight() - 1, var3 + 15);
    }
 
    private int PLAN_TOTAL() {
@@ -1185,6 +1254,12 @@ public final class DecoDriver extends BlockPopulator {
 
       return var2;
    }
+
+   // cont-199 REVERT: per-thread (region,cx,cz)->ChunkAccess cache measured
+   // apply 1.05 -> 2.53 ms/ch (leg 10.46 vs base 9.48) — the op stream
+   // alternates chunks (patches straddle borders), so the ThreadLocal probe
+   // + field traffic cost more than the getChunk lookup it replaced. The
+   // BlockPos-alloc move (section path allocates nothing) STAYS.
 
    static boolean applyOpStatic(WorldGenRegion var0, int var1, int var2, int[] var3, int var4) {
       int var5 = var3[var4];
@@ -1226,8 +1301,11 @@ public final class DecoDriver extends BlockPopulator {
                }
             }
 
-            BlockPos var24 = new BlockPos(var1 + var5, var6, var2 + var7);
             if ((var9 & 16) != 0) {
+               // cont-199: the section fast-path needs no BlockPos — the
+               // allocation moved into the region.setBlock branch below
+               // (~1.4M allocs/window off the hot path). The chunk lookup
+               // stays direct (cache REVERTED — see note above).
                ChunkAccess var26 = var0.getChunk(var1 + var5 >> 4, var2 + var7 >> 4);
                int var28 = var0.getSectionIndex(var6);
                if (var28 >= 0 && var28 < var26.getSectionsCount()) {
@@ -1238,6 +1316,7 @@ public final class DecoDriver extends BlockPopulator {
                   return false;
                }
             } else {
+               BlockPos var24 = new BlockPos(var1 + var5, var6, var2 + var7);
                var0.setBlock(var24, var13, 2);
                if ((var9 & 64) != 0) {
                   try {

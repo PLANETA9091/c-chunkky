@@ -11176,3 +11176,61 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   компиляции в окне; деплой-нога = AOTCache + TSL=1.
 - **NEXT**: AOT деплой-нога; TSL=0+WARM_ARM=2 re-verdict; RP=1+OT=1 diag
   (run-хвост 6.9 CPU-s); apply-sort+cache.
+- **MIRROR PUSH 403**: токен пишет в canon (PLANETA9091/c-chunkky ✓
+  5b3e09bc), но push в x7717/c-faster = 403 (write-scope нет; read/ls-remote
+  работает). Канон = источник истины; зеркало отстало (HEAD ecc06df7).
+- **PR=2 region_diff ПОЛНЫЙ РАЗБОР**: chunk 3001,3000 whole-4096 = палитра
+  PR2 содержит cave_vines(age24/25) + cave_vines_plant (BASE = air/deepslate/
+  stone БЕЗ vine) — ложный дифф от разной битности палитры + РЕАЛЬНОЕ
+  изменение (нативный порт ставит vine там, где Java-делегат не ставит —
+  air-предикат overlay ≠ live region у делегата). 61 moss↔deepslate @
+  3011,3000 = даунстрим ov-высоты сдвинулись. ВЕРДИКТ: PR=2 FAIL
+  окончательно, порт over-claim'ит; фикс = согласовать air-предикат с
+  flushed-view (глубокий фикс, low ROI — wall-нейтрал x2). ПАРК.
+- **ВЕРДИКТЫ ОКОН cont-199 (канон SG=4 WN=23, база 9.48)**:
+  (1) AOT-gen деплой (gen.aot 183.9MB, TSL=1): **9.57 — НЕЙТРАЛ** (бут 24→18s,
+  но C1 CPU в окне не упал — storm-методы НЕ в кэше); (2) AOT+TSL=0+
+  WARM_ARM=2: **9.55 — НЕЙТРАЛ**, НО CPU-карта: workers 6.93→**5.52 (−1.4
+  CPU-s — C2-код быстрее!)**, main 0.45→0.24, НО CompilerC2 **2.14 CPU-s
+  (37% wall) — шторм вернулся** (warmup-рект ≠ контент окна →
+  контент-зависимые пути компилируются в окне). Итого TSL=0 wash;
+  потенциальный выигрыш если шторм убить = −1.5-2 ms/ch. (3) RING=2
+  (prewarm 784 таргетов): **9.79 НЕЙТРАЛ** — TERRAIN 1906→1574 (−332ms ✓)
+  но deco_tail 3089→3670 (+580, эластичный сдвиг, cover 69→75%); 84 живых
+  филла остались (fills=84 константа = батч-счётчик, НЕ ring2).
+  (4) SG=1 inline: **DEGENERATE (inside=0)** — prewarm+cover-stage+warm
+  довели интерьер до FULL, таймированный проход пуст (7ms) — SG=1
+  не рычаг при prewarm-стеке cont-198 (1.91ms/ch эры cont-163 не
+  воспроизводится); канон остаётся SG=4.
+- **AOTCacheInput НЕ СУЩЕСТВУЕТ** в Temurin 25.0.5.1+2 (лег умерла на буте:
+  "Did you mean AOTCacheOutput") — слоёное накопление профиля недоступно;
+  глубокая тренировка = длиннее/горячее окно (WN=31) в ОДНОЙ сессии.
+- **АРХИТЕКТУРА-6 ПРОЕКТ (struct lane split)**: deco-фаза = 4.5-5 CPU-s на
+  1.48 ядра; struct place = 1.76 CPU-s ВНУТРИ лейн-флоу. Отдельный
+  struct-пул (region per task + latch «struct done» перед батчами чанка)
+  поднимает утилизацию deco-фазы 1.48→~2.0 → оценка −0.9s = −1.6 ms/ch.
+  Валидация после дешёвых рычагов.
+- **RP=1+OT=1+DD=1 DIAG (с диаг-надбавкой 10.35)**: [batch-t] wall 6.7-9.0
+  ms/call = 92% run_batch_core (lock 0.09-0.27, setup 0.005 — граница чиста);
+  [ore-prof t2] orebody СПАЙКИ до 258.67ms/16ч (16 ms/ch, ore_gravel
+  11.7ms/ран) — ore-семейство = вершина run-хвоста; snap-sec 49516 вызовов
+  × 7.8µs = 389ms/window. Range-префетч УЖЕ A/B-отвергнут (cont-186:
+  JNI-crossing 2µs << Java-билд 3.5-4.8µs — доминирует билд секции).
+- **АРХИТЕКТУРА-4 (apply cache) = REJECT ИЗМЕРЕНИЕМ**: leg 10.46 (было
+  9.48), apply 1.05→**2.53 ms/ch** — ThreadLocal-кэш чанков ПРОИГРАЛ
+  getChunk-lookup'у (опы стримятся с ЧЕРЕДОВАНИЕМ чанков — патчи лежат на
+  границах). Откат: ThreadLocal убран, BlockPos-alloc-вынос в region-ветку
+  оставлен (парити-нейтрально, ~1.4M allocs/window мимо горячего пути).
+  УРОК: кэш с почти-нулевым hit-rate = чистый налог.
+- **АРХИТЕКТУРА-6 (STRUCT POOL) РЕАЛИЗОВАНА**: CRUS_STRUCT_POOL=N (дефолт 0 =
+  vanilla-позиция). runStructures → runStructuresIn(region,...) (регион
+  параметром — у pool-треда нет REG ThreadLocal); writableAreaIn(region);
+  submit ПЕРЕД plan-фазой (biome-рид-онли оверлап безопасен), join ПЕРЕД
+  первым батчем (vanilla-порядок structures→features бит-точен). Таск
+  трогает только task-локал + shared-read статики + DecoStats-атомики.
+  Оценка: struct 1.76 CPU-s уезжает на idle-пол-ядра → deco-фаза
+  1.48→~1.9-2.0 ядра → −0.8-0.9s = −1.4-1.6 ms/ch.
+- **AOT DEEP TRAINING (WN=31) В ПОЛЁТЕ**: цель — шторм-методы
+  (2.14 CPU-s под TSL=0) перевалят порог записи рекордера при 1024-чанковом
+  окне → кэш gen3 закроет их → деплой TSL=0+шторм~0 = потенциально −1.5-2
+  ms/ch (workers 5.52 CPU-s под C2 доказали скорость).

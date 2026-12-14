@@ -620,11 +620,32 @@ done
 sleep 2
 # AOT training legs: the one-phase AOTCacheOutput exit launches a CHILD java
 # (-XX:AOTMode=create) that assembles the cache — killing it leaves a 0-byte
-# .aot (cont-193). Wait for the child before the sweep.
+# .aot (cont-193). cont-199: the old guard was racy BOTH ways — pgrep broke
+# the loop BEFORE the child spawned (start race) and capped at 60s (assembly
+# can run longer). Two phases now: wait for the child to APPEAR, then for it
+# to DISAPPEAR, then require a non-empty cache file before any kill.
+AOT_OUT="$(grep -o 'AOTCacheOutput=[^ ]*' <<< "${JVM_FLAGS_ADD:-}" | head -1 | cut -d= -f2)"
+CHILD_SEEN=0
 for i in $(seq 1 60); do
-  pgrep -f "AOTMode=create" >/dev/null 2>&1 || break
+  pgrep -f "AOTMode=create" >/dev/null 2>&1 && { CHILD_SEEN=1; break; }
   sleep 1
 done
+if [ "$CHILD_SEEN" = "1" ]; then
+  for i in $(seq 1 900); do
+    pgrep -f "AOTMode=create" >/dev/null 2>&1 || break
+    sleep 1
+  done
+  echo "--- AOT create-child finished after ${i}s (seen=$CHILD_SEEN) ---"
+else
+  echo "--- AOT create-child never appeared (no training leg or single-phase) ---"
+fi
+if [ -n "$AOT_OUT" ] && [ -f "$AOT_OUT" ]; then
+  for i in $(seq 1 300); do
+    [ -s "$AOT_OUT" ] && break
+    sleep 1
+  done
+  echo "--- AOT cache size check: $(stat -c%s "$AOT_OUT" 2>/dev/null) bytes (waited ${i}s) ---"
+fi
 # setsid re-forks: $! is the setsid wrapper, java is its session child —
 # kill the whole process group and sweep any surviving paper.jar.
 kill -9 -"$(cat server.pid)" 2>/dev/null
