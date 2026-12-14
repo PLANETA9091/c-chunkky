@@ -1,3 +1,50 @@
+## cont-199 В РАБОТЕ (2026-12-14): «5мс достигнута если архитектуру сменит… много новых архитектур, максимально сильно!» — RECOVERY #25 (рекцикл снёс c-faster+JDK25+paper.jar), база пере-валидирована **9.48 ms/ch** (band cont-198 ✓), свежая декомпозиция 9.48-стены, STRUCT-ABORT GONE (n=0 — FINDING #7 cont-179 закрыт pump-архитектурой), PR=2 deleg-port whitelist = REJECT (61 реальный дифф, wall-нейтрал), AOT-gen тренировка в полёте
+
+- **RECOVERY #25**: рекцикл снёс c-faster/, JDK 25, paper.jar. Восстановление:
+  клон canon (HEAD 605e6754 cont-198) с токеном-в-URL → мгновенный
+  `remote set-url` чистый (урок cont-195 применён); JDK **Temurin tarball
+  25.0.5.1+2** (tarball без симлинков — deb-экстракт НЕ понадобился);
+  paper.jar — **API v2 papermc СНЕСЁН (sunset), новый путь fill.papermc.io
+  v3** → builds/222, sha256 f649771a ✓ = канон; registry/src rm+fetch
+  (прецедент #19); patchonly-экстракция paper-api 26.3.build.222; плагин
+  пересобран (md5 8605c62f); native --lib release собран **бит-размером =
+  cont198 (9002184)** — тулчейн воспроизводим.
+- **БАЗА (канон cont-198: SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1
+  SAVE=1 WN=23 CPUPROBE=1 FP=1 XPOOL=4 FT263=1 DL=4)**: wall 5458ms =
+  **9.48 ms/ch** — band cont-198 (9.27-9.94) ✓ среда восстановлена.
+  Декомпозиция: TERRAIN 1906 | FEATURES 4980 | LIGHT/FULL 5360; honest span
+  1822 (e2e 3.16/ch); deco_tail 3089; **workers 6.93 CPU-s (62% утил)**,
+  CompilerC2 0.000 (TSL=1 ✓), C1 0.34s, GC 0.15s.
+- **СВЕЖАЯ КАРТА 9.48**: native deco mean 17.2ms/ch = plan 0.64 + struct
+  2.67 + **run 10.25** + apply 1.05 + deleg 0.80; acq 5957ms/676 (не
+  крит-путь); upcalls 97165 (survive 9426, other 30942 — h/stateis/fluidis/
+  isair = 0, зеркала работают); ops 1.47M; [run-top] freeze 331ms(676) +
+  деревья/патчи ~140ms(676); [batch-kind] END 4687/676/24587, DELEG
+  1527/156, FREEZE 712/134.
+- **STRUCT-ABORT GONE**: [struct-abort] n=0 wall=0 в обеих ногах — 50
+  aborts × ~60ms (FINDING #7 cont-179, 3.0s/окно) исчезли под
+  pump/prewarm-архитектурой cont-198 (меньше зависимостей в ring → меньше
+  beyond-region бросков). FF-парк закрыт — FF=1 теперь не нужен.
+- **АРХИТЕКТУРА-2 (PR=2 deleg-port whitelist) = REJECT**: mode 2 =
+  резолв ТОЛЬКО minecraft:cave_vines_body/head (верифицированный порт,
+  cont-198: 0 deleg-диффов) — deleg 156→79, cave_vines ушёл из deleg ✓,
+  wall 5606 = 9.73 (band, нейтрал). region_diff base-vs-PR2: **61 реальный
+  дифф** (moss↔deepslate @ chunk 3011,3000, y≈-44) + chunk 3001,3000
+  whole-4096 (RAW:Compound — артефакт парсера или рестейт, требует
+  контрольную ногу). Порт cave_vines НЕ бит-точен в этом окне (RNG-поток
+  нативного BlockColumn ≠ Java-делегат на lush-позах) → **REJECT, PR=0
+  остаётся каноном**; фикс порта = аудит RNG-стрима (ПАРК, lever ~0.7
+  CPU-s lane, wall-нейтрал подтверждён дважды).
+- **АРХИТЕКТУРА-1 (AOT-gen кэш) В ПОЛЁТЕ**: тренировочная нога с
+  `-XX:AOTCacheOutput=paper263_gen.aot` (полный C2, БЕЗ TSL=1 — в кэш
+  записывается C2-качество кода; бут Done 27.9s ✓ запись принята). Цель:
+  gen-путь (struct placeInChunk 1.76s, moonrise-машина, serve) = C2-качество
+  машинного кода с НУЛЕВОЙ компиляцией в окне. Деплой-нога = AOTCache +
+  TSL=1 (шторм остаётся убит).
+- **NEXT**: AOT деплой-нога; TSL=0+WARM_ARM=2 re-verdict (1 нога);
+  RP=1+OT=1 diag (карта run-хвоста 6.9 CPU-s → точечные срезы);
+  apply-sort+cache (−0.3-0.4 CPU-s).
+
 ## cont-197 (2026-12-13): «5мс достигнута если архитектуру сменить» — RECOVERY #24 (рекцикл снёс проект+JDK+тулчейн целиком), база окна пере-валидирована (15.24/14.80 ms/ch), полная декомпозиция стены окна, САВАННА/DRIPSTONE-делегат = тихий no-op (парк закрыт — порт НЕ нужен), region_diff-вердикт по CRUS_PROV_RESOLVE = FAIL (341937 диффов), новый инструмент crusdelegdump; в полёте XPOOL=8+RP=1
 
 - **RECOVERY #24**: рецикл песочницы #24 снёс ВСЁ: c-faster/, JDK 25, rust-тулчейн

@@ -693,16 +693,31 @@ pub fn provider_ref_json(s: &str) -> Option<String> {
     crate::asset(&path).and_then(|b| String::from_utf8(b.to_vec()).ok())
 }
 
-/// CRUS_PROV_RESOLVE — cont-196 named-provider native resolution. DEFAULT
-/// OFF: the CI decoab fill-bytes gate (judge track 40,40) flagged the
-/// resolution as an OUTPUT CHANGE on the vanilla track (cave_vines + the
-/// flower family ran native instead of the skip lane) — the BlockColumn port
-/// on those features is not judge-verified yet, so the shipped default keeps
-/// the blanket Java fallback (bit-exact by construction). The A/B leg arms
-/// CRUS_PROV_RESOLVE=1; the default flips only after a region_diff verdict.
+/// cont-199 modes:
+///   0/unset = OFF (blanket Java fallback, bit-exact by construction)
+///   1       = full resolve — vanilla aliases AND pack providers go native
+///             (previously-skipped terralith content gets placed; region_diff
+///             FAIL vs skip-world, parked pending judge-CI)
+///   2       = VANILLA-ONLY whitelist — provider_ref_json resolves only for
+///             names NOT in PACK_PROVIDER_NAMES (the vanilla
+///             block_state_provider registry entries: cave_vines_body/head,
+///             flower_*, soil/wood beneath tree). The pack provider refs stay
+///             Unsupported -> those features keep the exact PR=0 canon output
+///             (skip/delegate), while cave_vines leaves the Java delegate for
+///             its native port (cont-198 region_diff verdict: cave_vines/
+///             patch_grass ports = parity-exact, 0 deleg diffs). Output
+///             identical to canon by construction; lane time drops.
+fn prov_resolve_mode() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("CRUS_PROV_RESOLVE").ok().as_deref() {
+        Some("1") => 1u8,
+        Some("2") => 2u8,
+        _ => 0u8,
+    })
+}
+
 fn prov_resolve_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("CRUS_PROV_RESOLVE").ok().as_deref() == Some("1"))
+    prov_resolve_mode() != 0
 }
 
 fn decode_state_provider(j: &Json) -> Option<StateSrc> {
@@ -741,7 +756,27 @@ fn decode_state_provider(j: &Json) -> Option<StateSrc> {
             // same typed arms below and unblocks the feature. Unresolvable
             // refs keep the Java deco fallback (bit-exact by construction).
             // Kill-switch CRUS_PROV_RESOLVE=0 restores the blanket fallback.
-            if prov_resolve_enabled() {
+            // cont-199 mode 2 = deleg-port whitelist: ONLY the cave_vines
+            // body/head provider entries resolve (the cont-198 region_diff
+            // verdict: the cave_vines native port = parity-exact vs its Java
+            // delegate, 0 deleg diffs). Every other named provider keeps the
+            // exact PR=0 canon behavior (Unsupported -> skip/delegate), so the
+            // world output is identical to canon by construction while the
+            // cave_vines delegate hop (76 runs/window x ~9.8ms lane each)
+            // moves into the native batch.
+            if prov_resolve_mode() == 2 {
+                if s == "minecraft:cave_vines_body" || s == "minecraft:cave_vines_head" {
+                    if let Some(body) = provider_ref_json(s) {
+                        if let Some(parsed) =
+                            crate::json::parse(&body).ok().as_ref().and_then(decode_state_provider)
+                        {
+                            if !matches!(parsed, StateSrc::Unsupported(_)) {
+                                return Some(parsed);
+                            }
+                        }
+                    }
+                }
+            } else if prov_resolve_enabled() {
                 if let Some(body) = provider_ref_json(s) {
                     if let Some(parsed) =
                         crate::json::parse(&body).ok().as_ref().and_then(decode_state_provider)

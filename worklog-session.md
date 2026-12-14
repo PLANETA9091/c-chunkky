@@ -11138,3 +11138,41 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   struct порт, deco compute floor (2.6 CPU-s = ядро фич — следующий кит до 5).
   ДО 5 ms/ch: serve 1.7 + deco 2.5 (порты −1, struct −1, apply −0.3) + mach 0.5 = 4.7 CPU-s
   / 2 ядра = 2.4s + latency ~0.8 = 3.2s = 5.5 ms/ch — всё должно приземлиться.
+
+### cont-199 (2026-12-14, sandbox #26): «много новых архитектур, максимально сильно» — RECOVERY #25 (полное восстановление среды из canon), база 9.48 подтверждена, PR=2 REJECT (61 дифф), AOT-gen тренировка
+
+- **RECOVERY #25**: рекцикл снёс c-faster/, JDK 25, paper.jar. Клон canon
+  (HEAD 605e6754 cont-198) с токеном в URL → мгновенный remote set-url
+  чистый (урок cont-195 применён). JDK 25.0.5.1+2 = **Temurin tarball**
+  (симлинков нет — fix_jdk_deb_conf.sh не нужен). **papermc API v2 SUNSET** —
+  paper.jar теперь только через fill.papermc.io v3 (builds/222, sha
+  f649771a ✓). registry/src rm+fetch; patchonly → paper-api 26.3.build.222;
+  плагин пересобран (md5 8605c62f); native --lib = **9002184 байт = бит-размер
+  cont198** — тулчейн воспроизводим после рекцикла.
+- **БАЗА (канон cont-198, полная команда)**: wall 5458ms = **9.48 ms/ch** —
+  band cont-198 (9.27-9.94) ✓. Декомпозиция: волны TERRAIN 1906 | FEATURES
+  4980 | LIGHT/FULL 5360; span 1822 (e2e 3.16/ch); deco_tail 3089; workers
+  **6.93 CPU-s (62% утил)**; C2 0.000; C1 0.34s; GC 0.15s. Native deco mean
+  17.2 = plan 0.64 + struct 2.67 + **run 10.25** + apply 1.05 + deleg 0.80;
+  acq 5957/676; ops 1.47M; upcalls 97165 (h/stateis/fluidis/isair=0 ✓,
+  survive 9426, other 30942); batch-kind END 4687/24587, DELEG 1527/156,
+  FREEZE 712/134.
+- **STRUCT-ABORT GONE (n=0 в обеих ногах)**: FINDING #7 (cont-179: 50
+  aborts × ~60ms = 3.0s/окно) исчез под pump/prewarm — FF-парк закрыт,
+  FF=1 больше не актуален.
+- **PR=2 (deleg-port whitelist) = REJECT**: mode 2 в features_json.rs
+  (резолв только cave_vines_body/head через embedded manifest; всё
+  остальное = PR=0 поведение). Нога: deleg 156→79 ✓ cave_vines ушёл,
+  wall 5606 = 9.73 (band — НЕЙТРАЛ). region_diff base-vs-PR2: **61
+  реальный дифф moss↔deepslate @ 3011,3000 y≈-44** (нативный BlockColumn
+  ≠ Java-делегат на lush-позициях; cont-198 «0 deleg-диффов» не
+  воспроизвёлся на этом окне) + chunk 3001,3000 whole-4096 RAW:Compound
+  (артефакт/рестейт — контрольная нога отложена). REJECT, PR=0 канон.
+  Порт-фикс = RNG-аудит (ПАРК: lever 0.7 CPU-s lane, wall-нейтрал x2).
+- **AOT-gen ТРЕНИРОВКА (в полёте)**: нога с JVM_FLAGS_ADD=
+  -XX:AOTCacheOutput=tools/paper263_gen.aot, БЕЗ TSL=1 (полный C2 — в кэш
+  пишется C2-качество машинного кода; бут 27.9s ✓). Архитектура: gen-путь
+  (struct placeInChunk, moonrise, serve) = AOT-код C2-качества, ноль
+  компиляции в окне; деплой-нога = AOTCache + TSL=1.
+- **NEXT**: AOT деплой-нога; TSL=0+WARM_ARM=2 re-verdict; RP=1+OT=1 diag
+  (run-хвост 6.9 CPU-s); apply-sort+cache.
