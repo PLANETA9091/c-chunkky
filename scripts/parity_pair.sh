@@ -23,13 +23,13 @@ snap() { # snap <tag>
 }
 
 echo "=== leg OFF1 (canon kill-switches) ==="
-CRUS_PROV_RESOLVE=0 CRUS_DANGLING_VANILLA=0 bash scripts/e2e_honest_window.sh > /tmp/pair_off1.log 2>&1
+CRUS_PREBUILT=0 bash scripts/e2e_honest_window.sh > /tmp/pair_off1.log 2>&1
 snap OFF1
 echo "=== leg ON (defaults: mode2 + dangling-vanilla) ==="
 bash scripts/e2e_honest_window.sh > /tmp/pair_on.log 2>&1
 snap ON
 echo "=== leg OFF2 (noise baseline) ==="
-CRUS_PROV_RESOLVE=0 CRUS_DANGLING_VANILLA=0 bash scripts/e2e_honest_window.sh > /tmp/pair_off2.log 2>&1
+CRUS_PREBUILT=0 bash scripts/e2e_honest_window.sh > /tmp/pair_off2.log 2>&1
 snap OFF2
 
 echo "=== diffs (treatment OFF1-vs-ON, noise OFF1-vs-OFF2) ==="

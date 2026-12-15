@@ -2800,6 +2800,26 @@ pub mod ore_prof {
     /// cont-200b: the candidate path wall (bitset -> rel/writable ->
     /// verdicts -> rule tests -> emit)
     pub const S_CANDW: usize = 15;
+    /// cont-203 candidate-path bisect (diag-gated, separate arrays — no ABI
+    /// touch): CAND_PRE = entry..verdict (bitset_set + rel + in_writable),
+    /// CAND_POST = post-verdict (target loop: rng draws + air scan + emit).
+    /// CAND_PRE + S_CVERD + CAND_POST ~= S_CANDW; the split decides which
+    /// half of the 80 pct candidate bulk to attack.
+    pub const S_CAND_PRE: usize = 0;
+    pub const S_CAND_POST: usize = 1;
+    static CAND_SPLIT: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    #[inline]
+    pub fn cand_split_add(slot: usize, ns: u64) {
+        if diag_on() {
+            CAND_SPLIT[slot].fetch_add(ns, Ordering::Relaxed);
+        }
+    }
+    pub fn drain_cand_split() -> [u64; 2] {
+        [
+            CAND_SPLIT[0].swap(0, Ordering::Relaxed),
+            CAND_SPLIT[1].swap(0, Ordering::Relaxed),
+        ]
+    }
     static CALLS: [AtomicU64; 16] = [
         AtomicU64::new(0),
         AtomicU64::new(0),
@@ -3243,7 +3263,54 @@ fn place_ore(
             if !(dx * dx < 1.0) {
                 continue;
             }
-            for iy in by_lo..=by_hi {
+            // cont-203 DISC-RANGE: the vanilla dy test (dx²+dy² < 1) passes
+            // => |dy| < sqrt(1−dx²) (same monotonic-rounding argument as the
+            // cont-200c row skip) => the passing iy cells form ONE contiguous
+            // range around py−0.5. Compute the range in f64 with the SAME
+            // ±1-cell expansion as the row skip (every rounding corner stays
+            // inside; the kept cells still run the EXACT vanilla test below —
+            // outcome per cell identical, skipped cells provably fail).
+            // Same pattern for the ix extent: dx² < 1 => ix in one range
+            // around px−0.5. Kill-switch CRUS_ORE_DISCRANGE=0 = the vanilla
+            // full box (rowskip kill-switch CRUS_ORE_ROWSKIP=0 unchanged).
+            static DISCRANGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let discrange = *DISCRANGE.get_or_init(|| {
+                !std::env::var("CRUS_ORE_DISCRANGE").map_or(false, |v| v == "0")
+            });
+            static ROWSKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let rowskip = *ROWSKIP.get_or_init(|| {
+                !std::env::var("CRUS_ORE_ROWSKIP").map_or(false, |v| v == "0")
+            });
+            // per-node ix extent (hoisted out of the iy loop — the dx test is
+            // iy-invariant): |dx| < 1 => (px-0.5-rad, px-0.5+rad) ± 1.
+            let (ix_lo, ix_hi) = if discrange {
+                let xc = px - 0.5;
+                (
+                    ((xc - rad).floor() as i32 - 1).max(bx_lo),
+                    ((xc + rad).ceil() as i32 + 1).min(bx_hi),
+                )
+            } else {
+                (bx_lo, bx_hi)
+            };
+            if !(ix <= ix_hi && ix >= ix_lo) {
+                continue;
+            }
+            let (iy_lo, iy_hi) = if discrange {
+                let yc = py - 0.5;
+                let b_ix = 1.0 - dx * dx;
+                if b_ix <= 0.0 {
+                    // dx² >= 1: no iy can pass the exact test
+                    continue;
+                }
+                let hh = rad * b_ix.sqrt();
+                (
+                    ((yc - hh).floor() as i32 - 1).max(by_lo),
+                    ((yc + hh).ceil() as i32 + 1).min(by_hi),
+                )
+            } else {
+                (by_lo, by_hi)
+            };
+            for iy in iy_lo..=iy_hi {
                 let dy = (iy as f64 + 0.5 - py) / rad;
                 if !(dx * dx + dy * dy < 1.0) {
                     continue;
@@ -3257,11 +3324,9 @@ fn place_ore(
                 // so every rounding corner stays inside; the kept cells still
                 // run the EXACT vanilla test below. Parity by construction.
                 // Kill-switch CRUS_ORE_ROWSKIP=0 = the vanilla full box.
+                // cont-203: the ROWSKIP gate hoisted to the ix scope (the
+                // disc-range block reads it too).
                 let dxy = dx * dx + dy * dy;
-                static ROWSKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                let rowskip = *ROWSKIP.get_or_init(|| {
-                    !std::env::var("CRUS_ORE_ROWSKIP").map_or(false, |v| v == "0")
-                });
                 let b = 1.0 - dxy;
                 let (row_lo, row_hi) = if b > 0.0 && rowskip {
                     let hw = rad * b.sqrt();
@@ -3290,6 +3355,8 @@ fn place_ore(
                     } else {
                         None
                     };
+                    // cont-203 bisect: pre-bracket (bitset+rel+writable)
+                    let t_pre = t_cand;
                     bitset_set(&mut tested, bi);
                     if crate::features_place::draw_trace_on() {
                         eprintln!("[cand] {ix} {iy} {iz}");
@@ -3297,12 +3364,26 @@ fn place_ore(
                     let pos = BlockPos::new(ix, iy, iz);
                     let (rx, rz) = ctx.rel(pos);
                     if !in_writable(rx as i32, rz as i32) {
+                        if let Some(t) = t_pre {
+                            crate::features_place::ore_prof::cand_split_add(
+                                crate::features_place::ore_prof::S_CAND_PRE,
+                                t.elapsed().as_nanos() as u64,
+                            );
+                        }
                         continue;
                     }
                     // H7a per-cell verdicts (None => exact path for the cell):
                     // overlay hit / unsnapshotted / Mixed section all bail.
                     let mut vbuf = [0u8; 8];
                     ore_prof::bump(ore_prof::S_CELLN);
+                    if let Some(t) = t_pre {
+                        crate::features_place::ore_prof::cand_split_add(
+                            crate::features_place::ore_prof::S_CAND_PRE,
+                            t.elapsed().as_nanos() as u64,
+                        );
+                    }
+                    // cont-203 bisect: post-bracket (target loop: rng + air + emit)
+                    let t_post = t_cand;
                     let fast = ore_prof::measure(ore_prof::S_CVERD, || {
                         let mut fast = false;
                         if let Some(plan) = plan.as_mut() {
@@ -3380,6 +3461,9 @@ fn place_ore(
                             t0.elapsed().as_nanos() as u64,
                             std::sync::atomic::Ordering::Relaxed,
                         );
+                    }
+                    if let Some(t) = t_post {
+                        ore_prof::cand_split_add(ore_prof::S_CAND_POST, t.elapsed().as_nanos() as u64);
                     }
                 }
             }

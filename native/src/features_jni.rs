@@ -158,6 +158,12 @@ fn prof_chunk_tick() {
     }
     let ot = crate::features_place::ore_prof::drain_times();
     if ot.iter().any(|&t| t > 0) {
+        let cs = crate::features_place::ore_prof::drain_cand_split();
+        crate::ffi::log_warn(&format!(
+            "[ore-prof cand] pre={:.2}ms post={:.2}ms (candidate-path bisect, window segment)",
+            cs[0] as f64 / 1e6,
+            cs[1] as f64 / 1e6,
+        ));
         crate::ffi::log_warn(&format!(
             "[ore-prof t] tag={:.2}ms nodes={:.2}ms hm={:.2}ms air={:.2}ms cverd={:.2}ms (stage wall/window, diag)",
             ot[0] as f64 / 1e6,
@@ -1693,6 +1699,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // this is the JNI lane every deco run (ore included) rides. DEFAULT OFF
     // (CRUS_PROF=1); idempotent; zero parity surface.
     crate::prof::maybe_install();
+    // cont-203: the S1 batch lane never called decoChunkBegin (the per-run
+    // path's prof tick), so the OT=1 [ore-prof] diag never printed on batched
+    // legs. Tick here (prof-gated, one fetch_add per batch call).
+    prof_chunk_tick();
     let tbl = *env;
     let b_t0 = b_now();
     // cont-175: the sessions lock is held ONLY to resolve the ctx pointer —

@@ -1,0 +1,3 @@
+=== probe leg oreab_on2 (2026-12-15T17:43:55Z) ===
+--- boot Done=1 after 22s ---
+--- drained after 6 polls (count=1019 stable=6) ---

@@ -149,6 +149,12 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    private static Field fTickingFluid;
    private static Field fSpecial;
    private static Field fTickingList;
+   // cont-203 A9 prebuilt-sections cache: the tickingBlocks field is a plain
+   // settable field — the serve swaps a PREBUILT list (same class, same
+   // contents) instead of running mTickingAdd per ticking index (water
+   // sections = thousands of reflective adds per chunk at serve).
+   private static MethodHandle mhTickingListSet;
+   private static java.lang.reflect.Constructor<?> tickListCtor;
    private static Field fIsOpaque;
    private static Field fChunkHeightmaps;
    private static MethodHandle mhBulkStatesGet;
@@ -1179,6 +1185,7 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
 
          CrusstyChunkGenerator.CachedFill var22 = null;
          CrusstyChunkGenerator.PackScratch packedScratch = null;
+         CrusstyChunkGenerator.Prebuilt prebuilt = null;
          boolean var23 = false;
          if (DIRECT_ENABLED && !this.directFailed) {
             var22 = this.directTake(var3, var4);
@@ -1202,7 +1209,11 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
             var20 = 0L;
             DIRECT_HITS.incrementAndGet();
             this.directMarkServed(var3, var4);
-            if (PACK_ON) {
+            if (var22.pb != null && PREBUILT_ON) {
+               // cont-203 A9: the payload was prebuilt at prewarm — the serve
+               // attaches it; the native packSections scan is skipped too.
+               prebuilt = var22.pb;
+            } else if (PACK_ON) {
                // cont-170: pack the cached buffer for the pack lane (the
                // fill itself is a cache hit; the pack is a pure function of
                // out[] + tables)
@@ -1261,7 +1272,9 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
          }
 
          long var36 = System.nanoTime();
-         if (packedScratch != null) {
+         if (prebuilt != null) {
+            layoutPrebuilt(var5, var10, var11, var14, prebuilt);
+         } else if (packedScratch != null) {
             layoutPack(var5, var10, var11, var14, packedScratch);
          } else {
             layout(var5, var10, var11, var14);
@@ -1450,7 +1463,10 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                               var52 += var23;
                               Long var26 = directKey(var21, var22);
                               if (!this.directServed.containsKey(var26)) {
-                                 this.directCache.put(var26, new CrusstyChunkGenerator.CachedFill(var24, var25, var23));
+                                 CrusstyChunkGenerator.CachedFill cf = new CrusstyChunkGenerator.CachedFill(var24, var25, var23);
+                                 // cont-203 A9: prebuild the section payload off-window
+                                 cf.pb = tryPrebuild(var24);
+                                 this.directCache.put(var26, cf);
                                  synchronized (this.directOrderLock) {
                                     this.directOrder.addLast(var26);
                                  }
@@ -1659,6 +1675,17 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
                mhTickingFluidSet = unreflectSet(fTickingFluid);
                mhSpecialSet = unreflectSet(fSpecial);
                mhTickingListGet = unreflectGet(fTickingList);
+               try {
+                  mhTickingListSet = unreflectSet(fTickingList);
+               } catch (Throwable var49b) {
+                  mhTickingListSet = null;
+               }
+               try {
+                  tickListCtor = fTickingList.getType().getDeclaredConstructor();
+                  tickListCtor.setAccessible(true);
+               } catch (Throwable var49c) {
+                  tickListCtor = null;
+               }
                Class var9 = Class.forName("ca.spottedleaf.moonrise.patches.collisions.CollisionUtil");
                Class var10 = Class.forName("net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase");
                mSpecialPred = var9.getMethod("isSpecialCollidingBlock", var10);
@@ -2697,6 +2724,338 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
    // with the scans/packing loops already done in Rust. Heightmaps: raw
    // words per type written via Heightmap.setRawData (rebuildHeightmaps
    // replaced). Self-verify + bulkBroken semantics preserved.
+   // cont-203 A9: build the Prebuilt payload for ONE cached fill on the
+   // DRIVER thread (prewarm span). Runs the native packSections with the
+   // STATIC id tables (no chunk objects — the hmap opaque masks come from
+   // the opaqueCache the warmup serves populated) and constructs the
+   // per-section PaletteData + ticking-list objects OFF the window. The
+   // serve then attaches (hSet only). Null = prebuild unavailable (the serve
+   // falls back to the pack path). Kill-switch CRUS_PREBUILT=0.
+   private static CrusstyChunkGenerator.Prebuilt tryPrebuild(short[] cells) {
+      if (!PREBUILT_ON || !bulkReady || bulkBroken) {
+         return null;
+      }
+      if (mhTickingListSet == null || tickListCtor == null) {
+         return null;
+      }
+      Object[] ssb = sectionStatesById;
+      boolean[] mt = matTicking;
+      boolean[] mf = matFluidTicking;
+      boolean[] ms = matSpecial;
+      int[] gid = globalIdById;
+      if (ssb == null || mt == null || mf == null || ms == null || gid == null || airState == null) {
+         return null;
+      }
+      try {
+         CrusstyChunkGenerator.PackScratch ps = PACK_SCRATCH.get();
+         int n = ssb.length;
+         if (ps.known.length < n) {
+            ps.known = new byte[n];
+            ps.opaque = new byte[n];
+            ps.matTickingB = new byte[n];
+            ps.matFluidTickingB = new byte[n];
+            ps.matSpecialB = new byte[n];
+         } else {
+            Arrays.fill(ps.known, 0, n, (byte) 0);
+            Arrays.fill(ps.opaque, 0, n, (byte) 0);
+            Arrays.fill(ps.matTickingB, 0, n, (byte) 0);
+            Arrays.fill(ps.matFluidTickingB, 0, n, (byte) 0);
+            Arrays.fill(ps.matSpecialB, 0, n, (byte) 0);
+         }
+         for (int i = 0; i < n; i++) {
+            ps.known[i] = ssb[i] != null ? (byte) 1 : (byte) 0;
+            ps.matTickingB[i] = (byte) (i < mt.length && mt[i] ? 1 : 0);
+            ps.matFluidTickingB[i] = (byte) (i < mf.length && mf[i] ? 1 : 0);
+            ps.matSpecialB[i] = (byte) (i < ms.length && ms[i] ? 1 : 0);
+         }
+         // cont-203 A9 LATENT PACK FIX: cell id 0 = air (the layoutBulk skips
+         // short 0); the id-0 slot must NOT be "known" or the pack scan puts
+         // air into palette slot 1 and every section encodes as full linear
+         // (nonEmpty=4096, mode 2, no air sections). The serve-side
+         // buildPackTables carries the same formula but the pack lane never
+         // ran under the canon protocol (PK263 is the Gen263 router, not the
+         // layout pack) — the bug was latent there too.
+         ps.known[0] = 0;
+         ps.globalId = gid;
+         ps.globalBits = globalBits;
+         // fused hmap masks from the opaqueCache (populated by the warmup
+         // serves; the hmap TYPES are the standard full-chunk set)
+         int t = 0;
+         int nh = 0;
+         for (Map.Entry<?, ?> e : opaqueCache.entrySet()) {
+            if (t >= 8) {
+               break;
+            }
+            boolean[] oc = (boolean[]) e.getValue();
+            if (oc == null || oc.length < n) {
+               continue;
+            }
+            for (int i = 0; i < n; i++) {
+               if (oc[i]) {
+                  ps.opaque[i] |= (byte) (1 << t);
+               }
+            }
+            ps.hmapTypes[t] = e.getKey();
+            ps.hmapHms[t] = null; // no chunk objects on the driver thread
+            t++;
+            nh = t;
+         }
+         ps.nHmap = nh;
+         if (ChunkGenNative.packSections(
+            cells, ps.globalBits, ps.globalId, ps.matTickingB, ps.matFluidTickingB,
+            ps.matSpecialB, ps.known, ps.opaque, ps.hmapWords, ps.secMeta,
+            ps.words, ps.palIds, ps.counters, ps.tickPos, ps.tickOff
+         ) != 0) {
+            ps.nHmap = 0;
+            return null;
+         }
+         if (!PREBUILT_DBG) {
+            PREBUILT_DBG = true;
+            StringBuilder sb = new StringBuilder("[prebuilt-dbg] secMeta[0..16]:");
+            for (int i = 0; i < 16; i++) {
+               sb.append(' ').append(ps.secMeta[i]);
+            }
+            sb.append(" counters[0..8]:");
+            for (int i = 0; i < 8; i++) {
+               sb.append(' ').append(ps.counters[i]);
+            }
+            sb.append(" nHmap=").append(nh);
+            LOG.warning(sb.toString());
+         }
+
+         CrusstyChunkGenerator.Prebuilt pb = new CrusstyChunkGenerator.Prebuilt(
+            Arrays.copyOfRange(ps.hmapWords, 0, nh * 36),
+            Arrays.copyOfRange(ps.hmapTypes, 0, nh),
+            nh
+         );
+         int wOff = 0;
+         int sN = 24;
+         for (int s = 0; s < sN; s++) {
+            int mode = ps.secMeta[s * 4];
+            int palCount = ps.secMeta[s * 4 + 1];
+            int wordCount = ps.secMeta[s * 4 + 2];
+            int tickLen = ps.secMeta[s * 4 + 3];
+            int na = ps.counters[s * 4];
+            int ti = ps.counters[s * 4 + 1];
+            int fl = ps.counters[s * 4 + 2];
+            int sp = ps.counters[s * 4 + 3];
+            pb.mode[s] = (byte) (mode == 0 ? 0 : mode);
+            pb.nonEmpty[s] = (short) na;
+            pb.tickCnt[s] = (short) ti;
+            pb.fluidCnt[s] = (short) fl;
+            pb.specCnt[s] = (short) sp;
+            if (mode == 0) {
+               wOff += wordCount;
+               continue;
+            }
+            if (mode == 3) {
+               Object storage = ctorSimpleBit.newInstance(ps.globalBits, 4096, Arrays.copyOfRange(ps.words, wOff, wOff + wordCount));
+               pb.palData[s] = ctorData.newInstance(cfgGlobal, storage, globalPaletteObj);
+            } else if (mode == 2) {
+               Object[] pal = new Object[palCount + 1];
+               pal[0] = airState;
+               boolean broken = airState == null;
+               for (int i = 0; i < palCount; i++) {
+                  int pid = ps.palIds[s * 16 + i];
+                  Object st = pid >= 0 && pid < sectionStatesById.length ? sectionStatesById[pid] : null;
+                  pal[i + 1] = st;
+                  if (st == null) {
+                     broken = true;
+                  }
+               }
+               if (!broken) {
+                  Object var71 = mPalCreate263
+                     ? mPalCreate.invoke(factoryLinear, linearBits, Arrays.asList(pal))
+                     : null;
+                  if (var71 == null) {
+                     broken = true;
+                  } else {
+                     Object storage = ctorSimpleBit.newInstance(4, 4096, Arrays.copyOfRange(ps.words, wOff, wOff + wordCount));
+                     pb.palData[s] = ctorData.newInstance(cfgLinear, storage, var71);
+                  }
+               }
+            }
+            if (pb.palData[s] == null) {
+               pb.mode[s] = 4; // broken: the serve falls back per-section
+            }
+            wOff += wordCount;
+            if (tickLen > 0) {
+               Object list = tickListCtor.newInstance();
+               int off = ps.tickOff[s];
+               for (int i = 0; i < tickLen; i++) {
+                  mTickingAdd.invoke(list, ps.tickPos[off + i]);
+               }
+               pb.tickList[s] = list;
+            }
+         }
+         return pb;
+      } catch (Throwable pbT) {
+         return null;
+      }
+   }
+
+   // cont-203 A9: the serve-side attach of a Prebuilt payload — per section:
+   // hSet the prebuilt palette data + the ticking list + the 4 counters; the
+   // hmap raw words set into the chunk's own heightmap objects. Broken
+   // sections (mode 4) fall back to the per-block setAndUnchecked path.
+   private static void layoutPrebuilt(ChunkData var0, int var1, int var2, short[] var3, CrusstyChunkGenerator.Prebuilt pb) {
+      long setup0 = System.nanoTime();
+      try {
+         Object var9 = mGetHandle.invoke(var0);
+         Object[] var10 = (Object[]) mGetSectionsAcc.invoke(var9);
+         if (var10 == null || var10.length == 0 || bulkRegistryObj == null) {
+            layoutV1(var0, var1, var2, var3, GenStats.MATERIALS);
+            return;
+         }
+         GenStats.LAY_SETUP_TOTAL.addAndGet(System.nanoTime() - setup0);
+         long sec0 = System.nanoTime();
+         int sN = Math.min(var10.length, 24);
+         for (int s = 0; s < sN; s++) {
+            Object var16 = var10[s];
+            byte mode = pb.mode[s];
+            if (mode == 0) {
+               GenStats.BULK_AIR.incrementAndGet();
+               continue;
+            }
+            if (var16 == null) {
+               continue;
+            }
+            boolean ok = false;
+            if (pb.palData[s] != null) {
+               Object var51 = hGet(mhBulkStatesGet, bulkFieldStates, var16);
+               if (var51 != null) {
+                  hSet(mhPalDataSet, fPalData, var51, pb.palData[s]);
+                  ok = true;
+               }
+            }
+            if (!ok) {
+               // per-section fallback (the layoutBulk per-block path on the
+               // fly — the material counters recomputed exactly as it does)
+               int base = s * 4096;
+               int na = 0;
+               int ti = 0;
+               int fl = 0;
+               int sp = 0;
+               try {
+                  for (int var63 = 0; var63 < 4096; var63++) {
+                     short var68 = var3[base + var63];
+                     if (var68 != 0) {
+                        Object var72 = var68 > 0 && (var68 & 0xFFFF) < ssbSnapLen() ? ssbSnapAt(var68 & 0xFFFF) : null;
+                        if (var72 != null) {
+                           mGetAndSetUnch.invoke(var16, var63 & 15, var63 >> 8, var63 >> 4 & 15, var72);
+                           na++;
+                           if (var68 < matTicking.length && matTicking[var68]) {
+                              ti++;
+                           }
+                           if (var68 < matFluidTicking.length && matFluidTicking[var68]) {
+                              fl++;
+                           }
+                           if (var68 < matSpecial.length && matSpecial[var68]) {
+                              sp++;
+                           }
+                        }
+                     }
+                  }
+                  ok = na > 0;
+               } catch (Throwable fbT) {
+                  ok = false;
+               }
+               if (ok) {
+                  pb.nonEmpty[s] = (short) na;
+                  pb.tickCnt[s] = (short) ti;
+                  pb.fluidCnt[s] = (short) fl;
+                  pb.specCnt[s] = (short) sp;
+                  pb.tickList[s] = null;
+               }
+            }
+            hSetShort(mhNonEmptySet, fNonEmpty, var16, pb.nonEmpty[s]);
+            hSetShort(mhTickingBlockSet, fTickingBlock, var16, pb.tickCnt[s]);
+            hSetShort(mhTickingFluidSet, fTickingFluid, var16, pb.fluidCnt[s]);
+            hSetShort(mhSpecialSet, fSpecial, var16, pb.specCnt[s]);
+            if (pb.tickList[s] != null) {
+               hSet(mhTickingListSet, fTickingList, var16, pb.tickList[s]);
+            } else if (pb.tickCnt[s] > 0) {
+               Object var64 = hGet(mhTickingListGet, fTickingList, var16);
+               // fallback path lost the index list — leave the section's list
+               // as the pipeline created it (the deco apply re-adds on write)
+            }
+            if (mode == 1) {
+               GenStats.BULK_FILLED.incrementAndGet();
+            } else if (mode == 4) {
+               GenStats.BULK_MIXED.incrementAndGet();
+            } else {
+               GenStats.BULK_MIXED.incrementAndGet();
+            }
+         }
+         GenStats.LAY_SEC_TOTAL.addAndGet(System.nanoTime() - sec0);
+         long var47 = System.nanoTime();
+         if (pb.nHmap > 0) {
+            Object hmap = hGet(mhChunkHmapsGet, fChunkHeightmaps, var9);
+            if (hmap instanceof Map<?, ?> hm) {
+               for (int t = 0; t < pb.nHmap; t++) {
+                  Object hmv = ((Map<?, ?>) hm).get(pb.hmapTypes[t]);
+                  if (hmv != null) {
+                     mSetRawData.invoke(hmv, var9, pb.hmapTypes[t],
+                        Arrays.copyOfRange(pb.hmapWords, t * 36, (t + 1) * 36));
+                  }
+               }
+            }
+         }
+         // cont-203 A9 verify: re-run the legacy rebuildHeightmaps and compare
+         // the raw words — any mismatch = the prebuilt hmap path diverges
+         // (diag-gated; rebuildHeightmaps recomputes AND re-sets, so the
+         // mismatch is only DIAGNOSTIC, the chunk self-heals).
+         if (PREBUILT_VERIFY) {
+            long var45 = System.nanoTime();
+            rebuildHeightmaps(var9, var3, var1);
+            GenStats.LAY_HMAP_TOTAL.addAndGet(System.nanoTime() - var45);
+            Object hmap = hGet(mhChunkHmapsGet, fChunkHeightmaps, var9);
+            if (hmap instanceof Map<?, ?> hm) {
+               for (int t = 0; t < pb.nHmap; t++) {
+                  Object hmv = ((Map<?, ?>) hm).get(pb.hmapTypes[t]);
+                  if (hmv == null) {
+                     continue;
+                  }
+                  long[] mine = Arrays.copyOfRange(pb.hmapWords, t * 36, (t + 1) * 36);
+                  long[] now = (long[]) mGetRawData.invoke(hmv);
+                  if (now != null && !Arrays.equals(mine, now)) {
+                     int bad = 0;
+                     for (int i = 0; i < 36; i++) {
+                        if (mine[i] != now[i]) {
+                           bad++;
+                        }
+                     }
+                     HMAP_MISMATCH.incrementAndGet();
+                     if (HMAP_MISMATCH.get() <= 6L) {
+                        LOG.warning("PREBUILT-HMAP-MISMATCH type=" + pb.hmapTypes[t]
+                           + " badWords=" + bad + "/36");
+                     }
+                  }
+               }
+            }
+         }
+         GenStats.LAY_HMAP_TOTAL.addAndGet(System.nanoTime() - var47);
+      } catch (Throwable var44) {
+         bulkBroken = true;
+         bulkFailReason = "prebuilt " + var44;
+         LOG.warning("prebuilt layout failed, repairing via bulk: " + var44);
+         layoutBulk(var0, var1, var2, var3, GenStats.MATERIALS);
+      }
+   }
+
+   // the ssb snapshot accessors (the prebuilt fallback reads the CURRENT
+   // table — the palette objects were built against the table snapshot, so
+   // the fallback only fires for sections the prebuild could not encode)
+   private static int ssbSnapLen() {
+      Object[] ssb = sectionStatesById;
+      return ssb == null ? 0 : ssb.length;
+   }
+
+   private static Object ssbSnapAt(int idx) {
+      Object[] ssb = sectionStatesById;
+      return ssb == null || idx < 0 || idx >= ssb.length ? null : ssb[idx];
+   }
+
    private static void layoutPack(ChunkData var0, int var1, int var2, short[] var3, CrusstyChunkGenerator.PackScratch ps) {
       long setup0 = System.nanoTime();
       try {
@@ -3683,6 +4042,11 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
       final short[] out;
       final long[] marks;
       final int nMarks;
+      // cont-203 A9: the prebuilt section objects (palette data + tick lists
+      // + counters + packed hmap words) — built by the direct driver at
+      // prewarm; the serve attaches them (hSet only) instead of running the
+      // per-section ctors and the per-index ticking adds.
+      volatile Prebuilt pb;
 
       CachedFill(short[] var1, long[] var2, int var3) {
          this.out = var1;
@@ -3690,6 +4054,32 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
          this.nMarks = var3;
       }
    }
+
+   // cont-203 A9 prebuilt-sections cache payload (one per cached fill).
+   private static final class Prebuilt {
+      final byte[] mode = new byte[24]; // 0 air, 2 linear, 3 global, 4 broken
+      final Object[] palData = new Object[24];
+      final Object[] tickList = new Object[24];
+      final short[] nonEmpty = new short[24];
+      final short[] tickCnt = new short[24];
+      final short[] fluidCnt = new short[24];
+      final short[] specCnt = new short[24];
+      final long[] hmapWords;
+      final Object[] hmapTypes;
+      final int nHmap;
+
+      Prebuilt(long[] hw, Object[] ht, int nh) {
+         this.hmapWords = hw;
+         this.hmapTypes = ht;
+         this.nHmap = nh;
+      }
+   }
+
+   private static volatile boolean PREBUILT_DBG;
+   private static final boolean PREBUILT_VERIFY =
+      "1".equals(System.getenv("CRUS_PREBUILT_VERIFY"));
+   private static final boolean PREBUILT_ON =
+      !"0".equals(System.getenv("CRUS_PREBUILT"));
 
    interface CrusstyFiller {
       int fill(long var1, int var3, int var4, int[] var5);

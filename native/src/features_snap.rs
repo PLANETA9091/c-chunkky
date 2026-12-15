@@ -985,6 +985,49 @@ impl<'a> ChunkLevel<'a> {
         if self.no_hm || self.no_snap || y < self.min_y() || y > self.max_y() {
             return;
         }
+        // cont-203 BURIED-WRITE EARLY-OUT: the vanilla per-map update rule is
+        // (a) opaque write with y < first  -> no change (vanilla_hm_update's
+        //     own `y <= first - 2` return; opaque at first-1 also no-change),
+        // (b) non-opaque write with y != first-1 -> no change (only the
+        //     top-1 rescan case matters for non-opaque).
+        // When BOTH maps provably keep their tops, the whole tail of this
+        // function (loader, the two Mutex locks, the gate_hm column-cache
+        // invalidation, the gate_grid staleness check) is a no-op — the maps
+        // cannot change, so the caches stay valid. Serve the decision from
+        // the CACHED arc tops only (no loader, no lock of the live map pair
+        // beyond the cached clone); ore writes 1.1M/window are ~all buried.
+        // No cached arc (bridge levels, first touch) falls through to the
+        // exact path. Kill-switch CRUS_HM_BURIED=0 restores the exact path.
+        static BURIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let buried_on = *BURIED.get_or_init(|| {
+            !std::env::var("CRUS_HM_BURIED").map_or(false, |v| v == "0")
+        });
+        if buried_on {
+            let cached = self.gate_hm_arc.borrow().get(&(x >> 4, z >> 4)).cloned();
+            if let Some(c) = cached {
+                let idx_l = ((z & 15) as usize) * 16 + (x & 15) as usize;
+                let m = c.lock().unwrap();
+                if m.len() >= 512 {
+                    let top_ws = m.get(idx_l).copied();
+                    let top_of = m.get(256 + idx_l).copied();
+                    let opaque_ws = st & 1 == 0;
+                    let opaque_of = st & 2 != 0;
+                    let ws_keep = if opaque_ws {
+                        top_ws.map_or(false, |first| y < first)
+                    } else {
+                        top_ws.map_or(false, |first| y != first - 1)
+                    };
+                    let of_keep = if opaque_of {
+                        top_of.map_or(false, |first| y < first)
+                    } else {
+                        top_of.map_or(false, |first| y != first - 1)
+                    };
+                    if ws_keep && of_keep {
+                        return;
+                    }
+                }
+            }
+        }
         // cont-184: the column cache must not outlive the write — vanilla
         // reads the live map after setBlock (the 0.555% judge residual).
         self.gate_hm.borrow_mut().remove(&(x, z));
