@@ -285,6 +285,7 @@ impl Gen263 {
         // versa: the fill's 5x49x5 walk lands as 100% hits on the setup's
         // warmed corners.
         ctx.cc_gen = crate::df263::corner_live_stamp();
+        ctx.cc_grid_bails = 0; // cont-202: fresh adaptive-assist budget per fill
         let cfg = crate::aquifer263::AquiferConfig263 {
             barrier: self.aquifer_cfg.barrier.clone(),
             floodedness: self.aquifer_cfg.floodedness.clone(),
@@ -445,6 +446,7 @@ impl Gen263 {
 
         let mut ctx = SamplerCtx263::cached();
         ctx.cc_gen = crate::df263::corner_live_stamp();
+        ctx.cc_grid_bails = 0; // cont-202: fresh adaptive-assist budget per fill
         ctx.beard = crate::beard263::Beardifier263::decode(beard_list);
 
         // Aquifer 26.3 constructor (maxSurfaceLevel prefill) runs BEFORE the
@@ -604,6 +606,7 @@ impl Gen263 {
         };
         let mut ctx = SamplerCtx263::cached();
         ctx.cc_gen = crate::df263::corner_live_stamp();
+        ctx.cc_grid_bails = 0; // cont-202: fresh adaptive-assist budget per fill
         ctx.beard = crate::beard263::Beardifier263::decode(beard_list);
         // aquifer from the SHARED prefill (the full-volume grid walk ran
         // once in fill_chunk — the strip grid converges to identical values)
@@ -730,6 +733,7 @@ impl Gen263 {
         let volume = DensityVolume::block_step((1, self.height, 1), (x, self.min_y, z));
         let mut ctx = SamplerCtx263::cached();
         ctx.cc_gen = crate::df263::corner_live_stamp();
+        ctx.cc_grid_bails = 0; // cont-202: fresh adaptive-assist budget per fill
         let mut aquifer = self.aquifer_for(&mut ctx, &volume);
         let mut buf = ctx.scratch.acquire(volume.size());
         self.sample_final_density(&mut ctx, &mut buf, &volume);

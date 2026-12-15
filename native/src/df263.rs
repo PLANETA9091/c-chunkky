@@ -188,6 +188,24 @@ pub struct SamplerCtx263 {
     /// corner) — the memo returns identical bits. Lives per ctx (per fill /
     /// strip), bounded by the fill's own column demand.
     pub flat_memo: std::collections::HashMap<(u64, i32, i32), f32>,
+    /// cont-202: per-fill adaptive bail counter for the FULL-GRID corner
+    /// assist (site A, the interpolated-cell path). The cont-202 counters
+    /// showed the assist pass is miss-dominated over the honest window
+    /// (hits 1.7M vs misses 10.5M): a >85%-miss volume still pays a full
+    /// probe pass (hash + 3 atomic loads per corner) before bailing, and
+    /// one fill evaluates many such volumes in a row. After
+    /// CC_GRID_BAIL_LIMIT consecutive bails the rest of THIS fill skips the
+    /// grid assist entirely (plain sample + warm inserts, identical values
+    /// — the assist is a pure memo read); the thin-column assist (site B)
+    /// is untouched, it is the designed warm-then-hit workload. Reset per
+    /// fill at every ctx.cc_gen stamp site.
+    /// cont-202: RESERVED for the adaptive grid-assist latch — the latch
+    /// itself was REVERTED by AB (workers CPU +0.32 CPU-s; the assist's
+    /// success rate is not uniform per fill). Kept as a field so a future
+    /// per-node-id (not per-fill) policy can ride the same reset sites
+    /// without touching the stamp-site contract again. Always 0.
+    #[allow(dead_code)]
+    pub cc_grid_bails: u32,
 }
 
 impl SamplerCtx263 {
@@ -199,6 +217,7 @@ impl SamplerCtx263 {
             vv: false,
             cc_gen: 0,
             flat_memo: std::collections::HashMap::new(),
+            cc_grid_bails: 0,
         }
     }
 
@@ -210,6 +229,7 @@ impl SamplerCtx263 {
             vv: false,
             cc_gen: 0,
             flat_memo: std::collections::HashMap::new(),
+            cc_grid_bails: 0,
         }
     }
 
@@ -855,6 +875,21 @@ pub struct CornerTable263 {
 pub const CORNER_TABLE_ENTRIES: usize = 12_000_000;
 const CORNER_PROBE_LIMIT: usize = 8;
 const CORNER_RESERVED: u64 = u64::MAX;
+
+/// cont-202 NEGATIVE RESULT (both reverted by AB, kept as documentation):
+/// (1) fastrange (mul-hi ((h*CAP)>>64) replacing the 12M modulo in
+/// corner_probe/corner_insert) measured wall-neutral and CPU-borderline-
+/// worse (+0.15 CPU-s vs the base legs' band) over the honest AB pair —
+/// the modulo is NOT the probe cost, the 3 atomic loads + cache misses
+/// are; (2) the per-fill adaptive bail latch (skip the full-grid assist
+/// after 3 consecutive >85%-miss volumes) REGRESSED the window (workers
+/// CPU +0.32, wall +0.09 on the first pair) — the assist's success rate
+/// is not uniform per fill: a fill with 3 hopeless volumes then a good
+/// one pays the full plain sample + full warm inserts instead of the
+/// sub-box recompute, which costs more than the wasted probe passes
+/// saved. Both experiments ride the kill-switch net; the miss-dominated
+/// assist stays exactly as cont-89/196 landed it.
+
 
 static CORNER_TABLE: std::sync::OnceLock<CornerTable263> = std::sync::OnceLock::new();
 
@@ -3095,6 +3130,14 @@ fn interpolated_volume(
     let cc_engaged = ctx.cc_gen == u64::MAX
         || (ctx.cc_gen != 0
             && ctx.cc_gen == CORNER_LIVE.load(std::sync::atomic::Ordering::Relaxed));
+    // cont-202 ATTEMPT (REVERTED by AB): a per-fill bail latch after
+    // CC_GRID_BAIL_LIMIT consecutive full-grid assist misses REGRESSED the
+    // honest window (workers CPU +0.32 CPU-s, wall +0.09 ms/ch on the first
+    // AB pair): the assist's success rate is not uniform per fill — a fill
+    // with 3 hopeless volumes then 1 good one loses the sub-box recompute
+    // and pays the full plain sample + full warm inserts instead, and that
+    // costs MORE than the wasted probe passes saved. The miss-dominated
+    // assist stays as-is; fastrange (below) is the kept part of this edit.
     let cached = cc_engaged
         && corner_grid_cached(
             a_arc,
