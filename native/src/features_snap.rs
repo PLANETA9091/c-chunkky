@@ -594,6 +594,10 @@ impl std::hash::Hasher for StrHasher {
 /// documented order-insensitive; see each field's doc).
 pub type CoordMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<OvHasher>>;
 
+/// cont-202: str-keyed map with FNV-1a (StrHasher) — the st_memo per-level
+/// state-flags memo (String-keyed SipHash + shared Mutex per query killed).
+pub type StrMap<V> = std::collections::HashMap<Box<str>, V, std::hash::BuildHasherDefault<StrHasher>>;
+
 /// cont-116: OvMap with the fast coordinate hasher.
 pub type OvMap = std::collections::HashMap<(i32, i32, i32), String, std::hash::BuildHasherDefault<OvHasher>>;
 
@@ -748,6 +752,13 @@ pub struct ChunkLevel<'a> {
     /// The level lives exactly one batch call, so the staging window is the
     /// probe -> run gap inside one call (no staleness possible).
     freeze_staged: std::cell::RefCell<Option<[i32; 256]>>,
+    /// cont-202: per-level memo for the st_flags closure (write_overlay 2.8%
+    /// histogram bucket). The closure pays a String-keyed SipHash + a SHARED
+    /// Mutex lock (contended across deco lanes) per query; the memo answers
+    /// with one FNV probe. Lookup-only, PRESENT-states only: a None can turn
+    /// into Some if the state registry grows mid-batch, so misses fall
+    /// through uncached — output-neutral by construction.
+    st_memo: std::cell::RefCell<StrMap<u8>>,
     /// CRUS_DECO_NOSNAP=1: bypass the snapshot (all queries -> the JNI
     /// bridge — the pre-snapshot semantics; bisect tool)
     no_snap: bool,
@@ -862,7 +873,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None) }
+        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default() }
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -955,7 +966,7 @@ impl<'a> ChunkLevel<'a> {
     /// caller's rescan — keeping the frozen value beats a wrong answer).
     fn col_flags_at(&self, x: i32, y: i32, z: i32) -> Option<u8> {
         if let Some(st) = self.ov.borrow().get(&(x, y, z)) {
-            return (self.st_flags)(st);
+            return self.st_flags_cached(st);
         }
         // one fused decode serves both flags (was: two full block() lookups)
         self.with_snap(x, y, z, |sec, v| {
@@ -1902,13 +1913,28 @@ impl DecoLevelExt for ChunkLevel<'_> {
         self.inner.name_is_solid(name)
     }
     fn write_overlay(&self, pos: BlockPos, state: &str) {
-        self.ov.borrow_mut().insert((pos.x, pos.y, pos.z), state.to_string());
-        let mut cols = self.ov_cols.borrow_mut();
-        cols.entry((pos.x, pos.z)).or_default().push(pos.y);
-        if let Some(st) = (self.st_flags)(state) {
+        // cont-202: the column index keeps SET semantics — consumers are
+        // ov_window_has (any()) and the freeze rescan (per-y ov-first probe,
+        // documented order-insensitive; drop_overlay retains exact y), so a
+        // re-write of an already-tracked cell adds nothing but rescan
+        // duplicate probes. Push only on the FIRST write of the cell.
+        let first = self
+            .ov
+            .borrow_mut()
+            .insert((pos.x, pos.y, pos.z), state.to_string())
+            .is_none();
+        if first {
+            self.ov_cols
+                .borrow_mut()
+                .entry((pos.x, pos.z))
+                .or_default()
+                .push(pos.y);
+        }
+        if let Some(st) = self.st_flags_cached(state) {
             self.hm_update(pos.x, pos.y, pos.z, st);
         }
     }
+
     fn read_overlay(&self, pos: BlockPos) -> Option<String> {
         self.ov.borrow().get(&(pos.x, pos.y, pos.z)).cloned()
     }
@@ -2194,7 +2220,7 @@ impl<'a> ChunkLevel<'a> {
                 // isCollisionFullBlock — translate the byte's bits onto the
                 // flag-word positions the canSurvive chain reads
                 // (e.g. snow ON deco-written leaves)
-                let bits: u16 = match (self.st_flags)(st) {
+                let bits: u16 = match self.st_flags_cached(st) {
                     Some(b) => {
                         let mut w = 0u16;
                         if b & 1 != 0 {
@@ -2346,7 +2372,7 @@ impl<'a> ChunkLevel<'a> {
                     let Some(st) = (self.ov.borrow().get(&(*x, *y, *z))).cloned() else {
                         continue;
                     };
-                    let Some(f) = (self.st_flags)(&st) else {
+                    let Some(f) = self.st_flags_cached(&st) else {
                         continue;
                     };
                     pending.push((*x, *y, *z, f));
@@ -2550,6 +2576,21 @@ fn cverd_unif() -> bool {
 }
 
 impl ChunkLevel<'_> {
+    /// cont-202: the st_flags closure memo (see st_memo). Some = the exact
+    /// closure answer; None = uncached fall-through (unknown state, never
+    /// cached — the registry can grow mid-batch).
+    #[inline]
+    fn st_flags_cached(&self, name: &str) -> Option<u8> {
+        if let Some(f) = self.st_memo.borrow().get(name) {
+            return Some(*f);
+        }
+        let f = (self.st_flags)(name)?;
+        self.st_memo
+            .borrow_mut()
+            .insert(Box::from(name), f);
+        Some(f)
+    }
+
     /// cont-191: the biome's placed-feature bitset (cache-first). None = no
     /// BIOME_FULL entry for the biome (the verdict semantics of the old
     /// `.map(...).unwrap_or(false)` chain — absent biome answers false).

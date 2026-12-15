@@ -1,3 +1,47 @@
+### cont-202 шаг 1 (2026-12-15, sandbox #27 RECOVERY #27): 4 гистограмма-pinned кута (biomes-memo, write_overlay-кластер, java_sin direct-index, debug-info резолв unassigned) — ABAB: mean -0.36 ms/ch, кут впереди в обеих парах, 117/117 золотых
+
+- RECOVERY #27: рецикл снёс c-faster + repos/c-chunkky + JDK; клон canon 2342e87.
+  JDK 25.0.5.1+2 вернут jdk25_deb_extract.sh; paper.jar = канон-клип sha
+  f649771a...d488 55.2MB (старый 30.9MB = patch-слой — бут умирал на
+  joptsimple/NoClassDefFound). cargo-реестр: registry/src пустые после
+  рецикла -> rm + авто-ре-экстракция ("failed to find jni-sys in path
+  source"). Пути e2e_honest_window.sh re-healed на /home/z/my-project/c-faster.
+- КУТ A (biomes.rs): SEARCH_MEMO — direct-mapped TLS 8192 слотов
+  (tree_id, key[7], leaf), OvHasher-микс; только full-key-verified хиты;
+  hit пишет SEARCH_LAST (warm-start chain консистентен); tie-break риск
+  (exact-дистанция) закрыт тест-фазой "грет чужим chain" + 116 золотых.
+  Kill-switch CRUS_BIOSEARCH_MEMO=0; SEARCH_MEMO_FORCE (тест/diag).
+  Результат: search 5.8% -> 0.7%, цена memo-closure 2.8%.
+- КУТ B (features_snap.rs): B1 st_memo StrMap<u8> per-ChunkLevel — ст_флаги
+  замыкание = String-SipHash + ОБЩИЙ Mutex на каждый флаг-запрос (5 сайтов
+  внутри ChunkLevel); Some-only кэш (None не кэшится — регистр растёт
+  mid-batch). B2 ov_cols push-on-first-write (ov.insert old-None), SET-
+  семантика подтверждена по всем трём потребителям. Результат:
+  write_overlay исчез из топ-40 (2.8%), snap_flag 4.3 -> 1.0.
+- КУТ C (features_math.rs): FIX_IDX 65536 бакетов (старшие 16 бит f32-
+  ключа) с [lo|hi)-ранами; miss = 1 загрузка; debug_assert сортированности.
+  Результат: java_sin/cos исчезли из топ-40 (остатки to_bits 0.9%).
+- ДИАГ D: relfast debug=line-tables-only (метадата; A/B валидны).
+  НОВАЯ ГИСТОГРАММА (20524 сэмпла, топ): gradient_dot_f32 4.9 |
+  compute_substance (aquifer) 4.2 | sample_volume_inner 4.2 | corner_probe
+  3.8 | perlin_col_point_plain 3.6 | try_apply (surface walk) 3.1 |
+  lerp2_f32 3.0 | find_value memo-closure 2.8 | lerp3_f32 2.5 |
+  apply_surface 2.3 | sample_value 2.1 | corner_insert 1.9 |
+  sample_and_lerp 1.9 | N263::get 1.8 | noise::get_value (legacy) 1.8 |
+  grad_dot (legacy) 1.7 | eval_uncached 1.6 | place_ore 1.4 |
+  perlin263_fill_col 1.4 | fill_chunk 1.2 | distance (leaf) 1.2 ... —
+  noise/DF ~33%, aquifer 4.2, surface-walk ~7, legacy-f64-noise ~5.
+- ВЕРДИКТ ABAB (SG=4 WN=23 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1
+  XPOOL=4 FT263=1 PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 no-AOT, relfast):
+  base 9.48/9.54 vs cut 8.88/9.43 ms/ch (mean -0.36); timed 8.91/8.99 vs
+  8.78/8.86; FEATURES -180ms mean; workers CPU нейтрал; кут впереди в
+  обеих парах = KEEP. Инцидент: /tmp-стиратель снёс staged .so mid-leg
+  (UnsatisfiedLinkError на createStructures) -> staging в /home/z/my-project/
+  so_{base,cut}. Проф-нога SAVE=0 (сэмплы 20524 = натив без save-шторма).
+- NEXT (фаза 2): noise/DF-конвейер 33% — corner-кэш система
+  (sample_volume_inner/corner_probe/corner_insert), gradient_dot_f32 4.9
+  AVX512-хвост, legacy-f64-noise ~5 (climate eval), aquifer 4.2,
+  sip-хвост 0.8, судья-CI повторный лег.
 ## cont-197 (2026-12-13, sandbox #24): «5мс достигнута если архитектуру сменить» — RECOVERY #24, база 15.24/14.80, полная декомпозиция стены, dripstone-делегат = no-op, region_diff FAIL (341937), crusdelegdump
 
 - **RECOVERY #24**: рецикл снёс ВСЁ (c-faster/, JDK 25, rust bin/+lib/ кроме

@@ -3,8 +3,8 @@
 # DRAIN fully (stable fill count + forceload release + settle), then reset,
 # arm the honest window, forceload the measured 12x12 and snapshot stats.
 set -uo pipefail
-REPO=/home/z/my-project/repos/c-chunkky
-SRV="${SRV_DIR:-/home/z/my-project/repos/c-chunkky/server263}"
+REPO=/home/z/my-project/c-faster
+SRV="${SRV_DIR:-/home/z/my-project/c-faster/server263}"
 JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 RCON="python3 $REPO/harness/rcon.py localhost 25576 crussty"
 W0X="${W0X:-3000}"; W0Z="${W0Z:-3000}"

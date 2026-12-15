@@ -24,6 +24,12 @@ inherits = "release"
 lto = "off"
 codegen-units = 16
 incremental = true
+# cont-202: line tables for the SIGPROF sampler's addr2line resolution — the
+# cont-201 histogram carried a 20.6% unassigned tail because relfast had no
+# debug info (addr2line cannot name static/inlined frames from symtab alone).
+# Line tables are metadata-only: codegen is byte-identical, so relfast-vs-
+# relfast A/B verdicts stay valid; the .so grows, link time +~30s.
+debug = "line-tables-only"
 # cont-96: panic=abort REMOVED. With abort, every Rust panic inside a JNI
 # call KILLED the JVM instantly — no hs_err, no unwind, no catch_unwind
 # (the abort fires before the guard runs): the cont-93 catch_unwind guards

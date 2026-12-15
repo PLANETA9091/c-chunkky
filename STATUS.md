@@ -1,3 +1,77 @@
+## cont-202 ШАГ 1 (2026-12-15, sandbox #27 RECOVERY #27): ЧЕТЫРЕ гистограмма-pinned кута из cont-201 NEXT ЗАКРЫТЫ + unassigned 20.6% РАЗРЕШЁН debug-info пересборкой — ABAB-вердикт: кут впереди в ОБОИХ парах (окно 9.48/9.54 base vs 8.88/9.43 cut = mean -0.36 ms/ch, -3.7%), workers CPU нейтрален (6.87/6.96 vs 6.85/7.02), timed pass 8.91/8.99 vs 8.78/8.86 (-0.13 mean)
+
+- **RECOVERY #27** (полный рецикл: c-faster + repos/c-chunkky + JDK25 потрошены;
+  уцелели tools/cargo+rustup, download/ артефакты, старый тонкий server263): клон
+  canon 2342e87, JDK 25.0.5.1+2 восстановлен канон-скриптом (jdk25_deb_extract +
+  fix_jdk_conf), **paper.jar канонизирован sha256 f649771a...d488 (55.2MB PAPERCLIP,
+  io.papermc.paperclip.Main)** — старый 30.9MB = голый patch-слой без paperclip
+  (бут умирал: joptsimple/mojang-libs). Реестр cargo пересобран (src-каталоги
+  пустые после рецикла — cargo check "failed to find jni-sys in path source"
+  = rm registry/src/* + авто-ре-экстракция). Harнесс-пути re-healed
+  (repos/c-chunkky -> /home/z/my-project/c-faster).
+- **КУТ A — biomes::search memo (search 5.8% + leaf_distance 1.7%)**: direct-mapped
+  per-thread TLS [8192 slots x (tree_id, key[7]i64, leaf)], OvHasher multiply-xor
+  по i64-кортежу; hit = 1 hash + full-key compare (56B) + 1 слот-копия; NO clear
+  storms (урок BIOF cont-200); per-thread = зеркалит per-thread SEARCH_LAST
+  warm-start chain. Парити-рисок = exact-distance TIE (warm-start лист
+  инвариантен при strict-<, пока дистанции различны): фаза-3 теста гретым
+  ЧУЖИМ chain-ом ловит именно это — 117/117 золотых (116 + новый
+  biosearch_memo_matches_plain_search) зелёные на relfast. Kill-switch
+  CRUS_BIOSEARCH_MEMO=0 + тест-форс SEARCH_MEMO_FORCE (1=off/2=on).
+  ЭФФЕКТ по свежей гистограмме: search 5.8% -> 0.7% (цена memo-closure
+  find_value = 2.8%).
+- **КУТ B — write_overlay-кластер (write_overlay 2.8% + Mutex-хвост)**:
+  (B1) st_memo per-ChunkLevel StrMap<u8> (FNV-1a) для st_flags-замыкания —
+  замыкание платило String-SipHash + ОБЩИЙ Mutex-лок (контеншн между deco-ланами)
+  на КАЖДЫЙ флаг-запрос; мемо lookup-only, НЕ кэширует None (регистр может
+  расти mid-batch). Сайты: write_overlay / col_flags_at / canSurvive-words /
+  freeze-rescan. (B2) ov_cols SET-семантика: push y только при ПЕРВОМ
+  write ячейки (ov.insert old-None); потребители = ov_window_has (any()) +
+  freeze-rescan (ov-first probe, порядок-нечувствителен) + drop_overlay
+  (retain-exact) — дубликаты были чистым мусором рескана. ЭФФЕКТ: write_overlay
+  ИСЧЕЗ из топ-40 гистограммы (был 2.8%), snap_flag 4.3 -> 1.0.
+- **КУТ C — java_sin/java_cos direct-index (1.5%)**: FIX-таблица (60946
+  divergent-входов, 731KB) разбита на 65536 бакетов по старшим 16 битам
+  f32-ключа; [lo<<32|hi) раны; miss-path = 1 L2-загрузка + 0 сравнений вместо
+  ~16-пробного binary_search; debug_assert отсортированности + золотые
+  бит-тесты син/кос без изменений. ЭФФЕКТ: java_sin/cos ИСЧЕЗЛИ из топ-40
+  (остатки: f32_bits_of to_bits 0.9% + u64::eq 0.6% — кандидат на union-load).
+- **ДИАГ D — unassigned 20.6% РАЗРЕШЁН**: relfast получил debug =
+  "line-tables-only" (метадата, codegen байт-идентичен — A/B валидны; .so
+  9MB -> 22MB, линк +30s). Свежая гистограмма (20524 in-.so сэмпла,
+  CPROF=1 нога кут-.so, честный канон SG=4 WN=23 PW=1 NT=1 BB=1 PK263=1
+  PKFT=1 XPOOL=4 FT263=1 PUMP=1 DM=1600 DL=4 WARM_ARM=2 CPUPROBE=1 TSL=1
+  no-AOT, SAVE=0 на профильной ноге): noise/DF-движок ~33% РАЗВЁРНУТ
+  (gradient_dot_f32 4.9 + sample_volume_inner 4.2 + corner_probe 3.8 +
+  perlin_col_point_plain 3.6 + lerp2_f32 3.0 + lerp3_f32 2.5 + sample_value
+  2.1 + corner_insert 1.9 + sample_and_lerp 1.9 + N263::get 1.8 +
+  legacy-noise get_value 1.8 + grad_dot 1.7 + perlin263_fill_col 1.4 +
+  ImprovedNoise::sample_and_lerp 0.7 + fill_cell_v16 0.6 + smoothstep 0.6),
+  aquifer compute_substance 4.2 (top-2!), surface_fill walk ~7 (try_apply
+  3.1 + apply_surface 2.3 + arith_eval 0.8 + test 0.7), biomes ~5.4 (memo
+  closure 2.8 + distance 1.2 + search 0.7 + fill_biomes 0.7), find_value
+  место..., ore place_ore 1.4, sip-хвост 0.8 (где-то остался std RandomState —
+  кандидат state_index), vecf/avx512 ~2.7, деревья ~1.5, carver 0.7.
+- **ВЕРДИКТ ABAB** (base HEAD 2342e87 vs cut, relfast-vs-relfast, канон-блок,
+  WARM_ARM=2, пары base-cut-base-cut): окно стен 5.459/5.495 base vs
+  5.111/5.429 cut (9.48/9.54 vs 8.88/9.43 ms/ch, mean -0.36 = -3.7%),
+  кут впереди в ОБОИХ парах; timed pass 5134/5179 vs 5058/5105 (8.91/8.99
+  vs 8.78/8.86, mean -0.13); FEATURES-волна 4850/4862 vs 4623/4729 (-180ms
+  mean); workers CPU 6.87/6.96 vs 6.85/7.02 (нейтрал) — выйгрыш стены =
+  контеншн/локи, не CPU. Гейты: 117/117 золотых relfast; парити-гейты
+  (judge) на след. CI-леге. Нога-инцидент: /tmp-стиратель удалил staged
+  .so mid-leg (UnsatisfiedLinkError в createStructures) — staging перенесён
+  в /home/z/my-project/so_{base,cut}; нога 4 пере-рана.
+- **NEXT (гистограмма-pinned, фаза 2 = noise/DF 33% + aquifer 4.2)**: (1)
+  df263 volume-конвейер: sample_volume_inner/corner_probe/corner_insert =
+  corner-кэш-система — колоночный батчинг + fp-индексация corner-кэша;
+  (2) gradient_dot_f32 4.9% = доминанта perlin — AVX512-версия хвоста;
+  (3) legacy-noise f64-кластер (grad_dot/get_value/lerp/ImprovedNoise ~5%)
+  = fill_biomes climate eval + surface — перенос на n263 f32-движок или
+  col-батч; (4) aquifer compute_substance 4.2 — col-gather cont-194 уже
+  есть, следующий слой = 12-скан/активные-клетки мемо; (5) sip-хвост 0.8%
+  найти; (6) повторный судья-CI лег (3/3 SUCCESS контр-проверка кутов).
+
 ## cont-201 ИТОГ СЕССИИ (2026-12-15): STATUS cont-200 NEXT #1 ЗАКРЫТ — самописный SIGPROF-сэмплер дал ПЕРВУЮ честную карту нативного состава (2652 in-.so сэмпла, окно 576, relfast/TSL=1): snap/overlay 16.1% | noise/DF 15.4 | hash-maps 14.1 | ore-path 9.6 | biomes 9.2 | деревья 4.1 | прочее ~11 | unassigned 20.6. BOXW-оценка ore (~1.7s lane) была Instant-искажением в третий раз (реальный ore 9.6% натива). ДВА КУТА ПРИНЯТЫ: (1) hash-maps — все горячие мemo (biof_memo/biome_quart_ids/gate_hm(+arc)/tag_memo/ov_cols/chunk_hms) переведены с std SipHash на CoordMap (OvHasher с полным набором int-ширин), BIOME_INTERN — StrHasher (FNV-1a); все сайты аудированы lookup-only/порядок-нечувствительны. (2) snap_flag — with_snap_idx + per-CELL флаг-массив [u32;4096] (младшие 16 = точный pal[v].1, старшие = valid; COLLISION_FULL бит 15 цел), флаг-запросы без per-query unpack. ПЕРВАЯ ПОПЫТКА snap_flag была НЕВЕРНОЙ (перепутаны индексные пространства ячейка/палитра) — h7_dripstone_op_stream_identical_killswitch поймал, откат, пере-вывод, переза landing: внутри-репные kill-switch A/B тесты = парити-сеть. ВЕРДИКТ ABBA (баз d10a594a vs кут 478ebda5, relfast, канон SG=4 WN=23, TSL=1): workers CPU 7.62/7.57 vs 7.18/7.49 = -0.52 CPU-s (совпадает с предсказанием гистограммы 0.48), TERRAIN-волна -187ms mean (-10%, впереди в ОБОИХ парах), стена окна в шуме бокса (пары 1:1, mean -0.03) — KEEP по конвенции row-skip (парити-exact, CPU-pinned). Гейты: 116/116 relfast и release; CI b3990e63 3/3 SUCCESS первой попытки. Сэмплер DEFAULT OFF (CRUS_PROF=1), flush at rcon stop (pkill -9 теряет кольцо). NEXT (гистограмма-пinned): biomes::search 5.8% + leaf_distance 1.7% (кэш-кандидат), noise/DF 15.4% (pack-exact fill фаза 2 — TERRAIN рычаг), write_overlay 2.8% + snap-кластер, java_sin 1.5%, unassigned 20.6% (нужно -i-резолв с debug-info пересборкой).
 
 ## cont-200 ИТОГ СЕССИИ (2026-12-14): «много новых архитектур, максимально сильно» — 4 ПРИНЯТЫЕ архитектуры (gen4-AOT, BIOF-ID, PUMP-CACHE, apply+env-caches [+rowskip нейтрал-keep, dt-атрибуция]), сессия 11.03 → **9.22 ms/ch mean (−16.4%)**, лучшая нога **8.79**; REJECTED с вердиктами: AOT+TSL=0 (DEGENERATE ×7.7), XPOOL=8 (OOM), XPOOL=6/DL=6 (нейтрал)

@@ -13,6 +13,38 @@
 
 static FIX: std::sync::OnceLock<Vec<(u32, u32, u32)>> = std::sync::OnceLock::new();
 
+/// cont-202: two-level direct index over the sorted FIX table (binary_search
+/// = ~16 dependent probes into a 731KB table per call — the sampler pinned
+/// java_sin at 1.5% of native CPU, and the search dominates the libm sin).
+/// Bucket = the key's top 16 bits (f32 bits); each entry = (lo<<32)|hi, the
+/// [lo, hi) run of table indices whose key shares the bucket. 60,946 keys /
+/// 65,536 buckets ≈ 0-2 entries per run → the common MISS path is one
+/// 4-byte load + zero compares; a hit scans a tiny run. Output-identical
+/// to the binary search (same sorted table, same key equality).
+static FIX_IDX: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+
+fn fix_index() -> &'static [u64] {
+    FIX_IDX.get_or_init(|| {
+        let t = table();
+        debug_assert!(
+            t.windows(2).all(|w| w[0].0 <= w[1].0),
+            "FIX table must be key-sorted (binary_search contract)"
+        );
+        let mut idx = vec![0u64; 65536];
+        let mut i = 0usize;
+        while i < t.len() {
+            let b = (t[i].0 >> 16) as usize;
+            let mut j = i + 1;
+            while j < t.len() && (t[j].0 >> 16) as usize == b {
+                j += 1;
+            }
+            idx[b] = ((i as u64) << 32) | (j as u64);
+            i = j;
+        }
+        idx
+    })
+}
+
 fn table() -> &'static [(u32, u32, u32)] {
     FIX.get_or_init(|| {
         let b: &[u8] = include_bytes!("../sincos_fix.bin");
@@ -54,10 +86,29 @@ fn corrected(d: f64, g: f64, java_lo: u32) -> f64 {
     f64::from_bits((g.to_bits() & 0xFFFF_FFFF_0000_0000) | java_lo as u64)
 }
 
+/// The FIX entry index for an f32-promoted input, via the direct index.
+/// Returns None on a table miss (the value matches glibc bit-for-bit).
+#[inline]
+fn fix_find(d: f64) -> Option<usize> {
+    let k = f32_bits_of(d)?;
+    let r = fix_index()[(k >> 16) as usize];
+    let lo = (r >> 32) as usize;
+    let hi = (r & 0xFFFF_FFFF) as usize;
+    let t = table();
+    let mut i = lo;
+    while i < hi {
+        if t[i].0 == k {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Java Math.sin bit-exact for f32-promoted inputs; libm otherwise.
 pub fn java_sin(d: f64) -> f64 {
     let g = d.sin();
-    match f32_bits_of(d).and_then(|k| table().binary_search_by_key(&k, |e| e.0).ok()) {
+    match fix_find(d) {
         Some(i) => corrected(d, g, table()[i].1),
         None => g,
     }
@@ -66,7 +117,7 @@ pub fn java_sin(d: f64) -> f64 {
 /// Java Math.cos bit-exact for f32-promoted inputs; libm otherwise.
 pub fn java_cos(d: f64) -> f64 {
     let g = d.cos();
-    match f32_bits_of(d).and_then(|k| table().binary_search_by_key(&k, |e| e.0).ok()) {
+    match fix_find(d) {
         Some(i) => corrected(d, g, table()[i].2),
         None => g,
     }

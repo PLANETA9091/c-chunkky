@@ -474,9 +474,32 @@ impl BiomeSourceData {
         let tree_id = self as *const BiomeSourceData as usize;
         let (_, last) = SEARCH_LAST.get();
         let last = if SEARCH_LAST.get().0 == tree_id { last } else { None };
-        let leaf = self.search(&self.root, values, last);
-        SEARCH_LAST.set((tree_id, Some(leaf)));
-        leaf
+        if !memo_on() {
+            let leaf = self.search(&self.root, values, last);
+            SEARCH_LAST.set((tree_id, Some(leaf)));
+            return leaf;
+        }
+        let idx = memo_slot_idx(tree_id, values);
+        SEARCH_MEMO.with(|m| {
+            let m = &mut *m.borrow_mut();
+            let s = &mut m[idx];
+            if s.valid && s.tree == tree_id && s.key == *values {
+                let leaf = s.leaf as usize;
+                SEARCH_LAST.set((tree_id, Some(leaf)));
+                SEARCH_MEMO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                leaf
+            } else {
+                let leaf = self.search(&self.root, values, last);
+                SEARCH_LAST.set((tree_id, Some(leaf)));
+                *s = SearchMemoSlot {
+                    tree: tree_id,
+                    key: *values,
+                    leaf: leaf as u32,
+                    valid: true,
+                };
+                leaf
+            }
+        })
     }
 }
 
@@ -485,6 +508,68 @@ thread_local! {
     /// by the tree instance (vanilla keeps the ThreadLocal per RTree; sharing
     /// across trees could bias tie-breaks with a foreign leaf index).
     static SEARCH_LAST: Cell<(usize, Option<usize>)> = const { Cell::new((0, None)) };
+    /// cont-202: direct-mapped search memo (CRUS_BIOSEARCH_MEMO=0 disables).
+    /// The cont-201 histogram pinned the RTree traversal at 5.8% + leaf_distance
+    /// 1.7% of native CPU: fill_biomes pays one find_value per quart (1024/chunk)
+    /// and surface263 one per column, while the quantized climate tuples repeat
+    /// heavily (smooth noise + truncating quantize; a quart column repeats its
+    /// depth across consecutive y-quarts). Direct-mapped (no clear storms — the
+    /// cont-200 BIOF 300k full-clear thrash lesson), full-key verified, per-tree
+    /// tagged, per-thread (mirrors the per-thread warm-start chain).
+    ///
+    /// Parity note: vanilla search is a pure function of (values, warm-start
+    /// leaf); a memo hit returns the leaf found under the warm start AT WRITE
+    /// TIME. A fresh search under a different warm start can return a different
+    /// leaf ONLY on an exact distance tie (strict < keeps the first candidate,
+    /// the warm leaf is the initial candidate). Ties are empirically gated by
+    /// the 116 goldens + the window fill-bytes hash legs and by the
+    /// biosearch_memo_matches_plain_search unit test below.
+    static SEARCH_MEMO: std::cell::RefCell<Box<[SearchMemoSlot]>> = std::cell::RefCell::new(
+        std::boxed::Box::new(
+            [const { SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false } }; SEARCH_MEMO_CAP],
+        ),
+    );
+}
+
+pub static SEARCH_MEMO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test/diag override: 0 = follow CRUS_BIOSEARCH_MEMO (default ON), 1 = force
+/// off, 2 = force on. The per-call cost is one relaxed atomic load.
+pub static SEARCH_MEMO_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+const SEARCH_MEMO_CAP: usize = 8192;
+
+#[derive(Clone, Copy)]
+struct SearchMemoSlot {
+    tree: usize,
+    key: [i64; N_PARAMS],
+    leaf: u32,
+    valid: bool,
+}
+
+#[inline]
+fn memo_on() -> bool {
+    match SEARCH_MEMO_FORCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("CRUS_BIOSEARCH_MEMO").ok().as_deref() != Some("0"))
+        }
+    }
+}
+
+#[inline]
+fn memo_slot_idx(tree: usize, values: &[i64; N_PARAMS]) -> usize {
+    // OvHasher multiply-xor mix (cont-201) over the i64 tuple + tree id.
+    let mut h = (tree as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
+    for &v in values {
+        h = (h
+            ^ ((v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ (((v as u64) >> 32).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)))
+            .rotate_left(29);
+    }
+    (h >> 8) as usize & (SEARCH_MEMO_CAP - 1)
 }
 
 /// Diagnostic timers (ns, accumulated; reset by the caller).
@@ -625,4 +710,87 @@ pub fn fill_biomes(
 /// Public quantize wrapper for diagnostics (climprobe).
 pub fn quantize_pub(v: f64) -> i64 {
     quantize(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// cont-202: the search memo must reproduce the plain warm-start search
+    /// leaf-for-leaf. Phase 3 is the tie-break risk scenario: the memo is
+    /// warmed by a REVERSED query chain (leaves found under foreign warm
+    /// starts) and then re-queried in the forward order — every memo hit must
+    /// equal the fresh plain-chain reference leaf.
+    #[test]
+    fn biosearch_memo_matches_plain_search() {
+        let src = BiomeSourceData::from_params263(include_str!("params263_overworld.json"))
+            .expect("preset parse");
+
+        // deterministic xorshift over the quantized climate ranges
+        let mut st: u64 = 0x243F_6A88_85A3_08D3;
+        let mut next = move || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            st
+        };
+        let mut tuples: Vec<[i64; N_PARAMS]> = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            tuples.push([
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 100_000) - 50_000,
+                (next() as i64 % 200_000) - 100_000,
+                0,
+            ]);
+        }
+
+        let clear_memo = || {
+            SEARCH_MEMO.with(|m| {
+                for s in m.borrow_mut().iter_mut() {
+                    *s = SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false };
+                }
+            });
+            SEARCH_LAST.set((0, None));
+        };
+
+        // phase 1: reference plain chain (memo off, fresh warm chain)
+        SEARCH_MEMO_FORCE.store(1, Ordering::Relaxed);
+        clear_memo();
+        let plain_a: Vec<usize> = tuples.iter().map(|v| src.find_value(v)).collect();
+
+        // phase 2: same-order memo chain — every leaf must equal the reference
+        SEARCH_MEMO_FORCE.store(2, Ordering::Relaxed);
+        clear_memo();
+        for (i, v) in tuples.iter().enumerate() {
+            assert_eq!(src.find_value(v), plain_a[i], "memo same-order leaf {i}");
+        }
+
+        // phase 3: warm the memo with the REVERSED chain (foreign warm
+        // starts), then re-query FORWARD — the tie-break risk scenario
+        SEARCH_MEMO_FORCE.store(2, Ordering::Relaxed);
+        clear_memo();
+        let rev: Vec<[i64; N_PARAMS]> = tuples.iter().rev().copied().collect();
+        for v in &rev {
+            src.find_value(v);
+        }
+        for (i, v) in tuples.iter().enumerate() {
+            assert_eq!(src.find_value(v), plain_a[i], "foreign-chain memo leaf {i}");
+        }
+
+        // phase 4: a second identical tree must never share slots
+        let src2 = BiomeSourceData::from_params263(include_str!("params263_overworld.json"))
+            .expect("preset parse 2");
+        SEARCH_MEMO_FORCE.store(2, Ordering::Relaxed);
+        clear_memo();
+        for (i, v) in tuples.iter().enumerate() {
+            assert_eq!(src.find_value(v), plain_a[i], "tree1 leaf {i}");
+            assert_eq!(src2.find_value(v), plain_a[i], "tree2 leaf {i} (identical tree)");
+        }
+        SEARCH_MEMO_FORCE.store(0, Ordering::Relaxed);
+        clear_memo();
+    }
 }
