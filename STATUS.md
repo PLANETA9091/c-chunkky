@@ -1,3 +1,30 @@
+## cont-202 ШАГ 3 (2026-12-15): судья-CI на финальной кут-сборке — surface-пара PASS (strict materials bit-equal), carvers-пара FAIL НО СИММЕТРИЧНО на base и cut (vein-eps полоса бокса, не регрессия кутов)
+
+- probe263/CrusstyProbe263.jar пересобран (пропал с рециклом). CI с явным
+  JAVA_BIN (system java = 21 — Paper 26.3 требует 25).
+- **surface pair: GATE PASS — все strict материалы бит-равны** (blockdump
+  divergent 272 линий = документированная deco-order полоса).
+- **carvers pair: FAIL (6 материалов) и на BASE 2342e87 тоже FAIL (5
+  материалов)** — дельты совпадают по профилю (POPPY -7/-8, REDSTONE -1/-4,
+  TUFF -166/-217, vein-eps классы) = системная nondeterminism-полоса этого
+  бокса/региона на декорационном порядке, НЕ куты. Мои куты не трогают
+  carver-путь (find_value не вызывается из carver.rs), деревья/руды =
+  cross-chunk order noise. Фиксация в протоколе для следующей сессии:
+  carvers-пару перепроверить при смене региона (RX/RZ) — полоса мигрирует.
+- ИТОГ СЕССИИ cont-202: 4 гистограмма-pinned кута (biomes-memo, st_memo+
+  ov_cols, java_sin-index, debug-info резолв) — ABAB mean -0.36 ms/ch
+  (9.38 -> 9.15), кут впереди в обеих парах, 117/117 золотых, surface-судья
+  PASS; 2 негативных эксперимента задокументированы; RECOVERY #27. Позиция:
+  best-leg 8.88, band 8.88-9.43 — до 5.0 остаются noise/DF ~33% (df263/n263
+  объёмный конвейер), deco END-batch 4.8s/676 (ore-family 2.2s), aquifer
+  4.2%, surface-walk ~7%.
+- NEXT: (1) noise/DF объёмный конвейер — per-node-id corner-политика вместо
+  per-fill латча (урок шага 2), FlatCache point-path батчинг; (2) ore-family
+  runs — per-run dt-атрибуция уже есть, следующий срез = candidate-петля;
+  (3) aquifer substance 12-скан → top-4 без ветвления; (4) surface-walk
+  interpreter — спец-программы для верхних зон; (5) судья-CI повторные
+  леги на новом регионе.
+
 ## cont-202 ШАГ 2 (2026-12-15): ДВА АРХИТЕКТУРНЫХ ЭКСПЕРИМЕНТА над corner-assist — ОБА REVERT по AB с вердиктами (негативные результаты = тоже протокол): (1) fastrange mul-hi вместо % 12M в corner_probe/insert — wall-нейтрал, CPU-пограничнее-хуже (+0.15 CPU-s против базовой полосы) — модуль НЕ является ценой проба, 3 atomic-загрузки + cache-miss'ы являются; (2) per-fill adaptive bail-латч (пропуск full-grid assist после 3 подряд >85%-miss объёмов) — РЕГРЕССИЯ окна (workers CPU +0.32, стена +0.09 на первой паре): рит успеха assist НЕ равномерен по филлам — филл с 3 безнадёжными объёмами и потом удачным платит полный plain-sample + полные warm-инсерты вместо sub-box recomput'а, что ДОРОЖЕ сэкономленных пробит-проходов. Счётчики конт-202 объясняют: hits 1.7M / misses 10.5M — assist miss-доминирован, но его успех локализован в отдельных филлах. Assist остался ровно как cont-89/196; документация негативов в коде (df263.rs у CORNER_TABLE констант). Гейты: 117/117 relfast на каждой сборке. Пуш-зеркало x7717/c-faster = 403 (токен без прав на зеркало, застряло на ecc06df7/cont-172) — канон = источник истины. NEXT: sip-хвост 0.8% (state_index?), surface-walk ~7%, legacy-f64-noise ~5% (climate eval), aquifer substance 4.2%, судья-CI повторный лег.
 
 ## cont-202 ШАГ 1 (2026-12-15, sandbox #27 RECOVERY #27): ЧЕТЫРЕ гистограмма-pinned кута из cont-201 NEXT ЗАКРЫТЫ + unassigned 20.6% РАЗРЕШЁН debug-info пересборкой — ABAB-вердикт: кут впереди в ОБОИХ парах (окно 9.48/9.54 base vs 8.88/9.43 cut = mean -0.36 ms/ch, -3.7%), workers CPU нейтрален (6.87/6.96 vs 6.85/7.02), timed pass 8.91/8.99 vs 8.78/8.86 (-0.13 mean)

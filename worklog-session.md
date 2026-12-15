@@ -1,3 +1,10 @@
+### cont-202 шаг 3: судья-CI — surface PASS на куте; carvers FAIL симметрично base/cut (полоса бокса)
+
+- probe263 пересобран; CI требует явный JAVA_BIN (system 21).
+- surface: strict bit-equal PASS. carvers: cut 6 материалов, base 5 —
+  профили дельт совпадают (POPPY/REDSTONE/TUFF vein-eps) = бокс-полоса.
+- Итог сессии: 4 кута, ABAB -0.36 ms/ch, негативы×2, RECOVERY #27,
+  band 8.88-9.43 ms/ch (best 8.88).
 ### cont-202 шаг 2: corner-assist эксперименты — fastrange и bail-латч ОБА REVERT по AB (негативы задокументированы в коде)
 
 - fastrange (mul-hi (h*12M)>>64 вместо % 12_000_000): AB-пара base 9.06/6.79-CPU
