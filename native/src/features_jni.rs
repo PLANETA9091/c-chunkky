@@ -1437,6 +1437,18 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
     // native run would desync that feature's own RNG stream. -2 = delegate.
     // Early exit BEFORE the JniLevel/bridge setup (cheap, no upcalls).
     if !crate::features_place::placed_fully_supported(&d.state.reg, &name, 0) {
+        // cont-203 diag: why does this feature still ride the java lane?
+        static DIAG_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if DIAG_N.load(std::sync::atomic::Ordering::Relaxed) < 12
+            && std::env::var("CRUS_DELEG_DIAG").as_deref() == Ok("1")
+            && DIAG_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 12
+        {
+            let reason = crate::features_place::deleg_unsupported_reason(&d.state.reg, &name);
+            eprintln!(
+                "[deleg-diag] {name}: {}",
+                reason.unwrap_or_else(|| "unknown".into())
+            );
+        }
         return -2;
     }
     // NOTE: env may be attached to a worker thread; direct upcalls only.

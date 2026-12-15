@@ -1,0 +1,5 @@
+=== probe leg orediag (2026-12-15T16:59:17Z) ===
+--- boot Done=1 after 25s ---
+--- drained after 6 polls (count=1040 stable=6) ---
+--- prewarm rect +ring1 (direct driver, idle span) ---
+

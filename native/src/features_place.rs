@@ -259,6 +259,71 @@ pub fn placed_fully_supported(reg: &FeatureRegistry, name: &str, depth: u32) -> 
     cfg_fully_supported(reg, feature, depth + 1)
 }
 
+/// cont-203 diag (CRUS_DELEG_DIAG=1, diagnostic-only, no parity surface):
+/// the first node in the placed->configured graph whose support check fails,
+/// for the deleg-verdict forensics (why does patch_grass_forest/cave_vines
+/// still ride the java lane in the honest window). Returns None = supported.
+pub fn deleg_unsupported_reason(reg: &FeatureRegistry, name: &str) -> Option<String> {
+    fn walk_cfg(reg: &FeatureRegistry, cfg_name: &str, depth: u32) -> Option<String> {
+        if depth > 64 {
+            return Some(format!("{cfg_name}: depth"));
+        }
+        let Some(cfg) = reg.configured.get(cfg_name) else {
+            return Some(format!("{cfg_name}: missing configured"));
+        };
+        let sub = |n: &String| walk_placed(reg, n, depth + 1);
+        match cfg {
+            FeatureCfg::BlockColumn { layers, allowed, .. } => {
+                if matches!(allowed, BlockPredicate::Unsupported(_)) {
+                    return Some(format!("{cfg_name}: block_column allowed Unsupported"));
+                }
+                for (i, (_, sp)) in layers.iter().enumerate() {
+                    if !state_src_supported(sp) {
+                        return Some(format!("{cfg_name}: layer[{i}] provider {sp:?}"));
+                    }
+                }
+                None
+            }
+            FeatureCfg::RandomPatch { inner, .. } => sub(inner),
+            FeatureCfg::RandomSelector { entries, default } => {
+                for (i, (_, n)) in entries.iter().enumerate() {
+                    if let Some(r) = sub(n) {
+                        return Some(format!("{cfg_name}: entry[{i}] -> {r}"));
+                    }
+                }
+                sub(default).map(|r| format!("{cfg_name}: default -> {r}"))
+            }
+            FeatureCfg::SimpleRandomSelector { entries } => {
+                for (i, n) in entries.iter().enumerate() {
+                    if let Some(r) = sub(n) {
+                        return Some(format!("{cfg_name}: entry[{i}] -> {r}"));
+                    }
+                }
+                None
+            }
+            other => {
+                // reuse the boolean check; the diag only needs the NODE
+                let ok = cfg_fully_supported(reg, cfg_name, depth);
+                if ok {
+                    None
+                } else {
+                    Some(format!("{cfg_name}: {other:?} not fully supported"))
+                }
+            }
+        }
+    }
+    fn walk_placed(reg: &FeatureRegistry, name: &str, depth: u32) -> Option<String> {
+        if depth > 64 {
+            return Some(format!("{name}: depth"));
+        }
+        let Some(PlacedDef { feature, .. }) = reg.placed.get(name) else {
+            return Some(format!("{name}: missing placed"));
+        };
+        walk_cfg(reg, feature, depth + 1)
+    }
+    walk_placed(reg, name, 0)
+}
+
 fn cfg_fully_supported(reg: &FeatureRegistry, cfg_name: &str, depth: u32) -> bool {
     if depth > 64 {
         return false;

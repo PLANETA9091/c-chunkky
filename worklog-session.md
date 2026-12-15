@@ -11378,3 +11378,16 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   TERRAIN 84 live-fill загадка, + утил 96%.
 - УЗЕЛ: fast (бут 20-25s) / slow (43-45s) ×1.55 — все вердикты ABAB в
   одном режиме; цель 5.0 = ориентир исходного (быстрого) узла.
+
+## cont-203 (2026-12-15): recovery #28 + targets.md + deleg-cut (DELEG 1804→0, wall нейтрален, парити 475<608)
+1. Рецикл: c-faster/ потерян (cont-173..202 не пушены), артефакты download уцелели. Клон canon
+   (1059cbe). Registry: sparse-cache бит (cargo internal error) → снос + re-fetch; JDK25 deb;
+   paperclip f649771a. relfast/plugin = байт-в-байт артефакты cont-202.
+2. docs/targets.md создан (мандат). B1: bench/bench_cont202_rebuild_base.txt — wall 9.02 ms/ch,
+   band cont-202 воспроизведён; TPS 20.0; Workers 6.83 CPU-s.
+3. A6 deleg-cut: diag (delegdiag.rs) → 3 dangling minecraft:* placed (TerraLith оверрайды с
+   до-26.3 рефами; сервер их не видит — dpz игнорируется Paper'ом, DFU-миграция живёт только
+   в серверном реестре; crusdelegdump зафиксировал live = vanilla count2+32). Фиксы:
+   mode-2 дефолт + dangling→vanilla. 117/117; парити-пара 475<608; delegate=0.
+4. Урок повторён: wall не двигается — deco-лейны перекрывают deleg-хвост статусной работой.
+   Следующий рычаг по цифрам: ore box-итерация (2.7s/окно) → SIMD; потом fill noise/DF.

@@ -1,0 +1,47 @@
+=== leg OFF1 (canon kill-switches) ===
+--- snapped OFF1: 12 region files ---
+=== leg ON (defaults: mode2 + dangling-vanilla) ===
+--- snapped ON: 12 region files ---
+=== leg OFF2 (noise baseline) ===
+--- snapped OFF2: 12 region files ---
+=== diffs (treatment OFF1-vs-ON, noise OFF1-vs-OFF2) ===
+chunk 3000,3004: DIFF n=24 (98304 blocks)
+chunk 3001,3004: DIFF n=58 (98304 blocks)
+chunk 3002,3004: DIFF n=4 (98304 blocks)
+chunk 3000,3005: DIFF n=55 (98304 blocks)
+chunk 3001,3005: DIFF n=26 (98304 blocks)
+chunk 3002,3006: DIFF n=19 (98304 blocks)
+chunk 3011,3007: DIFF n=4 (98304 blocks)
+chunk 3006,3008: DIFF n=39 (98304 blocks)
+chunk 3007,3008: DIFF n=60 (98304 blocks)
+chunk 3009,3008: DIFF n=1 (98304 blocks)
+chunk 3006,3009: DIFF n=40 (98304 blocks)
+chunk 3007,3009: DIFF n=96 (98304 blocks)
+chunk 3005,3010: DIFF n=7 (98304 blocks)
+chunk 3000,3011: DIFF n=8 (98304 blocks)
+chunk 3001,3011: DIFF n=7 (98304 blocks)
+chunk 3002,3011: DIFF n=7 (98304 blocks)
+chunk 3005,3011: DIFF n=2 (98304 blocks)
+chunk 3007,3011: DIFF n=8 (98304 blocks)
+chunk 3008,3011: DIFF n=2 (98304 blocks)
+TOTAL diffs: 475
+chunk 3000,3002: DIFF n=3 (98304 blocks)
+chunk 3000,3004: DIFF n=21 (98304 blocks)
+chunk 3001,3004: DIFF n=70 (98304 blocks)
+chunk 3000,3005: DIFF n=11 (98304 blocks)
+chunk 3001,3005: DIFF n=256 (98304 blocks)
+chunk 3002,3005: DIFF n=57 (98304 blocks)
+chunk 3000,3006: DIFF n=5 (98304 blocks)
+chunk 3001,3006: DIFF n=83 (98304 blocks)
+chunk 3002,3006: DIFF n=41 (98304 blocks)
+chunk 3011,3007: DIFF n=2 (98304 blocks)
+chunk 3009,3008: DIFF n=1 (98304 blocks)
+chunk 3000,3009: DIFF n=13 (98304 blocks)
+chunk 3005,3010: DIFF n=7 (98304 blocks)
+chunk 3000,3011: DIFF n=9 (98304 blocks)
+chunk 3001,3011: DIFF n=7 (98304 blocks)
+chunk 3002,3011: DIFF n=7 (98304 blocks)
+chunk 3005,3011: DIFF n=3 (98304 blocks)
+chunk 3007,3011: DIFF n=8 (98304 blocks)
+chunk 3008,3011: DIFF n=4 (98304 blocks)
+TOTAL diffs: 608

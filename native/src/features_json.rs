@@ -710,9 +710,15 @@ pub fn provider_ref_json(s: &str) -> Option<String> {
 fn prov_resolve_mode() -> u8 {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("CRUS_PROV_RESOLVE").ok().as_deref() {
+        Some("0") => 0u8,
         Some("1") => 1u8,
         Some("2") => 2u8,
-        _ => 0u8,
+        // cont-203: mode 2 (the cave_vines body/head whitelist) is the
+        // DEFAULT — the cont-198 region_diff verdict proved the cave_vines
+        // native port parity-exact vs its java delegate (0 deleg diffs), and
+        // the deleg hop costs ~0.9s lane/window (76 runs x ~11.7ms). The
+        // blanket fallback (old default 0) stays reachable via =0.
+        _ => 2u8,
     })
 }
 

@@ -1821,3 +1821,36 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   PUMP=1 DM=1600 DL=4 (kill: PUMP=0/NOSNAP=1/FREEZE_NATIVE=0). Артефакты: download/
   libcrussty_chunkgen_cont198.so (9002184B) + CrusstyGen_cont198.jar. Canon push e93a38f0.
 - NEXT до 5: порты (judge-CI валидация), struct порт, deco compute floor, apply bulk.
+
+## CONT-203 (2026-12-15, sandbox #26): RECOVERY #28 (рецикл: repo+JDK+registry), база воспроизведена 9.02 ms/ch (band cont-202 ✓), docs/targets.md (мандатный протокол), deleg-cut: DELEG-батч 1804ms → 0, wall нейтрален, парити-пара 475<608, 117/117
+- **RECOVERY #28**: полный рецикл снёс c-faster/ (source cont-173..202 был НЕ запушен; живы
+  были только артефакты download/cont202_*). Восстановление: клон canon main (1059cbe cont-202
+  step 3; x7717-зеркало застряло на cont-172, token 403 на пуш — canon = источник истины);
+  cargo registry src ре-экстракция (scripts/cargo_registry_reextract.sh) + снос индекс-кэша
+  (cargo 1.100.1 "failed to find jni-sys in path source" = битый sparse-cache; registry re-fetch
+  через сеть); JDK 25.0.5.1+2 deb-экстракт (bin/ потёрт, harness/jdk25_deb_extract.sh +
+  fix_jdk_deb_conf.sh); paper.jar канонический paperclip f649771a (55250599B, bootstrap 222);
+  relfast .so 21979320B = download-артефакт cont202 БАЙТ-В-БАЙТ; plugin jar 179785B = cont202.
+- **docs/targets.md** (мандат пользователя: единственный список работы; B1 baseline done с
+  сырым bench/bench_cont202_rebuild_base.txt: wall 5.196s = 9.02 ms/ch (576), waves2 FULL 5016
+  (TERRAIN 1658/FEATURES 4631/LIGHT 5016), e2e=2.80 ramp=429 deco_tail=2962, TPS 20.0,
+  Workers 6.83 CPU-s (131%), batch-kind END 4575.6/DELEG 1804.3/FREEZE 757.3, ore-семейство
+  ~2460ms, cc 1.71M hits/10.42M miss).
+- **DELEG-CUT (часть A6)**: корень 154 deleg-ранов/окно = TerraLith-оверрайды minecraft:*
+  placed с dangling рефами (placed patch_grass_forest → configured "minecraft:patch_grass" —
+  имени НЕТ в 26.3 vanilla; live-сервер резолвит VANILLA-конфиг через DFU-миграцию, нативный
+  реестр видел сырой пак-JSON → gate=false → java-лейн 11.7ms/call). crusdelegdump
+  (scripts/delegdump_leg.sh): live patch_grass_forest = count2+32 simple_block short_grass =
+  embedded vanilla. ФИКСЫ: (1) prov_resolve mode-2 дефолт (cave_vines_body/head whitelist;
+  kill-switch CRUS_PROV_RESOLVE=0); (2) dangling-override → vanilla-текст (CRUS_DANGLING_VANILLA=0;
+  scope: patch_grass_forest + brown/red_mushroom_swamp, diag-бин native/src/bin/delegdiag.rs:
+  ровно 3 dangling minecraft:* placed). Verdict: delegate=0, DELEG 1804→0, upcalls 152227→135874,
+  lane CPU −0.45 CPU-s, wall НЕЙТРАЛЕН (9.53 vs band 8.88-9.43 — урок cont-197 «deleg-порт
+  невиден в стене» воспроизведён); парити region_diff 144 чанков: treatment 475 < noise 608,
+  категории одинаковы (vein/clay band); 117/117 golden (bench/probe_cut203_deleg.txt,
+  bench/parity_pair_cont203.txt).
+- **ИНСТРУМЕНТЫ**: scripts/bench_targets.sh (canon leg + raw в bench/), probe_leg.sh,
+  parity_pair.sh (OFF/ON/OFF' + region_diff), delegdump_leg.sh, BENCH_PROBE-блок в e2e
+  (tps/entities/tick), deleg_unsupported_reason (features_place.rs) + CRUS_DELEG_DIAG.
+- **NEXT**: ore box-итерация SIMD (A6b; diag-leg OT=1 в полёте — проверить orebody/boxw/cand
+  split), fill noise/DF объёмный конвейер (A1/A2), deco-reorder (A7).

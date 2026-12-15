@@ -600,6 +600,16 @@ echo "--- stats (window armed) ---"
 $RCON crusgenstats 2>/dev/null | head -4
 $RCON "crusgenstats winhist" > /tmp/wh_raw.txt 2>&1 || true
 ( tail -1 /tmp/wh_raw.txt ) || true
+# targets.md B1 probe: TPS / entities / tick time raw capture (env-gated,
+# additive — the canon leg numbers above are untouched).
+if [ "${BENCH_PROBE:-0}" = "1" ]; then
+  echo "--- bench probe: tps / entities / tick ---"
+  $RCON "tps" 2>/dev/null | head -3
+  $RCON "paper tps" 2>/dev/null | head -3
+  $RCON "tick status" 2>/dev/null | head -4
+  $RCON "paper entity list" 2>/dev/null | head -6
+  $RCON "crusgenstats" 2>/dev/null | tail -8
+fi
 # cont-190 SAVE=1 epilogue: re-enable writes, flush every completed chunk to
 # the region files BEFORE the stop (parity dumps need real saves; the cont-177
 # stub-region lesson), and let the JIT/save storm land HERE — after t1, off

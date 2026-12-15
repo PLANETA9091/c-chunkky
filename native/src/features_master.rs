@@ -198,6 +198,49 @@ pub fn build_deco_ctx_src(
             placed.push(((*n).to_string(), (*t).to_string()));
         }
     }
+    // cont-203 DANGLING-OVERRIDE RESOLUTION: the server (Paper 26.3) ignores
+    // the .dpz pack files for its own registry — a pack override of a
+    // minecraft:* placed feature never reaches the JAVA delegate lane, which
+    // resolves the VANILLA entry instead. When the pack override's configured
+    // ref dangles (the 26.3 rename "minecraft:patch_grass"->"minecraft:grass"
+    // lives only in the DFU migration), the native registry would gate the
+    // feature to the java lane and pay the full delegate hop for output the
+    // server computes VANILLA. Mirror the live registry: if a pack placed
+    // entry references a configured feature that exists NEITHER in the pack
+    // set NOR in the 26.3 vanilla table, and the vanilla table has an entry
+    // for the same name, keep the VANILLA entry (live-resolved semantics,
+    // crusdelegdump minecraft:patch_grass_forest = vanilla count 2+32
+    // simple_block short_grass — the pack's count-5 override never ran).
+    // Scope today: minecraft:patch_grass_forest, brown_mushroom_swamp,
+    // red_mushroom_swamp (delegdiag bin: exactly the 3 dangling minecraft:*
+    // names). Kill-switch CRUS_DANGLING_VANILLA=0 restores the pack text.
+    if std::env::var("CRUS_DANGLING_VANILLA").ok().as_deref() != Some("0") {
+        let van_cfg: std::collections::HashSet<&str> = crate::features_vanilla_data263::VANILLA_CONFIGURED_263
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        let van_pl: std::collections::HashMap<&str, &str> =
+            crate::features_vanilla_data263::VANILLA_PLACED_263
+                .iter()
+                .map(|(n, t)| (*n, *t))
+                .collect();
+        placed = placed
+            .into_iter()
+            .map(|(name, text)| {
+                let dangling = crate::json::parse(&text).ok().and_then(|j| {
+                    j.get("feature")
+                        .and_then(|v| v.as_str())
+                        .map(|f| !pack_cfg.contains(f) && !van_cfg.contains(f))
+                });
+                if dangling == Some(true) {
+                    if let Some(vt) = van_pl.get(name.as_str()) {
+                        return (name.clone(), (*vt).to_string());
+                    }
+                }
+                (name, text)
+            })
+            .collect();
+    }
     // Seed the state-provider alias set BEFORE decode_registry: the 8 vanilla
     // 26.3 block_state_provider entries + every pack-provided
     // worldgen/block_state_provider/*.json name. A bare-string state-provider
