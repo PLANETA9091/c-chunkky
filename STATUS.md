@@ -1862,3 +1862,35 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 - **LANDED**: (1) CRUS_BIOSEARCH_MEMO default ON→OFF (opt-in =1; doc несёт измеренный вердикт); (2) quantize_f32 hoist на колонку (96×5 ре-квантований → 1×5, бит-точный CSE). Числа: relfast интерлив-цикл: baseline-ON 1.658 mean / OFF 1.579 / cut 1.580 = **−4.7% стенда биома**; release −2.2%; направление консистентно в 3 сессиях. Wall-вердикт на CI (дельта CPU-pinned ~0.03 ms/ch — погребена ±1.3).
 - **ГЕЙТЫ**: 117/117 goldens relfast; decoab fill-bytes **bbe2b2ae533d9606** (оба пасса, relfast); cargo check --all-targets чист; сырые: bench/biosearch_cont206{,_base}.txt (baseline через stash-цикл). CI на a4742602: native SUCCESS + plugin SUCCESS, integration FAIL = maven-флейк новой формы (~63s непрерывных HTTP-ошибок repo1 — все 5 ретраев истекли) → каскад «missing CrusstyProbe263.jar». **Шаг 2 (a86a781c)**: третий fallback — Google-зеркало maven-central + || true деградация вместо смерти шага.
 - **NEXT по A5-кластеру** (осталось = константа самого search: прунинг не стреляет — bbox верхних уровней широк в 5 полях и не режет depth-точки): i64-SIMD dist_sum по детям RTree (vpmullq AVX-512DQ, SoA-раскладка Node::SubTree space), бит-точность того же класса (те же i64-операции, без пере-упорядочивания обхода). Мандатный список: A5 «частично done», A2/A3/A4/A7/A8 — todo.
+
+---
+
+## CONT-206b (2026-12-16, sandbox #29, параллельная верификация): RECOVERY #29 + свежий baseline 7.69/7.75 ms/ch (band упал с 9.02 — deleg/prebuilt уже в HEAD) + A5 трёхпутевой вердикт + cont-206 профиль + ore-диаг
+
+- **RECOVERY #29**: рецикл снёс cargo/JDK; re-clone canon 69521489, rustup 1.100.1,
+  JDK 25.0.5, paper.jar sha OK, versions/libraries в repo server263; plugin/probe с
+  явным JAVA_HOME (java=21 отказ 69.0). relfast 22168064B, 117/117.
+- **НОВЫЙ УРОК**: не линковать .so во время лега (dlopen лениво маппит текст;
+  перезапись = франкенштейн-образ) — первый base-лег убит, артефакт изолирован
+  (so_base_head, верифицирован размером); bench_targets.sh получил SO_DIR-passthrough.
+- **B1' BASELINE (canon ABAB)**: window 4.430/4.465s = **7.69/7.75 ms/ch**; waves timed
+  TERRAIN 938 | FEATURES 3559 | LIGHT 4050 | FULL 4050 = 7.03 timed — стена = deco
+  (85%); ore-семейство ~2.5s lane-wall, trees 519.84ms/78, canyon 658ms, acq 1823ms/676,
+  upcalls 136k; Workers 5.29 CPU-s (59.7% двух ядер). /paper tick probe build 222
+  отклоняет «tick status» (TPS не снят, сырой вывод сохранён).
+- **A5 verdict**: (P) per-column банки — офлайн NET-ОТРИЦАТЕЛЬНО (1.600 vs 1.569; fill-walk
+  не имеет внутренних повторов) → отброшено; (S) site-split (fill walk = plain vanilla,
+  deco JNI/point_biome держат мемо) — honest ABAB 7.65/7.74 vs 7.69/7.75 = wall-нейтрал,
+  ПРИНЯТ (parity-поверхность строго меньше, машина мемо с fill-волка снята); (F) column-
+  fold арена — бит-точность доказана тестом, но 7594 entries → арена 8018 узлов,
+  precompute 0.37ms/chunk съедает экономию (micro 222 vs 196ns, bench 2.73 vs 1.61) →
+  отброшено, default OFF, код+тест живы. 118/118 goldens.
+- **ПРОФИЛЬ cont-206** (12x12 без пака, смещён к router-biome): sample_volume_inner 19.0%,
+  vecf::avx512::vc 5.8, **Param::distance 5.1** (топ-функция), gradient_dot 4.4,
+  perlin get 3.2, lerp 5.0, spline 3.7, aquifer 3.6, search 2.5, place_ore 1.6.
+- **ORE-ДИАГ (OT=1, сегменты суммированы)**: orebody 9.47s (диаг-инфляция), boxw 7.16s=76%,
+  bioft 2.69s, gateq 1.09s, gridb 1.05s, itern ~4.96B/window; cand pre/post записаны.
+- **NEXT до 5.0** (стена −2.7): A7 перекрытие волн (TERRAIN 938ms скрыть под deco),
+  A11 deco per-run срезы (ore-кандидатный путь/trees/canyon), A12 acq-ожидание,
+  A2 AVX-512 хвост градиента (Param::distance уже векторизуется LLVM — проверять
+  на canon-профиле), A3 aquifer top-4 branchless. Каждый следующий шаг = leg + сырой вывод.

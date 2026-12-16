@@ -11391,3 +11391,27 @@ CRUS_ORE_TIMING маппится в diag-гейт.
    mode-2 дефолт + dangling→vanilla. 117/117; парити-пара 475<608; delegate=0.
 4. Урок повторён: wall не двигается — deco-лейны перекрывают deleg-хвост статусной работой.
    Следующий рычаг по цифрам: ore box-итерация (2.7s/окно) → SIMD; потом fill noise/DF.
+
+### cont-206 (2026-12-16, sandbox #29): recovery #29, baseline 7.69/7.75, A5 (S принят, P/F отброшены), профиль cont-206, ore-диаг
+1. RECOVERY #29: re-clone canon (69521489), rustup stable 1.100.1, JDK 25.0.5 tar →
+   tools/jdk-25.0.5.1+2 (mv-merge поверх conf), paper.jar f649771a OK, versions+libraries
+   в repo server263, plugin jar 183745B + probe 5531B с JAVA_HOME/JAVAC явными.
+   Урок: javac = JDK21 (класс 69 отказ) без JAVA_HOME; javac = путь-переменная
+   в probe build.sh (JAVAC=... абсолютный).
+2. Первый base-лег УБИТ пересборкой .so в полёте (dlopen лениво маппит — франкенштейн).
+   Изоляция: so_base_head/ (22168064B верифицирован), bench_targets.sh SO_DIR passthrough.
+3. B1' baseline ABAB: 7.69/7.75 ms/ch (band упал с 9.02 — HEAD уже несёт deleg-cut,
+   prebuilt, hm_update). Timed: TERRAIN 938 | FEATURES 3559 | FULL 4050. Стена = deco 85%.
+4. A5-P (банки 16×256): реализовано + phase-5 тест; офлайн 1.600 vs 1.569 — отрицательно
+   (fill-walk без внутренних повторов — гипотеза интерлива закрыта). ОТБРОШЕНО.
+5. A5-S (site-split): fill walk → find_value_plain; deco JNI + point_biome263 = мемо.
+   ABAB: 7.65/7.74 vs 7.69/7.75 — wall-нейтрал, ПРИНЯТ (строже parity, минус машина).
+6. A5-F (column-fold): арена бит-точна (тест 4096+depth-sweep), но 7594 entries →
+   precompute 0.37ms/chunk; micro 222 vs 196ns; bench 2.73 vs 1.61. ОТБРОШЕНО
+   (default OFF, CRUS_BIO_FOLD=1). Баги пойманы микро-бенчем: дети-диапазон поглощал
+   потомков → reserved slices.
+7. Профиль cont-206 (packless 12x12): Param::distance 5.1% топ, sample_volume_inner 19.0%,
+   vecf avx512 5.8, aquifer 3.6, place_ore 1.6.
+8. Ore-диаг (OT=1): boxw 76% orebody, bioft 2.69s, itern 4.96B/window. A11/A12 rows.
+9. Goldens: 117 → 118/118 (biosearch phase-5 + biofold тесты).
+10. NEXT: A7 перекрытие волн, A11 ore/trees/canyon срезы, A12 acq, A2 AVX-512.
