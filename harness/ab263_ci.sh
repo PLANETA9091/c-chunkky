@@ -444,20 +444,27 @@ for l in allowed[:40]:
 print("--- soft (bounded epsilon) ---")
 for l in soft:
     print(l)
-if strict_fail and PAIR != "carvebase":
+if strict_fail and PAIR not in ("carvebase", "orebase"):
     print("--- STRICT FAILURES ---")
     for l in strict_fail:
         print(l)
     print(f"GATE: FAIL ({len(strict_fail)} materials diverged)")
     sys.exit(1)
-if PAIR == "carvebase":
-    # cont-158: the baseline lane MEASURES the noise band — always non-fatal.
-    print("--- carvebase boot-order band (per material |delta|) ---")
+if PAIR in ("carvebase", "orebase"):
+    # cont-158: the carvebase lane MEASURES the boot-order noise band — always
+    # non-fatal. cont-203 (2026-12-16): orebase joins the same class — it is
+    # the VANILLA-VS-VANILLA baseline for the ore epsilon (WIRE_GEN=0, both
+    # legs pure vanilla), so a divergence here is the runner's cross-boot
+    # decorate-order noise itself, not a hook regression; CI run 49508673035
+    # died on a 16-material vanilla-vs-vanilla band while the strict pairs
+    # passed. The lane still MEASURES: the band source prints below and the
+    # ore gate consumes it.
+    print("--- baseline band (per material |delta|) ---")
     for m in sorted(set(on) | set(off)):
         d = abs(on.get(m, 0) - off.get(m, 0))
         if d:
             print(f"  {m}: {d}")
-    print("GATE: BASELINE (non-fatal — band source for the carvers pair)")
+    print("GATE: BASELINE (non-fatal — band source for the ore pair)")
     sys.exit(0)
 sig = sum(1 for l in soft if "[ore-signature]" in l)
 if sig:

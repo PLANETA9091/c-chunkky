@@ -67,10 +67,22 @@ jobs:
         run: |
           # HARD GATE: the bridge deco tail's fill bytes are the deterministic
           # contract — the 12x12 window hash must be BIT-IDENTICAL on every
-          # runner (the cont-180 pre/post parity hash; a diff = worldgen drift).
+          # runner (the cont-203 re-anchor bbe2b2ae533d9606; a diff = worldgen
+          # drift). Re-anchor provenance (verified locally, byte-identical to
+          # CI on 58619822, deterministic across 4 runs): the cont-203
+          # deleg-cut flipped the deliberate deco-behavior defaults —
+          # dangling-override -> vanilla semantics (CRUS_DANGLING_VANILLA,
+          # crusdelegdump proved live=vanilla count2+32) and prov-resolve
+          # mode2 default (CRUS_PROV_RESOLVE=0; DELEG batch 1804ms -> 0) —
+          # which legitimately moved the deco window bytes; parity was
+          # re-proven at the region level (region_diff treatment 475 < noise
+          # 608) and 117/117 goldens. The A9 prebuilt-sections + A10
+          # hm_update early-out cuts are output-neutral on this window (hash
+          # identical at 66be1cfd == 58619822; the prebuilt palette-shape
+          # diffs are singleton-vs-linear-1 encoding, blocks bit-identical).
           H=$(CRUS_DECO_PREFETCH=0 cargo run --release --bin decoab -- 40 40 12 2>/dev/null | grep -m1 "fill-bytes hash" | awk '{print $3}')
           echo "fill-bytes hash: $H"
-          test "$H" = "a335ee8e7d625638" || { echo "FILL-BYTES PARITY GATE FAILED"; exit 1; }
+          test "$H" = "bbe2b2ae533d9606" || { echo "FILL-BYTES PARITY GATE FAILED"; exit 1; }
           # Pricing lanes (non-fatal): the phase split + the opt-in prefetch
           # lane's verdict on THIS runner class (measured 2-core sandbox:
           # prefetch REGRESSES the cold heal wall — CPU saturated; the CI
