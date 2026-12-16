@@ -1251,6 +1251,15 @@
    "A12 acq wait",
    "A2 AVX-512",
    "A3 aquifer"
+  ],
+  "simd_next": {
+   "verdict": "нейтрально-отрицательный офлайн (+2% / шум) — default OFF CRUS_BIO_SIMD=1",
+   "bit_exact": "biofold phase-4: 4096 tuples + 14k depth sweep SIMD==scalar green",
+   "conclusion": "biomes cluster measured to its floor; next front = A7/A11/A12 (deco wall)"
+  },
+  "push": [
+   "08572138",
+   "85eff784"
   ]
  }
 }

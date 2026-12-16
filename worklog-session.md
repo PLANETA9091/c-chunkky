@@ -11415,3 +11415,15 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 8. Ore-диаг (OT=1): boxw 76% orebody, bioft 2.69s, itern 4.96B/window. A11/A12 rows.
 9. Goldens: 117 → 118/118 (biosearch phase-5 + biofold тесты).
 10. NEXT: A7 перекрытие волн, A11 ore/trees/canyon срезы, A12 acq, A2 AVX-512.
+
+### cont-206b step 2 (2026-12-16): A5-next SIMD dist_sum leg закрыт (SoA + vpmullq, бит-точно, офлайн нейтрален → default OFF)
+11. SoA-раскладка детей в flatten_arena (14×8 i64 lanes/chunk) + simd_dist_block
+    (AVX-512DQ vpmullq) + search_arena_full + routing в find_value.
+12. Бит-точность: biofold phase-4 (4096 кортежей + 14k depth-sweep, SIMD==scalar
+    зелёные) — wrapping-ассоциативность i64. 118/118 goldens.
+13. Офлайн A/B: SIMD 1.588 vs scalar 1.558 (+2%), вторая пара инвертирована в
+    шуме → LLVM уже автовекторизует scalar dist_sum → DEFAULT OFF (opt-in =1).
+14. Итог кластера биомс: мемо (0% повторов) / branchless distance (+2-3% cmov) /
+    SIMD dist_sum (нейтрал) — остаток = неразложимая арифметика. Биомс-кластер
+    закрыт до пола; следующий фронт = A7/A11/A12 (стена deco).
+15. Пуш: 08572138 (merge конт-206b) + 85eff784 (SIMD leg).
