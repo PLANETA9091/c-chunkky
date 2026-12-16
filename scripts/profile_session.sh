@@ -17,6 +17,7 @@ PROF_OUT="/tmp/crus_prof_${TAG}.samples"
 export CRUS_FILL_THREADS=2
 export CRUS_ALLOW_PARALLEL=1
 export CRUS_PROF=1
+export CRUS_NATIVE_DECO=1   # b2 fix: the sampler installs at the first deco batch — no deco, no samples
 export CRUS_PROF_OUT="$PROF_OUT"
 JAVA=/home/z/my-project/tools/jdk-25.0.5.1+2/bin/java
 
@@ -75,7 +76,7 @@ rcon_w() {
 rcon_w "forceload add $(blockof 48) $(blockof 48) $(( $(blockof 55) + 15 )) $(( $(blockof 55) + 15 ))" >/dev/null
 WARMED=0
 for i in $(seq 1 60); do
-  n=$(rcon_w "crusgenstats" | grep -m1 -oE 'chunks=[0-9]+' | sed 's/chunks=//' || echo 0)
+  n=$(rcon_w "crusgenstats" | grep -oE 'chunks=[0-9]+' | head -1 | sed 's/chunks=//' || echo 0)
   [ "${n:-0}" -ge 64 ] && { WARMED=1; break; }
   sleep 2
 done
@@ -89,7 +90,7 @@ WIN_T0=$(date +%s%3N)
 rcon_w "forceload add $(blockof 80) $(blockof 80) $(( $(blockof 91) + 15 )) $(( $(blockof 91) + 15 ))" >/dev/null
 GOT=0
 for i in $(seq 1 90); do
-  n=$(rcon_w "crusgenstats" | grep -m1 -oE 'chunks=[0-9]+' | sed 's/chunks=//' || echo 0)
+  n=$(rcon_w "crusgenstats" | grep -oE 'chunks=[0-9]+' | head -1 | sed 's/chunks=//' || echo 0)
   [ "${n:-0}" -ge 144 ] && { GOT=1; break; }
   sleep 2
 done
@@ -98,6 +99,18 @@ WIN_MS=$(( WIN_T1 - WIN_T0 ))
 echo "window: ${WIN_MS} ms / 144 chunks = $(( WIN_MS / 144 )).$(( WIN_MS * 10 / 144 % 10 )) ms/ch (ok=$GOT, final chunks=$n)" >> "$REPORT"
 echo "window: ${WIN_MS} ms / 144 = $(( WIN_MS / 144 )).$(( WIN_MS * 10 / 144 % 10 )) ms/ch"
 rcon_w "crusgenstats" >> "$REPORT" 2>/dev/null
+
+# cont-203 b2 fix: the sampler installs at the FIRST DECO BATCH — wait for
+# the deco drain before stopping, else the native profile is empty (measured:
+# 144 fills done while deco stage chunks=0 -> NO SAMPLES FILE).
+DECO_OK=0
+for i in $(seq 1 120); do
+  d=$(grep -a -m1 -oE "native deco stage: chunks=[0-9]+" "$SRV/run.out" 2>/dev/null | sed 's/.*chunks=//' || echo 0)
+  [ "${d:-0}" -ge 144 ] && { DECO_OK=1; break; }
+  sleep 2
+done
+echo "deco drain: chunks=$d (ok=$DECO_OK)" >> "$REPORT"
+sleep 8
 
 # --- GRACEFUL stop (atexit flush!) ---------------------------------------------
 echo "stop" > "$SRV/run.in" 2>/dev/null || true

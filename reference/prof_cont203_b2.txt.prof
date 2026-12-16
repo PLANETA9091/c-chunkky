@@ -1,0 +1,2 @@
+> [c-prof] SIGPROF sampler installed: .so range 0x7fedb2f46000-0x7fedb37ff000, 1ms ITIMER_PROF, out=/tmp/crus_prof_cont203_b2.samples
+> [c-prof] flush(atexit): 14878 samples (head=14878, outside=39140, dropped=0)
