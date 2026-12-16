@@ -1,0 +1,24 @@
+CC NODEDIAG nodes=25 corners=12188750 hits=1771426 (14.5%) boxes=5109
+CC NODEDIAG decile 0: nodes=2 rate[16.6%..16.5%] corners=193550 (1.6% of mass) hits=32053
+CC NODEDIAG decile 1: nodes=3 rate[16.5%..16.5%] corners=290325 (2.4% of mass) hits=47923
+CC NODEDIAG decile 2: nodes=2 rate[14.9%..14.9%] corners=1134350 (9.3% of mass) hits=168659
+CC NODEDIAG decile 3: nodes=3 rate[14.9%..14.8%] corners=1701525 (14.0% of mass) hits=252591
+CC NODEDIAG decile 4: nodes=2 rate[14.7%..14.7%] corners=1190700 (9.8% of mass) hits=174559
+CC NODEDIAG decile 5: nodes=3 rate[14.6%..14.6%] corners=1786050 (14.7% of mass) hits=261413
+CC NODEDIAG decile 6: nodes=2 rate[14.4%..14.4%] corners=1178450 (9.7% of mass) hits=169770
+CC NODEDIAG decile 7: nodes=3 rate[14.4%..14.4%] corners=1767675 (14.5% of mass) hits=254110
+CC NODEDIAG decile 8: nodes=2 rate[13.9%..13.9%] corners=1178450 (9.7% of mass) hits=164290
+CC NODEDIAG decile 9: nodes=3 rate[13.9%..13.9%] corners=1767675 (14.5% of mass) hits=246058
+CC NODEDIAG nodes with rate <1%: count=0 (0.0%) corners=0 (0.0% of mass)
+CC NODEDIAG nodes with rate <5%: count=0 (0.0%) corners=0 (0.0% of mass)
+CC NODEDIAG top-10 by corners:
+CC NODEDIAG #0: ptr=7f9cf3c20560 corners=595350 rate=14.7% boxes=249 (2.50% of ~vols)
+CC NODEDIAG #1: ptr=7f9cf02cd1a0 corners=595350 rate=14.7% boxes=249 (2.50% of ~vols)
+CC NODEDIAG #2: ptr=7f9cf033a350 corners=595350 rate=14.6% boxes=250 (2.51% of ~vols)
+CC NODEDIAG #3: ptr=7f9cf02cc8e0 corners=595350 rate=14.6% boxes=249 (2.50% of ~vols)
+CC NODEDIAG #4: ptr=7f9cf02cdad0 corners=595350 rate=14.6% boxes=250 (2.51% of ~vols)
+CC NODEDIAG #5: ptr=7f9cf3a058a0 corners=589225 rate=14.4% boxes=247 (2.48% of ~vols)
+CC NODEDIAG #6: ptr=7f9cf0d3adf0 corners=589225 rate=14.4% boxes=247 (2.48% of ~vols)
+CC NODEDIAG #7: ptr=7f9cf0468c30 corners=589225 rate=14.4% boxes=250 (2.51% of ~vols)
+CC NODEDIAG #8: ptr=7f9cf04681d0 corners=589225 rate=14.4% boxes=247 (2.48% of ~vols)
+CC NODEDIAG #9: ptr=7f9cf3a061d0 corners=589225 rate=14.4% boxes=247 (2.48% of ~vols)

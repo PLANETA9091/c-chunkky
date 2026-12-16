@@ -575,6 +575,21 @@ pub fn prof263_snapshot() -> String {
     }
     // cont-112 spike: the noise-family internal split (see prof263_nf_snapshot).
     s.push_str(&format!(" {}", prof263_nf_snapshot()));
+    // cont-204: the per-node corner-cache distribution rides the same
+    // snapshot (the harness's fill263Prof log path). The server log pipeline
+    // proved lossy for the multi-line tail (the first honest leg lost the
+    // middle deciles + top-#0-3 of the report), so the report ALSO lands in
+    // a file named by CRUS_CC_NODEDIAG_OUT (overwrite per snapshot — the
+    // file always holds the latest cumulative distribution; that file is
+    // the authoritative raw output).
+    if node_diag_enabled() {
+        let rep = cc_nodediag_report();
+        s.push_str("\n");
+        s.push_str(&rep);
+        if let Ok(path) = std::env::var("CRUS_CC_NODEDIAG_OUT") {
+            let _ = std::fs::write(&path, &rep);
+        }
+    }
     s
 }
 
@@ -953,11 +968,14 @@ pub fn cc_nodediag_dump() {
     if NODE_DIAG_STATE.load(Ordering::Relaxed) != 2 {
         return;
     }
-    cc_nodediag_dump_inner();
+    print!("{}", cc_nodediag_report());
 }
 
-fn cc_nodediag_dump_inner() {
+/// Build the report string (the shared body for the decoab dump and the
+/// prof263_snapshot server log path).
+pub fn cc_nodediag_report() -> String {
     use std::sync::atomic::Ordering;
+    let mut out = String::new();
     let t = node_diag_table();
     let mut nodes: Vec<(u64, u64, u64, u64)> = Vec::new(); // ptr, hits, misses, boxes
     for s in 0..NODE_DIAG_SLOTS {
@@ -976,16 +994,16 @@ fn cc_nodediag_dump_inner() {
     let total_h: u64 = nodes.iter().map(|n| n.1).sum();
     let total_v: u64 = nodes.iter().map(|n| (n.1 + n.2 + 1223) / 1224).sum(); // ~volumes (grid 1225, thin 1x n x 1 varies — lower bound)
     let total_b: u64 = nodes.iter().map(|n| n.3).sum();
-    println!(
-        "CC NODEDIAG nodes={} corners={} hits={} ({:.1}%) boxes={}",
+    out.push_str(&format!(
+        "CC NODEDIAG nodes={} corners={} hits={} ({:.1}%) boxes={}\n",
         nodes.len(),
         total_c,
         total_h,
         if total_c > 0 { total_h as f64 * 100.0 / total_c as f64 } else { 0.0 },
         total_b
-    );
+    ));
     if nodes.is_empty() || total_c == 0 {
-        return;
+        return out;
     }
     // Deciles over nodes by their own rate.
     nodes.sort_by(|a, b| {
@@ -1001,8 +1019,8 @@ fn cc_nodediag_dump_inner() {
         let lo_r = if nodes[lo].1 + nodes[lo].2 > 0 { nodes[lo].1 as f64 / (nodes[lo].1 + nodes[lo].2) as f64 } else { 0.0 };
         let hi_i = (hi - 1).min(n - 1);
         let hi_r = if nodes[hi_i].1 + nodes[hi_i].2 > 0 { nodes[hi_i].1 as f64 / (nodes[hi_i].1 + nodes[hi_i].2) as f64 } else { 0.0 };
-        println!(
-            "CC NODEDIAG decile {}: nodes={} rate[{:.1}%..{:.1}%] corners={} ({:.1}% of mass) hits={}",
+        out.push_str(&format!(
+            "CC NODEDIAG decile {}: nodes={} rate[{:.1}%..{:.1}%] corners={} ({:.1}% of mass) hits={}\n",
             d,
             hi - lo,
             lo_r * 100.0,
@@ -1010,7 +1028,7 @@ fn cc_nodediag_dump_inner() {
             c,
             c as f64 * 100.0 / total_c as f64,
             h
-        );
+        ));
     }
     // The policy savings candidates: probed-corner mass in near-zero nodes.
     for (label, cut) in [("<1%", 0.01f64), ("<5%", 0.05)] {
@@ -1023,31 +1041,32 @@ fn cc_nodediag_dump_inner() {
                 cnt += 1;
             }
         }
-        println!(
-            "CC NODEDIAG nodes with rate {label}: count={} ({:.1}%) corners={} ({:.1}% of mass)",
+        out.push_str(&format!(
+            "CC NODEDIAG nodes with rate {label}: count={} ({:.1}%) corners={} ({:.1}% of mass)\n",
             cnt,
             cnt as f64 * 100.0 / n as f64,
             mass,
             mass as f64 * 100.0 / total_c as f64
-        );
+        ));
     }
     // Top-10 by probed volume — the individual contributors, with the
     // sub-box take rate (the lossless probe-skip candidates sit at 0).
-    println!("CC NODEDIAG top-10 by corners:");
+    out.push_str("CC NODEDIAG top-10 by corners:\n");
     let mut top = nodes.clone();
     top.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)));
     for (i, x) in top.iter().take(10).enumerate() {
         let tot = x.1 + x.2;
-        println!(
-            "CC NODEDIAG #{}: ptr={:x} corners={} rate={:.1}% boxes={} ({:.2}% of ~vols)",
+        out.push_str(&format!(
+            "CC NODEDIAG #{}: ptr={:x} corners={} rate={:.1}% boxes={} ({:.2}% of ~vols)\n",
             i,
             x.0,
             tot,
             if tot > 0 { x.1 as f64 * 100.0 / tot as f64 } else { 0.0 },
             x.3,
             if total_v > 0 { x.3 as f64 * 100.0 / total_v as f64 } else { 0.0 }
-        );
+        ));
     }
+    out
 }
 
 /// The corner-cache engagement predicate shared by the slowpath and the
