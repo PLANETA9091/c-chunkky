@@ -1894,3 +1894,5 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   A11 deco per-run срезы (ore-кандидатный путь/trees/canyon), A12 acq-ожидание,
   A2 AVX-512 хвост градиента (Param::distance уже векторизуется LLVM — проверять
   на canon-профиле), A3 aquifer top-4 branchless. Каждый следующий шаг = leg + сырой вывод.
+
+## CONT-206b ШАГ 2 (2026-12-16): SIMD-next leg закрыт — SoA vpmullq-ядро бит-точно (тест 4096+14k), но офлайн НЕЙТРАЛЬНО-ОТРИЦАТЕЛЬНО (+2% / шум) — LLVM уже автовекторизует scalar dist_sum; default OFF (CRUS_BIO_SIMD=1), арена+SoA остаются фундаментом. Биомс-кластер теперь измерен до пола: мемо-семья мертва (0% повторов), branchless distance медленнее (cmov), SIMD dist_sum нейтрален — остаток = неразложимая арифметика. 118/118 goldens. push 08572138 + этот коммит.

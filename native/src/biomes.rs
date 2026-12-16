@@ -119,16 +119,18 @@ fn node_space<'a>(node: &'a Node, entries: &'a [BiomeEntry]) -> &'a [Param; N_PA
 fn flatten_arena(
     root: &Node,
     entries: &[BiomeEntry],
-) -> (Vec<ArenaNode263>, Vec<u32>, Vec<u32>) {
+) -> (Vec<ArenaNode263>, Vec<u32>, Vec<u32>, Vec<i64>) {
     let mut arena: Vec<ArenaNode263> = Vec::new();
     let mut children_index: Vec<u32> = Vec::new();
     let mut leaf_arena: Vec<u32> = vec![0; entries.len()];
+    let mut space_soa: Vec<i64> = Vec::new();
     fn rec(
         node: &Node,
         entries: &[BiomeEntry],
         arena: &mut Vec<ArenaNode263>,
         children_index: &mut Vec<u32>,
         leaf_arena: &mut [u32],
+        space_soa: &mut Vec<i64>,
     ) -> u32 {
         match node {
             Node::Leaf(i) => {
@@ -138,6 +140,7 @@ fn flatten_arena(
                     space: Box::new(entries[*i].params),
                     ch0: 0,
                     ch1: 0,
+                    soa_off: 0,
                 });
                 leaf_arena[*i] = idx;
                 idx
@@ -149,25 +152,51 @@ fn flatten_arena(
                     space: space.clone(),
                     ch0: 0,
                     ch1: 0,
+                    soa_off: 0,
                 });
                 // RESERVE this node's direct-child slice BEFORE recursing —
                 // each recursive call reserves and fills ITS OWN slice, so
                 // the parent's slice must be carved out first.
                 let ch0 = children_index.len() as u32;
                 children_index.resize(ch0 as usize + children.len(), 0);
-                for (i, ch) in children.iter().enumerate() {
-                    let child_idx = rec(ch, entries, arena, children_index, leaf_arena);
-                    children_index[ch0 as usize + i] = child_idx;
+                // cont-206b A5-next: the SoA SIMD block for this node's
+                // children spaces (chunks of 8 lanes, 14 vectors per chunk,
+                // zero-padded tail).
+                let k = children.len();
+                let chunks = k.div_ceil(8);
+                let soa_off = space_soa.len() as u32;
+                space_soa.resize(soa_off as usize + chunks * 14 * 8, 0);
+                for (j, ch) in children.iter().enumerate() {
+                    let child_idx = rec(ch, entries, arena, children_index, leaf_arena, space_soa);
+                    children_index[ch0 as usize + j] = child_idx;
+                    let sp: &[Param; N_PARAMS] = match ch {
+                        Node::Leaf(i) => &entries[*i].params,
+                        Node::SubTree { space, .. } => space,
+                    };
+                    let c = j / 8;
+                    let lane = j % 8;
+                    for d in 0..N_PARAMS {
+                        space_soa[soa_off as usize + c * 112 + d * 16 + lane] = sp[d].min;
+                        space_soa[soa_off as usize + c * 112 + d * 16 + 8 + lane] = sp[d].max;
+                    }
                 }
                 let a = &mut arena[idx as usize];
                 a.ch0 = ch0;
-                a.ch1 = ch0 + children.len() as u32;
+                a.ch1 = ch0 + k as u32;
+                a.soa_off = soa_off;
                 idx
             }
         }
     }
-    rec(root, entries, &mut arena, &mut children_index, &mut leaf_arena);
-    (arena, children_index, leaf_arena)
+    rec(
+        root,
+        entries,
+        &mut arena,
+        &mut children_index,
+        &mut leaf_arena,
+        &mut space_soa,
+    );
+    (arena, children_index, leaf_arena, space_soa)
 }
 
 #[inline]
@@ -340,13 +369,17 @@ pub struct BiomeSourceData {
     arena: Vec<ArenaNode263>,
     /// Direct-child arena indices (per-node slices via ArenaNode263 ch0/ch1).
     children_index: Vec<u32>,
+    /// cont-206b A5-next: SoA children-space blocks for the SIMD dist_sum
+    /// (see ArenaNode263::soa_off). Built once at flatten time.
+    space_soa: Vec<i64>,
     /// entries.len() indexes → arena node index of the Leaf.
     leaf_arena: Vec<u32>,
 }
 
 /// One preorder node of the flattened RTree arena. Direct children are
 /// arena indices stored in the flat children_index array; ch0/ch1 delimit
-/// this node's slice of it.
+/// this node's slice of it. Subtree nodes additionally point at their
+/// children's spaces in the SoA SIMD layout (cont-206b A5-next).
 struct ArenaNode263 {
     /// leaf: i32 >= 0 => Leaf(leaf) terminal (search returns it);
     /// < 0 => SubTree with children_index[ch0..ch1] direct children.
@@ -354,6 +387,10 @@ struct ArenaNode263 {
     space: Box<[Param; N_PARAMS]>,
     ch0: u32,
     ch1: u32,
+    /// offset into BiomeSourceData::space_soa (0 for leaves): this node's
+    /// children spaces packed as ceil(k/8) chunks of 14×8 i64 lanes
+    /// (d0min,d0max,d1min,...,d6max), 8 lanes per vector, zero-padded.
+    soa_off: u32,
 }
 
 impl BiomeSourceData {
@@ -436,13 +473,14 @@ impl BiomeSourceData {
         }
         let leaves: Vec<Node> = (0..entries.len()).map(Node::Leaf).collect();
         let root = build(leaves, &entries);
-        let (arena, children_index, leaf_arena) = flatten_arena(&root, &entries);
+        let (arena, children_index, leaf_arena, space_soa) = flatten_arena(&root, &entries);
         Some(BiomeSourceData {
             biome_names: names,
             entries,
             root,
             arena,
             children_index,
+            space_soa,
             leaf_arena,
         })
     }
@@ -508,13 +546,14 @@ impl BiomeSourceData {
         let root = build_cpn(leaves, &entries, 19);
         // cont-206 A5-final: flatten the built tree (preorder) for the
         // column-folded fill walk.
-        let (arena, children_index, leaf_arena) = flatten_arena(&root, &entries);
+        let (arena, children_index, leaf_arena, space_soa) = flatten_arena(&root, &entries);
         Some(BiomeSourceData {
             biome_names: names,
             entries,
             root,
             arena,
             children_index,
+            space_soa,
             leaf_arena,
         })
     }
@@ -563,9 +602,29 @@ impl BiomeSourceData {
     }
 
     /// Vanilla-order warm-start search for one quart.
+    /// cont-206b A5-next: routes to the SoA SIMD arena search when enabled
+    /// (CRUS_BIO_SIMD, default ON — bit-exact by i64 wrapping associativity,
+    /// gated by biosearch_arena_simd_matches_scalar + the goldens); falls
+    /// back to the legacy memo bank path (memo default OFF since cont-206 =
+    /// the plain scalar search) otherwise.
     #[inline]
     pub fn find_value(&self, values: &[i64; N_PARAMS]) -> usize {
+        if simd_route_on() {
+            return self.find_value_arena(values);
+        }
         self.find_value_bank(SEARCH_MEMO_SHARED_BANK, values)
+    }
+
+    /// cont-206b A5-next: the full-7 arena search with the SoA SIMD probe.
+    /// SEARCH_LAST semantics identical to the scalar search.
+    #[inline]
+    pub fn find_value_arena(&self, values: &[i64; N_PARAMS]) -> usize {
+        let tree_id = self as *const BiomeSourceData as usize;
+        let (_, last) = SEARCH_LAST.get();
+        let last = if SEARCH_LAST.get().0 == tree_id { last } else { None };
+        let leaf = self.search_arena_full(values, last);
+        SEARCH_LAST.set((tree_id, Some(leaf)));
+        leaf
     }
 
     /// cont-205 A5-S (site-split): PLAIN vanilla path — no memo probe, no
@@ -706,6 +765,92 @@ impl BiomeSourceData {
         out
     }
 
+    /// cont-206b A5-next: the full-7 arena search with the SoA SIMD probe.
+    /// Mirrors search() exactly; every subtree's child distances come from
+    /// the precomputed SoA blocks (8 lanes per _mm512 chunk). Bit-exactness:
+    /// per lane the SAME i64 ops as Param::distance + dist_sum — sub (2's
+    /// complement), max, mullo (wrapping), add (wrapping) — and i64 wrapping
+    /// arithmetic is associative, so the SIMD accumulation order cannot
+    /// change a single bit. The prune + recursion order is untouched: the
+    /// scalar loop reads the precomputed d1 array in child order.
+    fn search_arena_full(&self, values: &[i64; N_PARAMS], last: Option<usize>) -> usize {
+        fn rec(
+            me: &BiomeSourceData,
+            values: &[i64; N_PARAMS],
+            idx: usize,
+            last: Option<usize>,
+            simd: u8,
+        ) -> usize {
+            let a = &me.arena;
+            let n = &a[idx];
+            if n.leaf >= 0 {
+                return n.leaf as usize;
+            }
+            let leaf_dist = |leaf: usize| -> i64 {
+                dist_sum(&me.entries[leaf].params, values)
+            };
+            let mut best_dist = match last {
+                Some(li) => leaf_dist(li),
+                None => i64::MAX,
+            };
+            let mut best = last;
+            let kids = &me.children_index[n.ch0 as usize..n.ch1 as usize];
+            let k = kids.len();
+            // SIMD probe for k >= 4 (below that the gather overhead loses to
+            // the 7-term scalar dist_sum LLVM already vectorizes per child).
+            let mut buf = [0i64; 40];
+            let use_simd = simd == 2 && k >= 4 && k <= 40;
+            if use_simd {
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    crate::biomes::simd_dist_block(
+                        &me.space_soa,
+                        n.soa_off as usize,
+                        k,
+                        values,
+                        &mut buf,
+                    );
+                }
+            }
+            for (j, &ci) in kids.iter().enumerate() {
+                let child = &a[ci as usize];
+                let d1 = if use_simd {
+                    buf[j]
+                } else {
+                    dist_sum(&child.space, values)
+                };
+                if best_dist > d1 {
+                    let leaf2 = rec(me, values, ci as usize, best, simd);
+                    let is_same = child.leaf >= 0 && child.leaf as usize == leaf2;
+                    let d2 = if is_same {
+                        d1
+                    } else {
+                        leaf_dist(leaf2)
+                    };
+                    if best_dist > d2 {
+                        best_dist = d2;
+                        best = Some(leaf2);
+                    }
+                }
+            }
+            match best {
+                Some(b) => b,
+                None => match kids.first() {
+                    Some(&ci0) => {
+                        let first = &a[ci0 as usize];
+                        if first.leaf >= 0 {
+                            first.leaf as usize
+                        } else {
+                            rec(me, values, ci0 as usize, None, simd)
+                        }
+                    }
+                    None => 0,
+                },
+            }
+        }
+        rec(self, values, 0, last, simd_state())
+    }
+
     /// cont-205 A5: per-column banked variant for the 26.3 quart fill walk.
     /// Kept for the A5-P leg verdict; the fill walk now uses find_value_plain
     /// (A5-S supersedes it — see bench/bench_cont206_* legs).
@@ -796,6 +941,87 @@ pub static SEARCH_MEMO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 /// doc), 1 = force off, 2 = force on. The per-call cost is one relaxed
 /// atomic load.
 pub static SEARCH_MEMO_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// cont-206b A5-next: SIMD arena-search routing. 0 = follow CRUS_BIO_SIMD.
+/// **DEFAULT OFF (opt-in =1)**: the offline A/B measured the SoA probe
+/// NEUTRAL-TO-NEGATIVE (biome263bench SIMD 1.588 vs scalar 1.558, +2%; one
+/// run 2.31 = cold-box outlier) — the scalar 7-term dist_sum is already
+/// auto-vectorized by LLVM (the cont-206 branchless experiment drew the
+/// same conclusion for Param::distance) and the SoA stream moves the same
+/// bytes the packed spaces do, so the gather + buf round-trip only adds
+/// uops. Kept as the bit-exact instrument (phase-4 of the biofold test
+/// pins SIMD==scalar over 4096 tuples + a 14k depth sweep); the arena +
+/// SoA layout stays as the groundwork for any future gather-friendly
+/// redesign. 1 = force the scalar legacy search, 2 = force the SIMD arena.
+pub static SEARCH_SIMD_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn simd_state() -> u8 {
+    match SEARCH_SIMD_FORCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => 1,
+        2 => 2,
+        _ => {
+            static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| {
+                if std::env::var("CRUS_BIO_SIMD").map_or(false, |v| v == "1")
+                    && cfg!(target_arch = "x86_64")
+                    && std::arch::is_x86_feature_detected!("avx512f")
+                    && std::arch::is_x86_feature_detected!("avx512dq")
+                {
+                    2
+                } else {
+                    1
+                }
+            })
+        }
+    }
+}
+
+/// Route gate for find_value: SIMD arena when state()==2, else the legacy
+/// memo-bank path (memo default OFF = the plain scalar search).
+#[inline]
+fn simd_route_on() -> bool {
+    simd_state() == 2
+}
+
+/// cont-206b A5-next: the SoA SIMD dist_sum kernel. Computes the full
+/// 7-term wrapping distance sums for `k` children (8 lanes per chunk) into
+/// `out`. Per lane: up = v-max, down = min-v, d = max(up,down).max(0)
+/// (bit-identical to Param::distance — the census in the cont-206 instrument
+/// leg proved the max-form equal on all 45564 preset boxes), sq = mullo (the
+/// wrapping_mul of dist_sum), accumulate over dims (wrapping add — i64
+/// modular addition is associative, the lane order cannot change bits).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq")]
+unsafe fn simd_dist_block(
+    soa: &[i64],
+    off: usize,
+    k: usize,
+    values: &[i64; N_PARAMS],
+    out: &mut [i64; 40],
+) {
+    use std::arch::x86_64::*;
+    let chunks = k.div_ceil(8);
+    let zero = _mm512_setzero_si512();
+    let mut v = [zero; N_PARAMS];
+    for d in 0..N_PARAMS {
+        v[d] = _mm512_set1_epi64(values[d]);
+    }
+    for c in 0..chunks {
+        let base = off + c * 112;
+        let mut acc = zero;
+        for d in 0..N_PARAMS {
+            let mins = _mm512_loadu_si512(soa[base + d * 16..].as_ptr() as *const __m512i);
+            let maxs = _mm512_loadu_si512(soa[base + d * 16 + 8..].as_ptr() as *const __m512i);
+            let up = _mm512_sub_epi64(v[d], maxs);
+            let down = _mm512_sub_epi64(mins, v[d]);
+            let d1 = _mm512_max_epi64(up, down);
+            let dd = _mm512_max_epi64(d1, zero);
+            let sq = _mm512_mullo_epi64(dd, dd);
+            acc = _mm512_add_epi64(acc, sq);
+        }
+        _mm512_storeu_si512(out[c * 8..].as_mut_ptr() as *mut __m512i, acc);
+    }
+}
 
 /// cont-205 A5: per-column banks. Banks 0..15 serve the 26.3 quart fill walk
 /// (one per quart column x*4+z), bank 16 = shared (deco JNI queries, surface).
@@ -1043,8 +1269,10 @@ mod tests {
             SEARCH_LAST.set((0, None));
         };
 
-        // phase 1: reference plain chain (memo off, fresh warm chain)
+        // phase 1: reference plain chain (memo off, SIMD off = the true
+        // scalar legacy search)
         SEARCH_MEMO_FORCE.store(1, Ordering::Relaxed);
+        SEARCH_SIMD_FORCE.store(1, Ordering::Relaxed); // memo test must hit the memo-bank path, not the SIMD arena
         clear_memo();
         let plain_a: Vec<usize> = tuples.iter().map(|v| src.find_value(v)).collect();
 
@@ -1095,6 +1323,7 @@ mod tests {
             assert_eq!(src.find_value_col(col, v), plain_a[i], "banked foreign-chain leaf {i}");
         }
         SEARCH_MEMO_FORCE.store(0, Ordering::Relaxed);
+        SEARCH_SIMD_FORCE.store(0, Ordering::Relaxed);
         clear_memo();
     }
 
@@ -1115,8 +1344,9 @@ mod tests {
             st
         };
         let mut plain_ref: Vec<usize> = Vec::new();
-        // phase 1: plain reference chain (memo off, fresh warm chain)
+        // phase 1: plain reference chain (memo off, SIMD off = true scalar)
         SEARCH_MEMO_FORCE.store(1, Ordering::Relaxed);
+        SEARCH_SIMD_FORCE.store(1, Ordering::Relaxed);
         SEARCH_LAST.set((0, None));
         let mut tuples: Vec<[i64; N_PARAMS]> = Vec::with_capacity(4096);
         for _ in 0..4096 {
@@ -1156,6 +1386,20 @@ mod tests {
             let plain = src.find_value(&t);
             assert_eq!(src.find_value_fold(&cdist, &t), plain, "depth sweep {d}");
         }
+        // phase 4 (cont-206b A5-next): the SoA SIMD arena search must equal
+        // the scalar reference on the same tuple sequence (same chain
+        // evolution — the chain only stays identical if every leaf matches).
+        SEARCH_SIMD_FORCE.store(2, Ordering::Relaxed);
+        SEARCH_LAST.set((0, None));
+        for (i, v) in tuples.iter().enumerate() {
+            assert_eq!(src.find_value(v), plain_ref[i], "simd==scalar, tuple {i}");
+        }
+        SEARCH_LAST.set((0, None));
+        for d in (-50_000..50_000).step_by(7) {
+            let t = [col_v[0], col_v[1], col_v[2], col_v[3], d, col_v[5], 0];
+            assert_eq!(src.find_value(&t), src.find_value_plain(&t), "simd depth {d}");
+        }
+        SEARCH_SIMD_FORCE.store(0, Ordering::Relaxed);
         SEARCH_MEMO_FORCE.store(0, Ordering::Relaxed);
         SEARCH_LAST.set((0, None));
     }
