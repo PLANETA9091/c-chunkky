@@ -538,9 +538,13 @@ pub fn pred_matches(
             Some(level.has_sturdy_face(p, *dir))
         }
         BlockPredicate::WouldSurvive { state } => {
+            // cont-206: diag gate cached (cont-197 lesson — the environ lock
+            // + scan per predicate eval is measurable on vegetation chains).
             static DIAG_N6: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
-                && DIAG_N6.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40
+            static WS_DIAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *WS_DIAG.get_or_init(|| {
+                std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+            }) && DIAG_N6.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40
             {
                 let v = level.can_survive(state, pos);
                 crate::ffi::log_warn(&format!(

@@ -23,6 +23,10 @@ use crate::worldgen::Assets;
 use std::cell::Cell;
 
 pub const N_PARAMS: usize = 7;
+/// The depth climate parameter — the only y-variant field of the 26.3
+/// overworld climate tuple; the column-folded search (find_value_fold)
+/// hoists the other six per quart column.
+pub(crate) const DEPTH_IDX: usize = 4;
 
 #[inline]
 fn quantize(v: f64) -> i64 {
@@ -106,6 +110,64 @@ fn node_space<'a>(node: &'a Node, entries: &'a [BiomeEntry]) -> &'a [Param; N_PA
         Node::Leaf(i) => &entries[*i].params,
         Node::SubTree { space, .. } => space,
     }
+}
+
+/// cont-206 A5-final: preorder flatten of the RTree into the arena used by
+/// the column-folded search (search_arena_col). Direct children live in the
+/// flat children_index array (per-node [ch0, ch1) slices); leaves record the
+/// entry's arena slot in leaf_arena.
+fn flatten_arena(
+    root: &Node,
+    entries: &[BiomeEntry],
+) -> (Vec<ArenaNode263>, Vec<u32>, Vec<u32>) {
+    let mut arena: Vec<ArenaNode263> = Vec::new();
+    let mut children_index: Vec<u32> = Vec::new();
+    let mut leaf_arena: Vec<u32> = vec![0; entries.len()];
+    fn rec(
+        node: &Node,
+        entries: &[BiomeEntry],
+        arena: &mut Vec<ArenaNode263>,
+        children_index: &mut Vec<u32>,
+        leaf_arena: &mut [u32],
+    ) -> u32 {
+        match node {
+            Node::Leaf(i) => {
+                let idx = arena.len() as u32;
+                arena.push(ArenaNode263 {
+                    leaf: *i as i32,
+                    space: Box::new(entries[*i].params),
+                    ch0: 0,
+                    ch1: 0,
+                });
+                leaf_arena[*i] = idx;
+                idx
+            }
+            Node::SubTree { space, children } => {
+                let idx = arena.len() as u32;
+                arena.push(ArenaNode263 {
+                    leaf: -1,
+                    space: space.clone(),
+                    ch0: 0,
+                    ch1: 0,
+                });
+                // RESERVE this node's direct-child slice BEFORE recursing —
+                // each recursive call reserves and fills ITS OWN slice, so
+                // the parent's slice must be carved out first.
+                let ch0 = children_index.len() as u32;
+                children_index.resize(ch0 as usize + children.len(), 0);
+                for (i, ch) in children.iter().enumerate() {
+                    let child_idx = rec(ch, entries, arena, children_index, leaf_arena);
+                    children_index[ch0 as usize + i] = child_idx;
+                }
+                let a = &mut arena[idx as usize];
+                a.ch0 = ch0;
+                a.ch1 = ch0 + children.len() as u32;
+                idx
+            }
+        }
+    }
+    rec(root, entries, &mut arena, &mut children_index, &mut leaf_arena);
+    (arena, children_index, leaf_arena)
 }
 
 #[inline]
@@ -270,6 +332,28 @@ pub struct BiomeSourceData {
     pub biome_names: Vec<String>,
     pub entries: Vec<BiomeEntry>,
     root: Node,
+    /// cont-206 A5-final: flattened preorder arena of the RTree for the
+    /// column-folded fill walk (search_arena_col). Bit-exact mirror of
+    /// search(): integer (i64 wrapping) arithmetic is associative, so the
+    /// dist_sum split cdist[node] + d4*d4 (the 6 column-constant params
+    /// hoisted per quart column) reproduces the full 7-term sum exactly.
+    arena: Vec<ArenaNode263>,
+    /// Direct-child arena indices (per-node slices via ArenaNode263 ch0/ch1).
+    children_index: Vec<u32>,
+    /// entries.len() indexes → arena node index of the Leaf.
+    leaf_arena: Vec<u32>,
+}
+
+/// One preorder node of the flattened RTree arena. Direct children are
+/// arena indices stored in the flat children_index array; ch0/ch1 delimit
+/// this node's slice of it.
+struct ArenaNode263 {
+    /// leaf: i32 >= 0 => Leaf(leaf) terminal (search returns it);
+    /// < 0 => SubTree with children_index[ch0..ch1] direct children.
+    leaf: i32,
+    space: Box<[Param; N_PARAMS]>,
+    ch0: u32,
+    ch1: u32,
 }
 
 impl BiomeSourceData {
@@ -352,10 +436,14 @@ impl BiomeSourceData {
         }
         let leaves: Vec<Node> = (0..entries.len()).map(Node::Leaf).collect();
         let root = build(leaves, &entries);
+        let (arena, children_index, leaf_arena) = flatten_arena(&root, &entries);
         Some(BiomeSourceData {
             biome_names: names,
             entries,
             root,
+            arena,
+            children_index,
+            leaf_arena,
         })
     }
 
@@ -418,10 +506,16 @@ impl BiomeSourceData {
         }
         let leaves: Vec<Node> = (0..entries.len()).map(Node::Leaf).collect();
         let root = build_cpn(leaves, &entries, 19);
+        // cont-206 A5-final: flatten the built tree (preorder) for the
+        // column-folded fill walk.
+        let (arena, children_index, leaf_arena) = flatten_arena(&root, &entries);
         Some(BiomeSourceData {
             biome_names: names,
             entries,
             root,
+            arena,
+            children_index,
+            leaf_arena,
         })
     }
 
@@ -471,6 +565,157 @@ impl BiomeSourceData {
     /// Vanilla-order warm-start search for one quart.
     #[inline]
     pub fn find_value(&self, values: &[i64; N_PARAMS]) -> usize {
+        self.find_value_bank(SEARCH_MEMO_SHARED_BANK, values)
+    }
+
+    /// cont-205 A5-S (site-split): PLAIN vanilla path — no memo probe, no
+    /// memo write, SEARCH_LAST still updated (bit-identical to memo_on()=0).
+    /// Serves the bulk quart walk (fill_biomes263) and the surface walk:
+    /// every call there is a unique spatial tuple (the climate noise is
+    /// smooth but the 1e-4 quantize makes repeats measure-zero), so the
+    /// memo machinery (wrapping_* hash 4.1% + closure 2.7% per cont-203-b2)
+    /// is pure tax, AND its writes evict the deco JNI queries' entries —
+    /// the shared bank now serves ONLY deco-phase queries (the measured
+    /// hit population).
+    #[inline]
+    pub fn find_value_plain(&self, values: &[i64; N_PARAMS]) -> usize {
+        let tree_id = self as *const BiomeSourceData as usize;
+        let (_, last) = SEARCH_LAST.get();
+        let last = if SEARCH_LAST.get().0 == tree_id { last } else { None };
+        let leaf = self.search(&self.root, values, last);
+        SEARCH_LAST.set((tree_id, Some(leaf)));
+        leaf
+    }
+
+    /// cont-206 A5-final: per-column folded distance table. cdist[k] =
+    /// SUM_{i != DEPTH_IDX} distance(arena[k].space[i], col_v[i])^2 (wrapping)
+    /// over ALL arena nodes. Built once per quart column (the 6 non-depth
+    /// climate params are column-constant); the per-quart search then pays
+    /// ONE distance eval per probe instead of seven.
+    #[inline]
+    pub fn col_fold_dist(&self, col_v: &[i64; N_PARAMS]) -> Vec<i64> {
+        self.arena
+            .iter()
+            .map(|n| {
+                let mut l: i64 = 0;
+                for (i, p) in n.space.iter().enumerate() {
+                    if i == DEPTH_IDX {
+                        continue;
+                    }
+                    let d = p.distance(col_v[i]);
+                    l = l.wrapping_add(d.wrapping_mul(d));
+                }
+                l
+            })
+            .collect()
+    }
+
+    /// cont-206 A5-final: the column-folded arena search — a bit-exact
+    /// mirror of search() where every dist_sum(node, values) is replaced by
+    /// cdist[node] + distance(space[DEPTH_IDX], depth)^2 (i64 wrapping
+    /// associativity: the split sum is congruent mod 2^64 to the full sum,
+    /// every comparison sees identical operands). SEARCH_LAST semantics
+    /// identical to find_value_plain (same warm-start chain).
+    pub fn find_value_fold(
+        &self,
+        cdist: &[i64],
+        values: &[i64; N_PARAMS],
+    ) -> usize {
+        let tree_id = self as *const BiomeSourceData as usize;
+        let (_, last) = SEARCH_LAST.get();
+        let last = if SEARCH_LAST.get().0 == tree_id { last } else { None };
+        let leaf = self.search_arena_col(cdist, values[DEPTH_IDX], last);
+        SEARCH_LAST.set((tree_id, Some(leaf)));
+        leaf
+    }
+
+    fn search_arena_col(&self, cdist: &[i64], depth: i64, last: Option<usize>) -> usize {
+        // warm-start candidate distance = the leaf's folded sum
+        let leaf_dist = |leaf: usize| -> i64 {
+            let ai = self.leaf_arena[leaf] as usize;
+            let d = self.arena[ai].space[DEPTH_IDX].distance(depth);
+            cdist[ai].wrapping_add(d.wrapping_mul(d))
+        };
+        static FOLD_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static FOLD_RECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn rec(
+            me: &BiomeSourceData,
+            cdist: &[i64],
+            depth: i64,
+            idx: usize,
+            last: Option<usize>,
+            leaf_dist: &impl Fn(usize) -> i64,
+            probes: &std::sync::atomic::AtomicU64,
+            recs: &std::sync::atomic::AtomicU64,
+        ) -> usize {
+            recs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let a = &me.arena;
+            let n = &a[idx];
+            if n.leaf >= 0 {
+                return n.leaf as usize;
+            }
+            let mut best_dist = match last {
+                Some(li) => leaf_dist(li),
+                None => i64::MAX,
+            };
+            let mut best = last;
+            for &ci in me.children_index[n.ch0 as usize..n.ch1 as usize].iter() {
+                let child = &a[ci as usize];
+                let d4 = child.space[DEPTH_IDX].distance(depth);
+                let d1 = cdist[ci as usize].wrapping_add(d4.wrapping_mul(d4));
+                probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if best_dist > d1 {
+                    let leaf2 = rec(me, cdist, depth, ci as usize, best, leaf_dist, probes, recs);
+                    let is_same = child.leaf >= 0 && child.leaf as usize == leaf2;
+                    let d2 = if is_same {
+                        d1
+                    } else {
+                        leaf_dist(leaf2)
+                    };
+                    if best_dist > d2 {
+                        best_dist = d2;
+                        best = Some(leaf2);
+                    }
+                }
+            }
+            match best {
+                Some(b) => b,
+                None => match me.children_index.get(n.ch0 as usize) {
+                    Some(&ci0) => {
+                        let first = &a[ci0 as usize];
+                        if first.leaf >= 0 {
+                            first.leaf as usize
+                        } else {
+                            rec(me, cdist, depth, ci0 as usize, None, leaf_dist, probes, recs)
+                        }
+                    }
+                    None => 0,
+                },
+            }
+        }
+        let p = &FOLD_PROBES;
+        let r = &FOLD_RECS;
+        let out = rec(self, cdist, depth, 0, last, &leaf_dist, p, r);
+        FOLD_PROBE_OUT.store(
+            (p.load(std::sync::atomic::Ordering::Relaxed) << 32)
+                | (r.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF_FFFF),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        p.store(0, std::sync::atomic::Ordering::Relaxed);
+        r.store(0, std::sync::atomic::Ordering::Relaxed);
+        out
+    }
+
+    /// cont-205 A5: per-column banked variant for the 26.3 quart fill walk.
+    /// Kept for the A5-P leg verdict; the fill walk now uses find_value_plain
+    /// (A5-S supersedes it — see bench/bench_cont206_* legs).
+    #[inline]
+    pub fn find_value_col(&self, col: usize, values: &[i64; N_PARAMS]) -> usize {
+        self.find_value_bank(col & (SEARCH_MEMO_BANKS - 2), values)
+    }
+
+    #[inline]
+    fn find_value_bank(&self, bank: usize, values: &[i64; N_PARAMS]) -> usize {
         let tree_id = self as *const BiomeSourceData as usize;
         let (_, last) = SEARCH_LAST.get();
         let last = if SEARCH_LAST.get().0 == tree_id { last } else { None };
@@ -482,7 +727,7 @@ impl BiomeSourceData {
         let idx = memo_slot_idx(tree_id, values);
         SEARCH_MEMO.with(|m| {
             let m = &mut *m.borrow_mut();
-            let s = &mut m[idx];
+            let s = &mut m[bank][idx];
             if s.valid && s.tree == tree_id && s.key == *values {
                 let leaf = s.leaf as usize;
                 SEARCH_LAST.set((tree_id, Some(leaf)));
@@ -531,11 +776,17 @@ thread_local! {
     /// initial candidate). Ties are empirically gated by the goldens + the
     /// window fill-bytes hash legs and by the biosearch_memo_matches_plain_search
     /// unit test below.
-    static SEARCH_MEMO: std::cell::RefCell<Box<[SearchMemoSlot]>> = std::cell::RefCell::new(
-        std::boxed::Box::new(
-            [const { SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false } }; SEARCH_MEMO_CAP],
-        ),
-    );
+    /// cont-206: the table keeps the 17-bank layout of the A5-P variant
+    /// (16 per-column banks + shared bank 16) — implemented, offline-measured
+    /// NET-NEGATIVE (same 0% repeat structure), kept only as the opt-in
+    /// instrument alongside the flat variant it replaced; nothing uses the
+    /// banks while the memo is default OFF (find_value_col is dead code by
+    /// verdict, retained so the P A/B stays reproducible).
+    static SEARCH_MEMO: std::cell::RefCell<Box<[[SearchMemoSlot; SEARCH_MEMO_BANK_CAP]; SEARCH_MEMO_BANKS]>> =
+        std::cell::RefCell::new(std::boxed::Box::new(
+            [const { [SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false }; SEARCH_MEMO_BANK_CAP] };
+                SEARCH_MEMO_BANKS],
+        ));
 }
 
 pub static SEARCH_MEMO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -546,7 +797,12 @@ pub static SEARCH_MEMO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 /// atomic load.
 pub static SEARCH_MEMO_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-const SEARCH_MEMO_CAP: usize = 8192;
+/// cont-205 A5: per-column banks. Banks 0..15 serve the 26.3 quart fill walk
+/// (one per quart column x*4+z), bank 16 = shared (deco JNI queries, surface).
+const SEARCH_MEMO_BANKS: usize = 17;
+const SEARCH_MEMO_BANK_CAP: usize = 256;
+const SEARCH_MEMO_SHARED_BANK: usize = 16;
+const SEARCH_MEMO_CAP: usize = SEARCH_MEMO_BANKS * SEARCH_MEMO_BANK_CAP;
 
 #[derive(Clone, Copy)]
 struct SearchMemoSlot {
@@ -554,6 +810,25 @@ struct SearchMemoSlot {
     key: [i64; N_PARAMS],
     leaf: u32,
     valid: bool,
+}
+
+/// Diagnostic probe counter for the fold search (last call: probes<<32 | recs).
+pub static FOLD_PROBE_OUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl BiomeSourceData {
+    /// cont-206 diag: arena size (should be ~entries + subtrees).
+    pub fn arena_len(&self) -> usize {
+        self.arena.len()
+    }
+    /// cont-206 diag: number of direct root children in the arena.
+    pub fn root_children(&self) -> u32 {
+        let r = &self.arena[0];
+        r.ch1.saturating_sub(r.ch0)
+    }
+    /// cont-206 diag: entries count.
+    pub fn entries_len(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 #[inline]
@@ -578,7 +853,7 @@ fn memo_slot_idx(tree: usize, values: &[i64; N_PARAMS]) -> usize {
             ^ (((v as u64) >> 32).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)))
             .rotate_left(29);
     }
-    (h >> 8) as usize & (SEARCH_MEMO_CAP - 1)
+    (h >> 8) as usize & (SEARCH_MEMO_BANK_CAP - 1)
 }
 
 /// Diagnostic timers (ns, accumulated; reset by the caller).
@@ -759,8 +1034,10 @@ mod tests {
 
         let clear_memo = || {
             SEARCH_MEMO.with(|m| {
-                for s in m.borrow_mut().iter_mut() {
-                    *s = SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false };
+                for bank in m.borrow_mut().iter_mut() {
+                    for s in bank.iter_mut() {
+                        *s = SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false };
+                    }
                 }
             });
             SEARCH_LAST.set((0, None));
@@ -799,7 +1076,87 @@ mod tests {
             assert_eq!(src.find_value(v), plain_a[i], "tree1 leaf {i}");
             assert_eq!(src2.find_value(v), plain_a[i], "tree2 leaf {i} (identical tree)");
         }
+
+        // phase 5 (cont-205 A5): the per-column banks must behave identically
+        // — same-order chain, foreign (reversed) warm chain, and every column
+        // bank against the plain reference.
+        SEARCH_MEMO_FORCE.store(2, Ordering::Relaxed);
+        clear_memo();
+        for (i, v) in tuples.iter().enumerate() {
+            let col = i % 16;
+            assert_eq!(src.find_value_col(col, v), plain_a[i], "banked same-order leaf {i}");
+        }
+        clear_memo();
+        for v in &rev {
+            src.find_value_col(7, v);
+        }
+        for (i, v) in tuples.iter().enumerate() {
+            let col = i % 16;
+            assert_eq!(src.find_value_col(col, v), plain_a[i], "banked foreign-chain leaf {i}");
+        }
         SEARCH_MEMO_FORCE.store(0, Ordering::Relaxed);
         clear_memo();
+    }
+
+    /// cont-206 A5-final: the column-folded arena search must reproduce the
+    /// plain RTree search leaf-for-leaf — fresh warm chains, foreign warm
+    /// chains, and across column folds (the fold is exact by i64 wrapping
+    /// associativity; this test pins it empirically over the quantized
+    /// climate domain including depth-axis sweeps).
+    #[test]
+    fn biofold_arena_matches_plain_search() {
+        let src = BiomeSourceData::from_params263(include_str!("params263_overworld.json"))
+            .expect("preset parse");
+        let mut st: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            st
+        };
+        let mut plain_ref: Vec<usize> = Vec::new();
+        // phase 1: plain reference chain (memo off, fresh warm chain)
+        SEARCH_MEMO_FORCE.store(1, Ordering::Relaxed);
+        SEARCH_LAST.set((0, None));
+        let mut tuples: Vec<[i64; N_PARAMS]> = Vec::with_capacity(4096);
+        for _ in 0..4096 {
+            tuples.push([
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 200_000) - 100_000,
+                (next() as i64 % 100_000) - 50_000,
+                (next() as i64 % 200_000) - 100_000,
+                0,
+            ]);
+        }
+        for v in &tuples {
+            plain_ref.push(src.find_value(v));
+        }
+        // phase 2: fold chain over the SAME tuple sequence — each fold uses
+        // the tuple's own 6 non-depth params as the column (self-consistent);
+        // the chain evolves identically iff every leaf matches the reference.
+        SEARCH_LAST.set((0, None));
+        for (i, v) in tuples.iter().enumerate() {
+            let col_v = [v[0], v[1], v[2], v[3], 0, v[5], 0];
+            let cdist = src.col_fold_dist(&col_v);
+            assert_eq!(
+                src.find_value_fold(&cdist, v),
+                plain_ref[i],
+                "folded==plain, tuple {i}"
+            );
+        }
+        // phase 3: depth-sweep walk under one column fold (the fill walk
+        // shape): consecutive depths with a shared warm chain
+        SEARCH_LAST.set((0, None));
+        let col_v = [-80_000, 20_000, -10_000, 5_000, 0, 30_000, 0];
+        let cdist = src.col_fold_dist(&col_v);
+        for d in (-50_000..50_000).step_by(7) {
+            let t = [col_v[0], col_v[1], col_v[2], col_v[3], d, col_v[5], 0];
+            let plain = src.find_value(&t);
+            assert_eq!(src.find_value_fold(&cdist, &t), plain, "depth sweep {d}");
+        }
+        SEARCH_MEMO_FORCE.store(0, Ordering::Relaxed);
+        SEARCH_LAST.set((0, None));
     }
 }

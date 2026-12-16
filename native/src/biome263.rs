@@ -125,6 +125,41 @@ pub fn fill_biomes263(
     } else {
         Vec::new()
     };
+    // cont-206 A5-final: per-column folded distance tables — the 6
+    // column-constant climate params hoisted out of the per-quart RTree
+    // search (bit-exact: i64 wrapping associativity; see biomes.rs
+    // find_value_fold). **VERDICT cont-206: NET-NEGATIVE offline** — with the
+    // real 7594-entry preset the arena precompute (16 cols x ~8000 nodes x 6
+    // evals = ~0.37ms/chunk) outweighs the warm-start-pruned per-quart
+    // savings (micro: fold 222ns vs plain 196ns/quart; biome263bench FOLD=1
+    // ~1.9ms vs FOLD=0 1.55ms). DEFAULT OFF (CRUS_BIO_FOLD=1 enables); the
+    // quart walk runs the plain vanilla search (A5-S site-split). Kept as a
+    // documented negative experiment + the biofold parity test pins the
+    // arena machinery for any future use.
+    static FOLD_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let fold = *FOLD_ON.get_or_init(|| {
+        std::env::var("CRUS_BIO_FOLD").map_or(false, |v| v == "1")
+    });
+    let col_cdist: Vec<Vec<i64>> = if fold {
+        (0..16usize)
+            .map(|col| {
+                let cv = &col_vals[col];
+                // col_vals already stores the QUANTIZED values (cont-206 hoist)
+                let col_v = [
+                    cv[0],
+                    cv[1],
+                    cv[2],
+                    cv[3],
+                    0, // depth — the folded axis, ignored by col_fold_dist
+                    cv[4],
+                    0, // offset: all vanilla preset entries carry 0
+                ];
+                st.src.col_fold_dist(&col_v)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Pass 2: the vanilla search walk (sections ascending, x, y, z within a
     // section — the warm-start sequence). Depth reads the volume buffer.
     // cont-206 A5 instrument (CRUS_BIOSEARCH_DIAG=1, DEFAULT OFF,
@@ -205,15 +240,25 @@ pub fn fill_biomes263(
                         {
                             DIAG_DEPTHEQ_ROW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                    }
-                    let leaf = st.src.find_value(&values);
-                    if diag {
                         if let Some(pl) = prev_leaf {
                             let ps = &st.src.entries[pl].params;
                             if (0..7).all(|i| ps[i].min <= values[i] && values[i] <= ps[i].max) {
                                 DIAG_ZD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             }
                         }
+                    }
+                    // cont-205 A5-S / cont-206 A5-final: the quart walk uses
+                    // either the column-folded arena search (bit-exact, 6 of
+                    // 7 distance terms hoisted per column) or the plain
+                    // vanilla path. Fold = DEFAULT OFF (documented negative);
+                    // with the memo default OFF (cont-206 instrument verdict)
+                    // the plain path and find_value are the same machine.
+                    let leaf = if fold {
+                        st.src.find_value_fold(&col_cdist[(x * 4 + z) as usize], &values)
+                    } else {
+                        st.src.find_value(&values)
+                    };
+                    if diag {
                         prev_leaf = Some(leaf);
                     }
                     out[(sy * 64 + (x as usize) * 16 + (y as usize) * 4 + (z as usize)) as usize] =

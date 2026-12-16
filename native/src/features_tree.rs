@@ -2544,7 +2544,10 @@ pub fn place_tree(
     ops: &mut Vec<crate::features_place::DecoOp>,
 ) -> bool {
     static DIAG_N3: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1")
+    // cont-206: diag gate cached (per-call environ read = lock + scan on
+    // EVERY tree placement; the cont-197 CRUS_DRAW_TRACE precedent).
+    static TREE_DIAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TREE_DIAG.get_or_init(|| std::env::var("CRUS_DECO_BRIDGE_DEBUG").as_deref() == Ok("1"))
         && DIAG_N3.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40
     {
         crate::ffi::log_warn(&format!(
