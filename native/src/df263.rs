@@ -841,6 +841,215 @@ pub static PROF_CC_BOX: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 pub static PROF_CC_THIN_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_CC_THIN_MISS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+// ---------------------------------------------------------------------------
+// cont-204 DIAG: per-node corner-cache hit-rate distribution
+// (CRUS_CC_NODEDIAG=1, DEFAULT OFF, diagnostic-only, no behavior change).
+//
+// The aggregate counters (window hits 1.71M / misses 10.42M = 14%) cannot
+// separate "a few hot nodes pay for the whole table" from "hit rate ~14%
+// uniform across nodes" — the cont-200 lesson (aggregate counters without a
+// distribution misguide, reproduced as the cont-202 step-2 per-fill latch
+// regression). The A1 policy decision (skip probe + skip warm inserts for
+// hopeless node ids — which would ALSO relieve the 12M-entry eviction
+// pressure) hangs on the per-node shape: if the corner mass concentrates in
+// low-rate nodes, a per-node policy wins; if the rate is uniform, the lever
+// is dead and the negative gets documented with numbers.
+//
+// Structure: a small open-addressed table keyed by node ptr (the same ptr
+// the corner table keys on), per-volume (hits, misses, sub-box takes)
+// updates only — three relaxed adds per volume, never per corner. Dump =
+// cc_nodediag_dump(). The sub-box counter is the lossless probe-skip
+// evidence: a node whose boxes == 0 across thousands of probed corners
+// NEVER takes the sub-box path (its probe hit rate never clears the 85%
+// bail), so skipping its probe pass is provably output-neutral and saves
+// the whole probe storm.
+const NODE_DIAG_SLOTS: usize = 1 << 17;
+const NODE_DIAG_STRIDE: usize = 4;
+struct NodeDiagTable {
+    /// ptr, hits, misses, boxes quadruplets (ptr 0 = empty).
+    slots: Box<[std::sync::atomic::AtomicU64]>,
+}
+static NODE_DIAG: std::sync::OnceLock<NodeDiagTable> = std::sync::OnceLock::new();
+/// 0 = unprobed, 1 = off, 2 = on (same latch pattern as CRUS_CC_STATE).
+static NODE_DIAG_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[inline]
+fn node_diag_enabled() -> bool {
+    use std::sync::atomic::Ordering;
+    match NODE_DIAG_STATE.load(Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => {
+            let on = std::env::var("CRUS_CC_NODEDIAG").ok().as_deref() == Some("1");
+            NODE_DIAG_STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+fn node_diag_table() -> &'static NodeDiagTable {
+    NODE_DIAG.get_or_init(|| NodeDiagTable {
+        slots: (0..NODE_DIAG_SLOTS * NODE_DIAG_STRIDE)
+            .map(|_| std::sync::atomic::AtomicU64::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    })
+}
+
+/// Resolve (or allocate) the diag slot for a node ptr.
+fn node_diag_slot(t: &NodeDiagTable, node_ptr: u64) -> Option<usize> {
+    use std::sync::atomic::Ordering;
+    let mut h = node_ptr.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    let base = (h as usize) % NODE_DIAG_SLOTS;
+    for i in 0..4 {
+        let raw = (base + i) * NODE_DIAG_STRIDE;
+        let cur = t.slots[raw].load(Ordering::Relaxed);
+        if cur == node_ptr {
+            return Some(raw);
+        }
+        if cur == 0 {
+            if t.slots[raw]
+                .compare_exchange(0, node_ptr, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Some(raw);
+            }
+            if t.slots[raw].load(Ordering::Relaxed) == node_ptr {
+                return Some(raw);
+            }
+        }
+    }
+    None // probe window exhausted — diagnostic volume dropped (not worth a rehash)
+}
+
+/// Record one volume's probe outcome under its node ptr.
+fn node_diag_record(node_ptr: u64, hits: u64, misses: u64) {
+    use std::sync::atomic::Ordering;
+    let t = node_diag_table();
+    if let Some(s) = node_diag_slot(t, node_ptr) {
+        t.slots[s + 1].fetch_add(hits, Ordering::Relaxed);
+        t.slots[s + 2].fetch_add(misses, Ordering::Relaxed);
+    }
+}
+
+/// Record one sub-box take under its node ptr.
+fn node_diag_record_box(node_ptr: u64) {
+    use std::sync::atomic::Ordering;
+    let t = node_diag_table();
+    if let Some(s) = node_diag_slot(t, node_ptr) {
+        t.slots[s + 3].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Print the per-node hit-rate distribution (stdout, "CC NODEDIAG" prefix).
+/// Called from diagnostics bins; honest-window runs route it through the
+/// same env gate. Deciles are over NODES by count; the corner shares are
+/// over PROBED CORNERS (the quantities the policy would actually save).
+pub fn cc_nodediag_dump() {
+    use std::sync::atomic::Ordering;
+    if NODE_DIAG_STATE.load(Ordering::Relaxed) != 2 {
+        return;
+    }
+    cc_nodediag_dump_inner();
+}
+
+fn cc_nodediag_dump_inner() {
+    use std::sync::atomic::Ordering;
+    let t = node_diag_table();
+    let mut nodes: Vec<(u64, u64, u64, u64)> = Vec::new(); // ptr, hits, misses, boxes
+    for s in 0..NODE_DIAG_SLOTS {
+        let ptr = t.slots[s * NODE_DIAG_STRIDE].load(Ordering::Relaxed);
+        if ptr != 0 {
+            nodes.push((
+                ptr,
+                t.slots[s * NODE_DIAG_STRIDE + 1].load(Ordering::Relaxed),
+                t.slots[s * NODE_DIAG_STRIDE + 2].load(Ordering::Relaxed),
+                t.slots[s * NODE_DIAG_STRIDE + 3].load(Ordering::Relaxed),
+            ));
+        }
+    }
+    nodes.retain(|n| n.1 + n.2 > 0); // zero-corner slots: NaN rates poison the sort
+    let total_c: u64 = nodes.iter().map(|n| n.1 + n.2).sum();
+    let total_h: u64 = nodes.iter().map(|n| n.1).sum();
+    let total_v: u64 = nodes.iter().map(|n| (n.1 + n.2 + 1223) / 1224).sum(); // ~volumes (grid 1225, thin 1x n x 1 varies — lower bound)
+    let total_b: u64 = nodes.iter().map(|n| n.3).sum();
+    println!(
+        "CC NODEDIAG nodes={} corners={} hits={} ({:.1}%) boxes={}",
+        nodes.len(),
+        total_c,
+        total_h,
+        if total_c > 0 { total_h as f64 * 100.0 / total_c as f64 } else { 0.0 },
+        total_b
+    );
+    if nodes.is_empty() || total_c == 0 {
+        return;
+    }
+    // Deciles over nodes by their own rate.
+    nodes.sort_by(|a, b| {
+        let ra = a.1 as f64 / (a.1 + a.2) as f64;
+        let rb = b.1 as f64 / (b.1 + b.2) as f64;
+        rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal) // descending
+    });
+    let n = nodes.len();
+    for d in 0..10usize {
+        let (lo, hi) = (n * d / 10, (n * (d + 1) / 10).max(n * d / 10 + 1));
+        let c: u64 = nodes[lo..hi].iter().map(|x| x.1 + x.2).sum();
+        let h: u64 = nodes[lo..hi].iter().map(|x| x.1).sum();
+        let lo_r = if nodes[lo].1 + nodes[lo].2 > 0 { nodes[lo].1 as f64 / (nodes[lo].1 + nodes[lo].2) as f64 } else { 0.0 };
+        let hi_i = (hi - 1).min(n - 1);
+        let hi_r = if nodes[hi_i].1 + nodes[hi_i].2 > 0 { nodes[hi_i].1 as f64 / (nodes[hi_i].1 + nodes[hi_i].2) as f64 } else { 0.0 };
+        println!(
+            "CC NODEDIAG decile {}: nodes={} rate[{:.1}%..{:.1}%] corners={} ({:.1}% of mass) hits={}",
+            d,
+            hi - lo,
+            lo_r * 100.0,
+            hi_r * 100.0,
+            c,
+            c as f64 * 100.0 / total_c as f64,
+            h
+        );
+    }
+    // The policy savings candidates: probed-corner mass in near-zero nodes.
+    for (label, cut) in [("<1%", 0.01f64), ("<5%", 0.05)] {
+        let mut mass = 0u64;
+        let mut cnt = 0usize;
+        for x in &nodes {
+            let tot = x.1 + x.2;
+            if tot > 0 && (x.1 as f64 / tot as f64) < cut {
+                mass += tot;
+                cnt += 1;
+            }
+        }
+        println!(
+            "CC NODEDIAG nodes with rate {label}: count={} ({:.1}%) corners={} ({:.1}% of mass)",
+            cnt,
+            cnt as f64 * 100.0 / n as f64,
+            mass,
+            mass as f64 * 100.0 / total_c as f64
+        );
+    }
+    // Top-10 by probed volume — the individual contributors, with the
+    // sub-box take rate (the lossless probe-skip candidates sit at 0).
+    println!("CC NODEDIAG top-10 by corners:");
+    let mut top = nodes.clone();
+    top.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)));
+    for (i, x) in top.iter().take(10).enumerate() {
+        let tot = x.1 + x.2;
+        println!(
+            "CC NODEDIAG #{}: ptr={:x} corners={} rate={:.1}% boxes={} ({:.2}% of ~vols)",
+            i,
+            x.0,
+            tot,
+            if tot > 0 { x.1 as f64 * 100.0 / tot as f64 } else { 0.0 },
+            x.3,
+            if total_v > 0 { x.3 as f64 * 100.0 / total_v as f64 } else { 0.0 }
+        );
+    }
+}
+
 /// The corner-cache engagement predicate shared by the slowpath and the
 /// cont-196 thin-probe branch (same semantics: live generation stamp or the
 /// u64::MAX test sentinel).
@@ -1088,6 +1297,9 @@ fn corner_grid_cached(
     }
     PROF_CC_HIT.fetch_add((total - miss_count) as u64, std::sync::atomic::Ordering::Relaxed);
     PROF_CC_MISS.fetch_add(miss_count as u64, std::sync::atomic::Ordering::Relaxed);
+    if node_diag_enabled() {
+        node_diag_record(node_ptr, (total - miss_count) as u64, miss_count as u64);
+    }
     if miss_count == 0 {
         cell_buf[..total].copy_from_slice(&hit_buf[..total]);
         ctx.scratch.release(hit_buf);
@@ -1114,6 +1326,9 @@ fn corner_grid_cached(
         step_z: cv.step_z,
     };
     PROF_CC_BOX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if node_diag_enabled() {
+        node_diag_record_box(node_ptr);
+    }
     let mut box_buf = ctx.scratch.acquire(box_vol.size());
     a.sample_volume(ctx, &mut box_buf, &box_vol);
     for iz in 0..cv.size_z {

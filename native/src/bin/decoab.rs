@@ -65,6 +65,12 @@ fn main() {
     let id = ffi::ctx_new_bridge(seed, -64, 384, 63);
     assert!(id > 0, "ctx_new failed");
     let a = fill_window(id, bx, bz, n);
+    // cont-204: the COLD pass dump IS the honest single-fill regime (each
+    // fill once, fresh world) — the decision regime for the A1 per-node
+    // policy. The cumulative dump below mixes in the hot repeat pass where
+    // every node lands 33-66% (regime mismatch, useless for the policy).
+    println!("CC NODEDIAG --- after pass A (cold, single-fill regime) ---");
+    crussty_chunkgen::df263::cc_nodediag_dump();
     let b = fill_window(id, bx, bz, n);
     ffi::ctx_free(id);
     std::env::set_var("CRUS_DECO_BRIDGE", "0");
@@ -78,4 +84,7 @@ fn main() {
     println!("C terrain-only floor: {c:.0} ms ({:.1} ms/ch)", c / per);
     println!("=> deco compute (turns + window fills): {:.1} ms/ch", (a - b) / per);
     println!("=> apply + tail overhead: {:.1} ms/ch", (b - c) / per);
+    // cont-204: per-node corner-cache hit-rate distribution (prints only with
+    // CRUS_CC_NODEDIAG=1; DEFAULT OFF — a no-op line otherwise).
+    crussty_chunkgen::df263::cc_nodediag_dump();
 }
