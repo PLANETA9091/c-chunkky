@@ -508,22 +508,29 @@ thread_local! {
     /// by the tree instance (vanilla keeps the ThreadLocal per RTree; sharing
     /// across trees could bias tie-breaks with a foreign leaf index).
     static SEARCH_LAST: Cell<(usize, Option<usize>)> = const { Cell::new((0, None)) };
-    /// cont-202: direct-mapped search memo (CRUS_BIOSEARCH_MEMO=0 disables).
-    /// The cont-201 histogram pinned the RTree traversal at 5.8% + leaf_distance
-    /// 1.7% of native CPU: fill_biomes pays one find_value per quart (1024/chunk)
-    /// and surface263 one per column, while the quantized climate tuples repeat
-    /// heavily (smooth noise + truncating quantize; a quart column repeats its
-    /// depth across consecutive y-quarts). Direct-mapped (no clear storms — the
-    /// cont-200 BIOF 300k full-clear thrash lesson), full-key verified, per-tree
-    /// tagged, per-thread (mirrors the per-thread warm-start chain).
+    /// cont-202: direct-mapped search memo — DEFAULT OFF since cont-206.
+    /// CRUS_BIOSEARCH_MEMO=1 opts back in.
+    /// History: cont-201 pinned the RTree traversal at 5.8% + leaf_distance
+    /// 1.7% of native CPU and the memo landed on the premise that the
+    /// quantized climate tuples repeat heavily. cont-206 measured the premise
+    /// FALSE on the production 26.3 walk (CRUS_BIOSEARCH_DIAG, the
+    /// fill_biomes263 quart sequence): 30720 calls over 20 chunks — 1536.0
+    /// DISTINCT tuples per chunk (= every call), consec=0, colrep=0,
+    /// memo_hits=0 over the whole run. The preset's depth boxes are POINTS
+    /// ([d,d], 7591/7594) so the depth field makes every quart's key unique;
+    /// the legacy-path benefit was never individually isolated. The memo is
+    /// pure overhead on the workload it was built for (+2.2% wall ON vs OFF,
+    /// 0 hits) — the same verdict class as the cont-203-b2 isolation. Kept as
+    /// an opt-in instrument, not removed, so the A/B stays reproducible.
     ///
-    /// Parity note: vanilla search is a pure function of (values, warm-start
-    /// leaf); a memo hit returns the leaf found under the warm start AT WRITE
-    /// TIME. A fresh search under a different warm start can return a different
-    /// leaf ONLY on an exact distance tie (strict < keeps the first candidate,
-    /// the warm leaf is the initial candidate). Ties are empirically gated by
-    /// the 116 goldens + the window fill-bytes hash legs and by the
-    /// biosearch_memo_matches_plain_search unit test below.
+    /// Parity note (only relevant when opted IN): vanilla search is a pure
+    /// function of (values, warm-start leaf); a memo hit returns the leaf
+    /// found under the warm start AT WRITE TIME. A fresh search under a
+    /// different warm start can return a different leaf ONLY on an exact
+    /// distance tie (strict < keeps the first candidate, the warm leaf is the
+    /// initial candidate). Ties are empirically gated by the goldens + the
+    /// window fill-bytes hash legs and by the biosearch_memo_matches_plain_search
+    /// unit test below.
     static SEARCH_MEMO: std::cell::RefCell<Box<[SearchMemoSlot]>> = std::cell::RefCell::new(
         std::boxed::Box::new(
             [const { SearchMemoSlot { tree: 0, key: [0; N_PARAMS], leaf: 0, valid: false } }; SEARCH_MEMO_CAP],
@@ -533,8 +540,10 @@ thread_local! {
 
 pub static SEARCH_MEMO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Test/diag override: 0 = follow CRUS_BIOSEARCH_MEMO (default ON), 1 = force
-/// off, 2 = force on. The per-call cost is one relaxed atomic load.
+/// Test/diag override: 0 = follow CRUS_BIOSEARCH_MEMO (default OFF since
+/// cont-206 — 0% measured hit-rate on the 26.3 quart walk, see SEARCH_MEMO
+/// doc), 1 = force off, 2 = force on. The per-call cost is one relaxed
+/// atomic load.
 pub static SEARCH_MEMO_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 const SEARCH_MEMO_CAP: usize = 8192;
@@ -554,7 +563,7 @@ fn memo_on() -> bool {
         2 => true,
         _ => {
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *ON.get_or_init(|| std::env::var("CRUS_BIOSEARCH_MEMO").ok().as_deref() != Some("0"))
+            *ON.get_or_init(|| std::env::var("CRUS_BIOSEARCH_MEMO").ok().as_deref() == Some("1"))
         }
     }
 }

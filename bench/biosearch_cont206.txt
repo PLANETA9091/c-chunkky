@@ -1,0 +1,29 @@
+# cont-206 A5 instrument leg — raw outputs (relfast unless noted; box = 2-core Xeon, noisy: outliers kept)
+
+== DIAG (CRUS_BIOSEARCH_DIAG=1), memo forced ON ==
+parse+tree: 61.60778ms (7594 entries, 56 names)
+fill_biomes263 median-ish per chunk: 1.601137ms
+4 more chunks: 6.860359ms
+distinct in last chunk: 1
+
+== DIAG, memo default (OFF) ==
+parse+tree: 56.501509ms (7594 entries, 56 names)
+fill_biomes263 median-ish per chunk: 1.595295ms
+4 more chunks: 6.778256ms
+distinct in last chunk: 1
+
+== CUT relfast default (memo OFF + quantize hoist) x6 ==
+fill_biomes263 median-ish per chunk: 1.614128ms
+fill_biomes263 median-ish per chunk: 1.666588ms
+fill_biomes263 median-ish per chunk: 1.678356ms
+fill_biomes263 median-ish per chunk: 1.660733ms
+fill_biomes263 median-ish per chunk: 1.611172ms
+fill_biomes263 median-ish per chunk: 1.665798ms
+
+== CUT relfast opt-in CRUS_BIOSEARCH_MEMO=1 ==
+fill_biomes263 median-ish per chunk: 1.640094ms
+
+== decoab fill-bytes hash (relfast) ==
+fill-bytes hash: bbe2b2ae533d9606
+fill-bytes hash: bbe2b2ae533d9606
+fill-bytes hash: 781599fac9c969d2

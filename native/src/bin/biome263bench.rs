@@ -34,6 +34,41 @@ fn main() {
     }
     let per = t1.elapsed() / N as u32;
     println!("fill_biomes263 median-ish per chunk: {:?}", per);
+    // cont-206 A5 diag: tuple-repeat structure over the timed walk (diag
+    // counters are env-gated; when CRUS_BIOSEARCH_DIAG=1 the timed loop pays
+    // the counting — the per-chunk time above is the clean number).
+    if *crussty_chunkgen::biome263::DIAG_ON.get_or_init(|| false) {
+        use crussty_chunkgen::biome263::{
+            DIAG_CALLS, DIAG_CHUNKS, DIAG_COLREP, DIAG_COLREP5, DIAG_CONSEC, DIAG_DEPTHEQ_ROW,
+            DIAG_DISTINCT, DIAG_ZD,
+        };
+        use crussty_chunkgen::biomes::SEARCH_MEMO_HITS as MEMO_HITS;
+        let calls = DIAG_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let chunks = DIAG_CHUNKS.load(std::sync::atomic::Ordering::Relaxed);
+        let consec = DIAG_CONSEC.load(std::sync::atomic::Ordering::Relaxed);
+        let colrep = DIAG_COLREP.load(std::sync::atomic::Ordering::Relaxed);
+        let colrep5 = DIAG_COLREP5.load(std::sync::atomic::Ordering::Relaxed);
+        let distinct = DIAG_DISTINCT.load(std::sync::atomic::Ordering::Relaxed);
+        let memo = MEMO_HITS.load(std::sync::atomic::Ordering::Relaxed);
+        let zd = DIAG_ZD.load(std::sync::atomic::Ordering::Relaxed);
+        let depthrow = DIAG_DEPTHEQ_ROW.load(std::sync::atomic::Ordering::Relaxed);
+        println!(
+            "diag: calls={} chunks={} distinct/chunk={:.1} consec={} ({:.1}%) colrep={} ({:.1}%) colrep5={} ({:.1}%) zd={} ({:.1}%) depthrow={} memo_hits_since_boot={}",
+            calls,
+            chunks,
+            distinct as f64 / chunks.max(1) as f64,
+            consec,
+            100.0 * consec as f64 / calls.max(1) as f64,
+            colrep,
+            100.0 * colrep as f64 / calls.max(1) as f64,
+            colrep5,
+            100.0 * colrep5 as f64 / calls.max(1) as f64,
+            zd,
+            100.0 * zd as f64 / calls.max(1) as f64,
+            depthrow,
+            memo
+        );
+    }
     // breakdown: re-run one chunk with per-field timing approximation
     let t2 = Instant::now();
     for i in 0..4 {

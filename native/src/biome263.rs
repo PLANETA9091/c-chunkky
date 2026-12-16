@@ -82,17 +82,20 @@ pub fn fill_biomes263(
     debug_assert_eq!(min_y % 4, 0, "quart grid requires a 4-aligned min_y");
     let mut ctx = crate::df263::SamplerCtx263::uncached();
     // Pass 1: the y-invariant fields (t, v, c, e, r) per (x, z) quart column
-    // — 80 evaluations for the whole chunk.
-    let mut col_vals = [[0f32; 5]; 16];
+    // — 80 evaluations for the whole chunk. cont-206: the QUANTIZED values are
+    // stored (quantize_f32 hoisted out of the quart walk — the same f32 input
+    // was being re-quantized 96 times per column per chunk; identical i64 by
+    // construction, one call instead of 96).
+    let mut col_vals = [[0i64; 5]; 16];
     let by0 = quart_y0 * 4;
     for x in 0..4i32 {
         for z in 0..4i32 {
             let bx = (cx * 4 + x) * 4;
             let bz = (cz * 4 + z) * 4;
-            let mut row = [0f32; 5];
+            let mut row = [0i64; 5];
             for (fi, slot) in row.iter_mut().enumerate() {
                 let node = &[0usize, 1, 2, 3, 5][fi];
-                *slot = st.climate[*node].sample_value(&mut ctx, bx, by0, bz);
+                *slot = quantize_f32(st.climate[*node].sample_value(&mut ctx, bx, by0, bz));
             }
             col_vals[(x * 4 + z) as usize] = row;
         }
@@ -124,6 +127,29 @@ pub fn fill_biomes263(
     };
     // Pass 2: the vanilla search walk (sections ascending, x, y, z within a
     // section — the warm-start sequence). Depth reads the volume buffer.
+    // cont-206 A5 instrument (CRUS_BIOSEARCH_DIAG=1, DEFAULT OFF,
+    // output-neutral): counts the tuple-repeat structure of the real walk
+    // sequence so the memo design is chosen by measurement, not theory.
+    //   consec    = values == previous walk tuple (1-entry dedupe ceiling)
+    //   colrep    = values == this column's previous tuple (per-column memo
+    //               ceiling, capacity-1 per column)
+    //   colrep5   = same 5 y-invariant fields as the column's previous tuple
+    //               (depth-only differ — what a per-column depth sub-key sees)
+    //   distinct  = distinct tuples per chunk (working-set size)
+    //   zd        = tuple fully inside the PREVIOUS RESULT leaf's box (the
+    //     zero-distance warm-shortcut ceiling: vanilla with warm=prev returns
+    //     prev without exploring when dist(prev)=0 — bit-exact by pruning)
+    //   depthrow  = rows (fixed sy,x,y; z=0..3) whose quantized depth is equal
+    //     across all 4 z-columns (cross-column depth plateaus)
+    let diag = *DIAG_ON.get_or_init(|| {
+        std::env::var("CRUS_BIOSEARCH_DIAG").as_deref() == Ok("1")
+    });
+    let mut prev: Option<[i64; 7]> = None;
+    let mut prev_leaf: Option<usize> = None;
+    let mut col_prev: [Option<[i64; 7]>; 16] = Default::default();
+    let mut distinct = std::collections::HashSet::new();
+    DIAG_CHUNKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut row_depths = [0i64; 4];
     for sy in 0..sections {
         for x in 0..4i32 {
             for y in 0..4i32 {
@@ -142,22 +168,80 @@ pub fn fill_biomes263(
                         st.climate[4].sample_value(&mut ctx, bx, by, bz)
                     };
                     let values = [
-                        quantize_f32(cv[0]),
-                        quantize_f32(cv[1]),
-                        quantize_f32(cv[2]),
-                        quantize_f32(cv[3]),
+                        cv[0],
+                        cv[1],
+                        cv[2],
+                        cv[3],
                         quantize_f32(d),
-                        quantize_f32(cv[4]),
+                        cv[4],
                         0, // offset: all vanilla preset entries carry 0
                     ];
+                    if diag {
+                        DIAG_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let col = (x * 4 + z) as usize;
+                        if prev == Some(values) {
+                            DIAG_CONSEC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if let Some(cp) = col_prev[col] {
+                            if cp == values {
+                                DIAG_COLREP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            } else if cp[0] == values[0]
+                                && cp[1] == values[1]
+                                && cp[2] == values[2]
+                                && cp[3] == values[3]
+                                && cp[5] == values[5]
+                                && cp[6] == values[6]
+                            {
+                                DIAG_COLREP5.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                        col_prev[col] = Some(values);
+                        distinct.insert(values);
+                        row_depths[z as usize] = values[4];
+                        if z == 3
+                            && row_depths[0] == row_depths[1]
+                            && row_depths[1] == row_depths[2]
+                            && row_depths[2] == row_depths[3]
+                        {
+                            DIAG_DEPTHEQ_ROW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     let leaf = st.src.find_value(&values);
+                    if diag {
+                        if let Some(pl) = prev_leaf {
+                            let ps = &st.src.entries[pl].params;
+                            if (0..7).all(|i| ps[i].min <= values[i] && values[i] <= ps[i].max) {
+                                DIAG_ZD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                        prev_leaf = Some(leaf);
+                    }
                     out[(sy * 64 + (x as usize) * 16 + (y as usize) * 4 + (z as usize)) as usize] =
                         st.src.entries[leaf].biome_idx as i32;
                 }
             }
         }
     }
+    if diag {
+        DIAG_DISTINCT.fetch_add(
+            distinct.len() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
 }
+
+// ---------------------------------------------------------------------------
+// cont-206 A5 instrument counters (CRUS_BIOSEARCH_DIAG=1; see fill_biomes263).
+// The bench bin prints them; the engine behavior is untouched.
+pub static DIAG_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub static DIAG_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_CONSEC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_COLREP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_COLREP5: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_DEPTHEQ_ROW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_ZD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_DISTINCT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DIAG_CHUNKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Structural volume/point duality gate for the depth quart fast path.
 /// A tree evaluates identically per point and per volume fill iff it has NO

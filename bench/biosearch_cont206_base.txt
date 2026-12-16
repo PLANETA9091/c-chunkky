@@ -1,0 +1,17 @@
+# cont-206 A5 BASELINE (HEAD 69521489, memo default ON) — raw, relfast, interleaved after the cut legs
+
+== BASELINE default (memo ON) x6 ==
+fill_biomes263 median-ish per chunk: 1.654337ms
+fill_biomes263 median-ish per chunk: 1.617753ms
+fill_biomes263 median-ish per chunk: 1.657872ms
+fill_biomes263 median-ish per chunk: 1.609295ms
+fill_biomes263 median-ish per chunk: 1.635184ms
+fill_biomes263 median-ish per chunk: 1.618686ms
+
+== BASELINE CRUS_BIOSEARCH_MEMO=0 x6 ==
+fill_biomes263 median-ish per chunk: 1.581282ms
+fill_biomes263 median-ish per chunk: 1.630425ms
+fill_biomes263 median-ish per chunk: 1.635514ms
+fill_biomes263 median-ish per chunk: 1.576012ms
+fill_biomes263 median-ish per chunk: 1.575568ms
+fill_biomes263 median-ish per chunk: 1.584661ms
