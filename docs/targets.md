@@ -234,3 +234,48 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   K чанков на один acquire — amortize парка; ОСТОРОЖНО: A12-урок); (3) NOUPCALL-дельта
   1.08s = верхняя граница выигрыша от устранения contention deco-данных
   (пер-лейн секционное разделение / меньший обмен секциями между лейнами).
+
+---
+
+## cont-209 (2026-12-18, sandbox #32 RECOVERY #32): восстановление среды + baseline 7.04 + XPOOL/PUMP-свипы (env-only) + safepoint-квантование + acq-расшифровка
+
+- **RECOVERY #32**: рецикл снёс JDK-каталог (остался только conf) и rust-std sidecar'ы;
+  JDK 25.0.5.1+2 распакован из локального tar; rust-std-1.100.1 восстановлен из
+  дистрибутивного tar в тулчейн 1.100.1; repo re-clone canon (HEAD 4412f77 = cont-208)
+  в /home/z/my-project/c-faster; paper.jar f649771a + versions/libraries/plugins/cache
+  скопированы из внешнего server263; relfast 22297856B, **118/118 goldens** (10.5s),
+  df263golden OK, плагин f2267b3d.
+- **B1'''' baseline (сырое: bench/bench_cont209_base.txt)**: window wall **4.056s =
+  7.04 ms/ch (576, canon)** — нижний край полосы cont-208 (7.14) / кута cont-207 ✓.
+  waves timed TERRAIN 709 | FEATURES 3609 | LIGHT 0(divert) | FULL 3908. Workers CPU
+  5.360s (132.2% wall), END=7280.3ms/676/cpu=2497.7ms, acq=3896.05ms/676, run=10.77ms,
+  deco_tail=2915ms, upcalls=40283, TPS 20.0/19.7/19.7.
+- **acq РАСШИФРОВКА (новая, важно)**: acq = ожидание свободного CTX из пула
+  (DecoDriver.populate → CrusstyChunkGenerator.decoAcquire, таймер вокруг него) — НЕ
+  RegionGrab. Пропускная способность декофазы = pool_size / batch-wall: 4 ctx × 13.4ms
+  → 2.27s пол; фактическая maxconc=3 (наблюдаемая) → 676/3 × 13.4 = 3.02s ≈ deco_tail ✓.
+  Математика закрыта.
+- **XPOOL=6 — ОТБРОШЕНО** (bench/bench_cont209_xp6.txt): wall 4.204s = 7.30 ms/ch vs
+  7.04; END 6970 (лучше), deco_tail 2785, НО ramp 505/span 652 и общая стена хуже —
+  ctx-пул НЕ капак при фактическом maxconc=3.
+- **PUMP=3 + XPOOL=6 — нейтрал** (bench/bench_cont209_p3xp6.txt): wall 4.078s = 7.08;
+  **deco_tail 2335ms (−580ms к базе — подача темпа РАБОТАЕТ)**, НО span 1006 vs 641
+  (TERRAIN-фаза платит за pump-свип, воспроизведение PUMP=2-урока) — net 0.
+- **Safepoint/GC-квантование (лег bench/bench_cont209_gclog.txt + server263/gclog2.txt,
+  wall 4.081s = 7.09 — в полосе)**: young-паузы 70-180ms (GC(12) 178.8 CodeCache
+  Threshold, GC(14) 102.7 Evacuation Failure: Pinned, GC(17) 72.6); в измеряемое окно
+  попадает 1-2 паузы = **~100-160ms = 2.5-4% стены окна** — safepoint-шторм
+  НЕ главная причина растяжки рана.
+- **СВОДКА ПО РАСТЯЖКЕ РАНА (3 сессии данных)**: batch-wall 10.8-13.4ms при честном
+  CPU 3.7ms (ThreadMXBean); тела мостов 149ms/окно, snap 212-371ms, apply 554ms,
+  safepoints ~100-160ms — измеримых тел ~1.1s lane-wall против NOUPCALL-дельты 5.3s.
+  Остаток = контеншн-усиление data-пути (per-JNI-переход ~100-140µs wall при 3-4
+  конкурентных лейнах; тела в ucw его не видят — A8-вердикт «посылка мертва» измерял
+  ТОЛЬКО тела). 60 upcalls/batch → 8.5ms data-path stretch ⇒ ~140µs/переход.
+- **NEXT = A16 (квкод, главный рычаг)**: снять per-cell флаг-upcalls
+  (isReplaceable/isSolid/hasSturdyFace = 30805/окно) в натив через snap-секции +
+  локальный overlay рана (read-after-own-write уже в overlay; bulk-путь
+  decoSnapSectionRange существует; freeze v2 cont-172 = прецедент нативных вердиктов).
+  Ожидаемо: upcalls 40283 → ~9-10k, batch-wall −3…6ms, окно −1.5…3 ms/ch.
+  Парити-гейты: goldens 118/118, fill-bytes hash, region_diff/judge.
+  После A16: пере-профиль и следующий бутылочный узел.
