@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-15 cont-202 FINAL: 4 histogram-pinned cuts (biomes::search memo 5.8->0.7 pct, write_overlay cluster incl st_flags shared-Mutex + ov_cols set-semantics, java_sin/cos direct-index, relfast line-tables resolving unassigned 20.6 pct) — ABAB mean -0.36 ms/ch (9.38->9.15, cut ahead in BOTH pairs, best leg 8.88), workers CPU neutral, 117/117 goldens; judge CI: surface pair PASS strict bit-equal on cut, carvers pair fails SYMMETRICALLY on base and cut (vein-eps box band, not a cut regression); 2 documented negative experiments (fastrange, per-fill bail latch); RECOVERY #27 (JDK 25.0.5.1+2, canonical paperclip sha f649771a...d488, cargo registry re-extract, harness path heal). Full noise/DF map: df263/n263 ~33 pct, aquifer 4.2, surface walk ~7, legacy f64 noise ~5; remaining to 5.0: noise/DF volume pipeline, deco END-batch ore-family 2.2s, aquifer top-4, surface-walk programs",
+ "updated": "2026-12-17 cont-207 step 0: RECOVERY #30 (sandbox recycle wiped c-faster; re-clone canon bddc39af, rustup hardlink alias for env.sh, JDK25 from local tar, paper.jar f649771a copied from surviving outer server263, plugin+probe rebuilt) + fresh baseline B1'': wall 4.079s = 7.08 ms/ch (576), waves TERRAIN 938/FEATURES 3559/LIGHT 4050, workers CPU 5.16s (126.5% wall -> floor 4.48 ms/ch at 2 cores, utilization 63.3%), END=5580ms/676, acq=2090ms/676, TPS 20.0/20.0/20.0; profile B3' with NATIVE_DECO=1: 14176 samples, noise/DF ~55 pct (sample_volume_inner 19.6, vc 5.7, gradient_dot 4.2), biomes ~14 (closed per cont-206), aquifer 3.9, place_ore 1.6, corner machine 3.0; priority: A11 ore candidate path -> A12 acq -> A2 gradient AVX -> A3 aquifer -> A7 wave overlap. Raw: bench/bench_cont207_base.txt, reference/prof_cont207*.txt",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -1260,6 +1260,51 @@
   "push": [
    "08572138",
    "85eff784"
+  ]
+ },
+ "cont207": {
+  "recovery": "#30: c-faster wiped by recycle; re-clone canon bddc39af cont-206b; rustup 1.100.1 hardlink alias stable-*; JDK 25.0.5.1+2 from local tar; paper.jar sha f649771a from surviving outer server263; plugin 6c6016b0 + probe rebuilt; relfast .so 22246368B; 118/118 goldens 10.4s",
+  "baseline": {
+   "file": "bench/bench_cont207_base.txt",
+   "wall_s": 4.079,
+   "ms_per_chunk": 7.08,
+   "chunks": 576,
+   "waves_ms": {
+    "TERRAIN": 938,
+    "FEATURES": 3559,
+    "LIGHT": 4050,
+    "FULL": 4050
+   },
+   "workers_cpu_s": 5.16,
+   "utilization_pct": 63.3,
+   "floor_ms_ch": 4.48,
+   "END_ms": 5580.1,
+   "END_batches": 676,
+   "acq_ms": 2090.08,
+   "upcalls": 134862,
+   "tps": [
+    20.0,
+    20.0,
+    20.0
+   ]
+  },
+  "profile": {
+   "file": "reference/prof_cont207_resolved.txt",
+   "samples": 14176,
+   "clusters": {
+    "noise_df_pct": 55,
+    "biomes_pct": 14,
+    "aquifer_pct": 3.9,
+    "place_ore_pct": 1.6,
+    "corner_machine_pct": 3.0
+   }
+  },
+  "priority": [
+   "A11 ore candidate path",
+   "A12 acq 2090ms",
+   "A2 gradient/lerp AVX tail",
+   "A3 aquifer branchless",
+   "A7 wave overlap"
   ]
  }
 }

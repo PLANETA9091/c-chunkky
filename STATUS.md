@@ -1,3 +1,29 @@
+## cont-207 ШАГ 0 (2026-12-17, sandbox #30 RECOVERY #30): восстановление + свежий baseline 7.08 ms/ch + профиль с deco-сэмплером
+
+- **RECOVERY #30**: рецикл снёс c-faster целиком; re-clone canon (HEAD bddc39af
+  cont-206b), rustup 1.100.1 уцелел (env.sh ждёт stable-* → hardlink-алиас),
+  JDK 25.0.5.1+2 из локального tools-тара, paper.jar sha256 f649771a скопирован
+  из уцелевшего внешнего server263 вместе с versions/libraries/world/plugins,
+  plugin+probe пересобраны (JAVA_HOME явный). relfast .so 22246368B,
+  тесты **118/118** за 10.4s.
+- **B1'' baseline (bench/bench_cont207_base.txt)**: wall **4.079s = 7.08 ms/ch**
+  (576, canon-протокол) — нижний край полосы cont-206 (7.69). waves:
+  TERRAIN 938 | FEATURES 3559 | LIGHT 4050 | FULL 4050. Workers CPU 5.160s
+  (126.5% wall): CPU-пол 2 ядер = 4.48 ms/ch, утилизация 63.3% — цель 5.0 =
+  CPU-срез + утилизация ≥90%. END=5580.1ms/676/28411 FREEZE=904.3ms/166.
+  run-top: ore_tuff 522, ore_gravel 439, canyon grass_u 420, ore_dirt 382,
+  trees 372(78), spring_lava 207, freeze 188, grass_l 186, monster_deep 178,
+  trees_savanna 168(206). acq=2090.08ms/676 (рост contention). upcalls=134862.
+  TPS 20.0/20.0/20.0 (tick status build'ом не поддержан — usage, as-is).
+- **B3' профиль (reference/prof_cont207_resolved.txt, 14176 сэмплов,
+  NATIVE_DECO=1)**: noise/DF ≈55% (sample_volume_inner 19.6, vc 5.7,
+  gradient_dot 4.2, perlin get 3.2, lerp2 2.9, sample_and_lerp 2.8,
+  spline_eval_vol 2.4); биомс ≈14% (distance 5.2, search 3.2 — кластер закрыт
+  cont-206, не трогать); aquifer 3.9; place_ore 1.6; corner-машина 3.0.
+- **Приоритет**: (1) A11 ore candidate-сэмпл-путь (ore ≈2.4s lane-wall ≈43% END);
+  (2) A12 acq batch/prefetch; (3) A2 gradient/lerp AVX-хвост; (4) A3 aquifer
+  branchless; (5) A7 перекрытие волн.
+
 ## cont-202 ШАГ 3 (2026-12-15): судья-CI на финальной кут-сборке — surface-пара PASS (strict materials bit-equal), carvers-пара FAIL НО СИММЕТРИЧНО на base и cut (vein-eps полоса бокса, не регрессия кутов)
 
 - probe263/CrusstyProbe263.jar пересобран (пропал с рециклом). CI с явным

@@ -11427,3 +11427,13 @@ CRUS_ORE_TIMING маппится в diag-гейт.
     SIMD dist_sum (нейтрал) — остаток = неразложимая арифметика. Биомс-кластер
     закрыт до пола; следующий фронт = A7/A11/A12 (стена deco).
 15. Пуш: 08572138 (merge конт-206b) + 85eff784 (SIMD leg).
+
+### cont-207 step 0 (2026-12-17): RECOVERY #30 + свежий baseline 7.08 ms/ch + B3' профиль
+1. Рецикл снёс c-faster; re-clone canon bddc39af, тулчейн-алиас stable-* (hardlink),
+   JDK25 из локального тара, paper.jar f649771a + versions/libraries/world/plugins
+   из уцелевшего внешнего server263, plugin/probe пересобраны. 118/118 goldens.
+2. B1'' baseline: wall 4.079s = 7.08 ms/ch (576); workers CPU 5.16s (126.5% wall,
+   утилизация 63.3%, CPU-пол 4.48 ms/ch); END=5580ms/676; acq=2090ms/676; TPS 20.0.
+3. B3' профиль с NATIVE_DECO=1: 14176 сэмплов; noise/DF ~55%, биомс ~14% (закрыт),
+   aquifer 3.9%, place_ore 1.6%. Приоритет: A11 ore candidate → A12 acq → A2 AVX →
+   A3 aquifer → A7 волны.

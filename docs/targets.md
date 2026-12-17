@@ -40,8 +40,8 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
 | A6b | Архитектура: ore box-итерация → SIMD — ОТБРОШЕНА по цифрам: disc-range не режет итерации (vanilla box = уже аналитический экстент; itern 6.05B vs 6.08B — идентичны), candidate-путь = 80% ore (CAND_POST 6.69s vs box-iter ~1.5s), SIMd итераций = ≤0.3s потолок | ≤0.16 ms/ch wall | отброшено | boxw 7.64s (iter ~1.56), CANDW 6.08s | itern 6.053B vs 6.076B (off/on) |
 | A7 | Архитектура: перекрытие TERRAIN/FEATURES волн (deco lanes стартуют на TERRAIN-готовых секциях без барьера FEATURES) | wall −0.5…1.5 ms/ch | todo | - | - |
 | A8 | Архитектура: struct/deco JNI-порт (снижение границы Java↔Rust: batch-JNI, меньше up-calls). Сырое: upcalls=153473/window | - | todo | 153473 | - |
-| A11 | Архитектура: deco per-run срезы по композиции cont-206 (ore-кандидатный путь ore_tuff 729ms/окно + семейство ≈2.5s lane-wall; terralith trees 519.84ms на 78 батчах = 6.7ms/батч; canyon cliff grass_upper/lower 658ms place-петля) — контур: per-run diagnosis уже есть (per_run_out), срез = кандидатный сэмпл-путь и place-петля | −1.0…1.5 CPU-s/window → −0.5…0.8 ms/ch wall | todo | ore_tuff 729.58ms(676), trees 519.84ms(78), canyon 657.85ms(676), END 5718.5ms/676 | - |
-| A12 | Архитектура: acq-ожидание деколейнов (acq=1823ms/676 — contended RegionGrab на 2 ядрах; стена растягивается на ожидании захвата) — контур: меньше contention (batch-acq, prefetch-очередь, другой порядок подачи чанков деколянам) | wall −0.2…0.5 ms/ch (если ожидание не перекрыто CPU) | todo | acq 1823.09ms/676 | - |
+| A11 | Архитектура: deco per-run срезы по композиции cont-206 (ore-кандидатный путь ore_tuff 729ms/окно + семейство ≈2.5s lane-wall; terralith trees 519.84ms на 78 батчах = 6.7ms/батч; canyon cliff grass_upper/lower 658ms place-петля) — контур: per-run diagnosis уже есть (per_run_out), срез = кандидатный сэмпл-путь и place-петля | −1.0…1.5 CPU-s/window → −0.5…0.8 ms/ch wall | todo | ore_tuff 729.58ms(676), trees 519.84ms(78), canyon 657.85ms(676), END 5718.5ms/676; cont-207 база: ore_tuff 522, ore_gravel 439, canyon grass_u/l 606, ore_dirt 382, trees 540(78+206), spring_lava 207, freeze 188, monster_room_deep 178, END 5580ms/676/28411 | - |
+| A12 | Архитектура: acq-ожидание деколейнов (acq=1823ms/676 — contended RegionGrab на 2 ядрах; стена растягивается на ожидании захвата) — контур: меньше contention (batch-acq, prefetch-очередь, другой порядок подачи чанков деколянам) | wall −0.2…0.5 ms/ch (если ожидание не перекрыто CPU) | todo | acq 1823.09ms/676; cont-207: acq 2090.08ms/676 | - |
 | B3 | Профиль: SIGPROF-гистограмма cont-206 (scripts/profile_session.sh cont206, relfast, 12x12 БЕЗ пака — композиция смещена к router-biome пути, для canon-выводов сверять с B2) | - | done | [prof_cont206.txt](reference/prof_cont206.txt): 14185 in-module сэмплов. noise/DF ≈47%: sample_volume_inner 19.0, vecf::avx512::vc 5.8, gradient_dot 4.4, perlin get 3.2, sample_and_lerp 3.0, lerp2 2.9, spline_eval_vol 2.7, _mm512_storeu 2.6, lerp3 2.1, corner_probe 1.8, NoiseStack get 1.4, perlin_col_point_plain 1.4, spline_value 1.0, corner_insert 0.7, mapc 0.8, floor 0.8, smoothstep 0.6; биомс ≈12%: Param::distance 5.1 (!), search 2.5, wrapping_* 4.4, dist_sum 1.3; aquifer 3.6; place_ore 1.6; unpack 0.7; fill_chunk 0.9. **Param::distance = крупнейшая одиночная функция после sample_volume_inner** | = до |
 
 Отброшено (с цифрами):
@@ -79,6 +79,47 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   (ore-кандидатный путь, trees, canyon place-петля) + acq-ожидание + утилизация 60%.
   Путей до 5.0: (1) CPU-срез deco-ранов ~-1.0…1.5 CPU-s; (2) утилизация ≥90%
   (перекрытие/меньше acq); (3) noise/DF-срез (A2/A1) для CPU-пола.
+
+---
+
+## cont-207 (2026-12-17, sandbox #30 RECOVERY #30): свежий baseline 7.08 ms/ch + профиль с deco-сэмплером
+
+- **RECOVERY #30**: рецикл снёс c-faster целиком (каталог пуст); repo re-clone canon
+  (HEAD bddc39af = cont-206b), rustup-тулчейн 1.100.1 уцелел в tools/rustup (env.sh
+  ожидает stable-* — сделан hardlink-алиас), JDK 25.0.5.1+2 восстановлен из локального
+  tools/OpenJDK25U tar, paper.jar скопирован из уцелевшего /home/z/my-project/server263
+  (sha256 f649771a OK), versions/libraries/world/plugins — оттуда же; plugin+probe
+  пересобраны с явным JAVA_HOME. relfast .so = 22246368B, тесты **118/118** за 10.4s.
+- **B1'' baseline (сырое: bench/bench_cont207_base.txt)**: window wall **4.079s =
+  7.08 ms/ch (576)** — нижний край полосы cont-206 (7.69). waves timed:
+  TERRAIN 938ms | FEATURES 3559ms | LIGHT 4050ms | FULL 4050ms. Workers CPU 5.160s
+  (126.5% wall = 63.3% двух ядер), Server 0.26s, C2 0. honest: e2e=1.17 ramp=498
+  deco_tail=2501 e2e_deco=5.51. batch-kind: END=5580.1ms/676/28411 FREEZE=904.3ms/166/10013.
+  run-top: ore_tuff 522.0, ore_gravel 439.3, canyon cliff grass_upper 420.4,
+  ore_dirt 381.8, terralith trees 372.1(78), spring_lava 207.3, ore_coal_lower 190.8,
+  freeze_top_layer 188.3, canyon grass_lower 186.1, monster_room_deep 177.7,
+  trees_savanna 168.5(206), ore_iron_middle 163.8. acq=2090.08ms/676 (выше cont-206 —
+  contention подтверждён). upcalls=134862. cc 1524188/9617187 miss (13.7%).
+  TPS-блок: §6TPS 20.0/20.0/20.0; «tick status» этим build'ом не поддержан
+  (usage-ошибка, зафиксировано как есть).
+- **CPU-пол и утилизация**: 5.16 CPU-s / 576 = 8.96 ms CPU/ch; на 2 ядрах идеальный
+  пол = **4.48 ms/ch** — цель 5.0 достижима ТОЛЬКО парой (CPU-срез + утилизация ≥90%).
+  Сейчас 63.3% → 36.7% ядра-времени теряется (acq-ожидание 2090ms + хвосты deco
+  p99=60ms/max=79ms + FREEZE 904ms отдельной волной).
+- **B3' профиль (сырое: reference/prof_cont207.txt, resolved: prof_cont207_resolved.txt;
+  14176 in-module сэмплов, NATIVE_DECO=1)**: noise/DF ≈55% — sample_volume_inner 19.6,
+  vecf::avx512::vc 5.7, gradient_dot_f32 4.2, perlin get 3.2, lerp2 2.9,
+  sample_and_lerp 2.8, spline_eval_vol 2.4, _mm512_storeu 2.3, lerp3 1.9,
+  perlin_col_point_plain 1.6, NoiseStack get 1.2, spline_value 1.0, corner_insert 0.9,
+  smoothstep 0.8, mth_floor+floor 1.6, find_interval_start 0.7; биомс ≈14% —
+  distance 5.2, search 3.2, dist_sum 1.4, wrapping_sub 2.0, wrapping_add 1.3,
+  wrapping_mul 0.5, node_space 0.5 (кластер инструментально закрыт cont-206 — не трогать);
+  aquifer compute_substance 3.9; corner_probe 2.1; place_ore 1.6; unpack 0.7;
+  fill_chunk 0.8; mapc 0.7; vc/v1/loadu/storeu векторные ≈9.3 суммарно.
+- **Приоритет шагов (после baseline)**: (1) A11 — ore candidate-сэмпл-путь
+  (ore-семейство ≈2.4s lane-wall ≈ 43% END; A6b доказал: box уже аналитический,
+  candidate = 80% ore CPU); (2) A12 — acq 2090ms (batch-acq/prefetch); (3) A2 —
+  gradient/lerp AVX-хвост; (4) A3 — aquifer branchless top-4; (5) A7 — перекрытие волн.
 
 ---
 
