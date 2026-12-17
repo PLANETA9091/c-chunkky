@@ -11437,3 +11437,16 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 3. B3' профиль с NATIVE_DECO=1: 14176 сэмплов; noise/DF ~55%, биомс ~14% (закрыт),
    aquifer 3.9%, place_ore 1.6%. Приоритет: A11 ore candidate → A12 acq → A2 AVX →
    A3 aquifer → A7 волны.
+
+### cont-207 step 1 (2026-12-17): BDIAG + фиктивный таймер + 2 негативных вердикта
+1. ОТКРЫТИЕ: CLOCK_THREAD_CPUTIME_ID/ITIMER_PROF в песочнице = wall (sleep-тест);
+   честный CPU = ThreadMXBean.getThreadCpuTime. Все профили = wall-флейвор.
+2. BDIAG (Java, ThreadMXBean на decoRunBatch): END cpu=31% стены, FREEZE 33%;
+   CPU-бюджет окна сошёлся (fill 1.9 + deco 2.4 + misc 0.9 = 5.2 CPU-s).
+   Дельта к цели: CPU-срез + утилизация 63→90%.
+3. A12 pool-extra: acq 3370→460ms, НО wall +0.68s (maxconc 3→4, оверподписка) —
+   ОТБРОШЕНО, default 0 (урок: ctx-пул 1:1 = троттл).
+4. A7 PUMP=2 (TERRAIN-pump): wall +1.08s (noise mean 12x, cover 34%) — ОТБРОШЕНО,
+   gated PUMP=2 (канон PUMP=1 нетронут).
+5. Ore-диаг окна: boxw 5758/post 4590 wall (70% десчедулинг); следующий фронт —
+   CPU-срезы ore box/candidates + freeze inline climate bail probe.

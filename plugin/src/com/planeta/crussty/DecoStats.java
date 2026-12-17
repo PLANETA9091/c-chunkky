@@ -285,7 +285,9 @@ public final class DecoStats {
          if (v == null) {
             continue;
          }
-         s.append(String.format(" %s=%.1fms/%d/%d", names[k], v[0] / 1000000.0, v[1], v[2]));
+         // cont-207 BDIAG: slot 3 = honest thread-CPU (ThreadMXBean) of the
+         // same calls — wall/CPU split per batch kind
+         s.append(String.format(" %s=%.1fms/%d/%d/cpu=%.1fms", names[k], v[0] / 1000000.0, v[1], v[2], v.length > 3 ? v[3] / 1000000.0 : 0.0));
       }
       return s.toString();
    }

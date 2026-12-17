@@ -38,10 +38,10 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
 | A5 | Архитектура: biomes::search кластер. **cont-206 ИТОГ (инструментальный leg + параллельная верификация, merged)**: instrument (CRUS_BIOSEARCH_DIAG, 30720 вызовов/20 чанков) измерил **0% повторов кортежей** (distinct/chunk=1536=каждый уникален, consec=0, colrep=0, memo_hits=0, colrep5=99% — соседние кварты отличаются только depth; depth-боксы пресета ТОЧКИ ⇒ partial-key невозможен) — потолок hit-rate ЛЮБОГО full-key мемо = 0%, вся семья мемо мертва. Реализовано и отброшено с цифрами: (P) per-column банки 16×256 — офлайн ON 1.600 vs OFF 1.569 ms/ch; (F) column-fold арена — бит-точность доказана (biofold тест 4096 кортежей + depth-sweep), но 7594 entries → арена 8018 узлов, precompute ≈0.37ms/chunk; micro 222 vs 196ns/quart (~59 проб), bench FOLD=1 2.73 vs 1.61 — default OFF (CRUS_BIO_FOLD=1), арена+тест живы (фундамент для SoA-SIMD search). (S) site-split fill-волка (find_value_plain) — honest ABAB base 7.69/7.75 vs cut 7.65/7.74 = wall-нейтрал (cont-197 урок), parity-поверхность меньше; с memo default OFF семантика совпадает. **Landed**: CRUS_BIOSEARCH_MEMO default OFF (−4.7% стенда биома relfast, release −2.2%), quantize_f32 hoist (96×5→1×5, free CSE), branchless distance ОТБРОШЕН (LLVM уже cmov, +2-3%). SIMD-next (cont-206b, реализовано): SoA-раскладка пространств детей + AVX-512DQ vpmullq-ядро (simd_dist_block, 8 детей/вектор), бит-точность = i64 wrapping ассоциативность (тест phase-4: 4096 кортежей + 14k depth-sweep SIMD==scalar зелёные); офлайн A/B НЕЙТРАЛЬНО-ОТРИЦАТЕЛЬНЫЙ (SIMD 1.588 vs scalar 1.558, +2%; вторая пара 1.521 vs 1.569 — полоса шума стенда) — LLVM уже автовекторизует 7-членный scalar dist_sum, SoA двигает те же байты → default OFF (CRUS_BIO_SIMD=1 opt-in), арена+SoA+тест остаются фундаментом | −1…2 CPU-s/window (потолок) | частично done (флип дефолта + hoist landed; SIMD-search — следующий leg; P/F/S вердикты закрыты) | instrument: distinct=1536/chunk, hits=0; P: 1.600 vs 1.569; F: 222 vs 196ns, 2.73 vs 1.61; S: 7.65/7.74 vs 7.69/7.75; флип: 1.658→1.580 relfast | bench/bench_cont206_*, bench/biosearch_cont206* |
 | A6 | Архитектура: deco END-batch → нативные порты deleg-фич + ore candidate-loop cut. **Часть 1 (deleg-порты) done**: корень = TerraLith-оверрайды minecraft:* placed с dangling 26.3-рефами (patch_grass→missing; DFU-миграция только на сервере) + named-provider alias (cave_vines_body). Фиксы: (1) CRUS_PROV_RESOLVE mode-2 = дефолт (kill-switch =0); (2) dangling-override → vanilla-семантика (CRUS_DANGLING_VANILLA=0 kill-switch; crusdelegdump доказал vanilla-resolved конфиг count 2+32). Verdict: delegate=0 (было 154), DELEG-батч исчез (1804→0), upcalls −17k, lane CPU −0.45 CPU-s; **wall нейтрален** (9.53 vs 9.02/8.89 band ±1.3 — урок cont-197 «порт невиден в стене» подтверждён); парити-пара region_diff 144 чанков: treatment 475 < noise 608 (одна категория vein/clay band); 117/117 golden. Сырое: bench/probe_cut203_deleg.txt, /tmp/parity_pair.log | FEATURES-волна −0.8…1.5 ms/ch → фактически 0 (нейтрал, kept ради delegate=0) | done (частично) | END 4575.6ms/676 | END 6107/676 (+native patch_grass 241), DELEG 1804→0 |
 | A6b | Архитектура: ore box-итерация → SIMD — ОТБРОШЕНА по цифрам: disc-range не режет итерации (vanilla box = уже аналитический экстент; itern 6.05B vs 6.08B — идентичны), candidate-путь = 80% ore (CAND_POST 6.69s vs box-iter ~1.5s), SIMd итераций = ≤0.3s потолок | ≤0.16 ms/ch wall | отброшено | boxw 7.64s (iter ~1.56), CANDW 6.08s | itern 6.053B vs 6.076B (off/on) |
-| A7 | Архитектура: перекрытие TERRAIN/FEATURES волн (deco lanes стартуют на TERRAIN-готовых секциях без барьера FEATURES) | wall −0.5…1.5 ms/ch | todo | - | - |
+| A7 | Архитектура: перекрытие TERRAIN/FEATURES волн (deco lanes стартуют на TERRAIN-готовых секциях без барьера FEATURES) | wall −0.5…1.5 ms/ch | **частично done (burst+PUMP=1 канон) + расширение отброшено (cont-207)**: PUMP=2 (прямой pump TERRAIN-статуса через beginChunkLoadForNonFullSync) — РЕГРЕССИЯ wall 4.073→5.154s (+1.08s): native noise mean 50→604µs (12x), p99 165µs→11.9ms, cover 6→34% — прямой TERRAIN-pump устраивает шторм задач против cover-stage/direct-fill механики, тик-ритм ticket-графа ЗАЩИЩАЕТ fill-путь. Gated: PUMP=2 opt-in, canon PUMP=1 нетронут | - | bench/bench_cont207_terr_pump.txt: wall 5.154s = 8.95 ms/ch |
 | A8 | Архитектура: struct/deco JNI-порт (снижение границы Java↔Rust: batch-JNI, меньше up-calls). Сырое: upcalls=153473/window | - | todo | 153473 | - |
 | A11 | Архитектура: deco per-run срезы по композиции cont-206 (ore-кандидатный путь ore_tuff 729ms/окно + семейство ≈2.5s lane-wall; terralith trees 519.84ms на 78 батчах = 6.7ms/батч; canyon cliff grass_upper/lower 658ms place-петля) — контур: per-run diagnosis уже есть (per_run_out), срез = кандидатный сэмпл-путь и place-петля | −1.0…1.5 CPU-s/window → −0.5…0.8 ms/ch wall | todo | ore_tuff 729.58ms(676), trees 519.84ms(78), canyon 657.85ms(676), END 5718.5ms/676; cont-207 база: ore_tuff 522, ore_gravel 439, canyon grass_u/l 606, ore_dirt 382, trees 540(78+206), spring_lava 207, freeze 188, monster_room_deep 178, END 5580ms/676/28411 | - |
-| A12 | Архитектура: acq-ожидание деколейнов (acq=1823ms/676 — contended RegionGrab на 2 ядрах; стена растягивается на ожидании захвата) — контур: меньше contention (batch-acq, prefetch-очередь, другой порядок подачи чанков деколянам) | wall −0.2…0.5 ms/ch (если ожидание не перекрыто CPU) | todo | acq 1823.09ms/676; cont-207: acq 2090.08ms/676 | - |
+| A12 | Архитектура: acq-ожидание деколейнов (acq=1823ms/676 — contended RegionGrab на 2 ядрах; стена растягивается на ожидании захвата) — контур: меньше contention (batch-acq, prefetch-очередь, другой порядок подачи чанков деколянам) | wall −0.2…0.5 ms/ch (если ожидание не перекрыто CPU) | **отброшено (pool-extra, cont-207)**: acq 3370→460ms (механизм работает) НО wall 4.073→4.754s (+0.68s): 1:1 ctx-lane маппинг был ТРОТТЛОМ — свободные ctx пустили 4 лейна в истинную конкурентность (maxconc 3→4), оверподписка растянула батчи (p50 8.2→10.9ms, max 100→207ms), hop-холодные chunk_ov/snap добавили CPU (Workers 5.19→5.53). Урок cont-177 подтверждён: >3 деколейнов на 2 ядрах — чистый минус. Kill-switch CRUS_DECO_POOL_EXTRA, default 0 | acq 1823.09ms/676; cont-207: acq 2090.08ms/676 | bench/bench_cont207_poolextra.txt: wall 4.754s = 8.25 ms/ch, acq 459.91ms/676, END 7442.9ms/676/cpu=2045.4ms |
 | B3 | Профиль: SIGPROF-гистограмма cont-206 (scripts/profile_session.sh cont206, relfast, 12x12 БЕЗ пака — композиция смещена к router-biome пути, для canon-выводов сверять с B2) | - | done | [prof_cont206.txt](reference/prof_cont206.txt): 14185 in-module сэмплов. noise/DF ≈47%: sample_volume_inner 19.0, vecf::avx512::vc 5.8, gradient_dot 4.4, perlin get 3.2, sample_and_lerp 3.0, lerp2 2.9, spline_eval_vol 2.7, _mm512_storeu 2.6, lerp3 2.1, corner_probe 1.8, NoiseStack get 1.4, perlin_col_point_plain 1.4, spline_value 1.0, corner_insert 0.7, mapc 0.8, floor 0.8, smoothstep 0.6; биомс ≈12%: Param::distance 5.1 (!), search 2.5, wrapping_* 4.4, dist_sum 1.3; aquifer 3.6; place_ore 1.6; unpack 0.7; fill_chunk 0.9. **Param::distance = крупнейшая одиночная функция после sample_volume_inner** | = до |
 
 Отброшено (с цифрами):
@@ -120,6 +120,48 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   (ore-семейство ≈2.4s lane-wall ≈ 43% END; A6b доказал: box уже аналитический,
   candidate = 80% ore CPU); (2) A12 — acq 2090ms (batch-acq/prefetch); (3) A2 —
   gradient/lerp AVX-хвост; (4) A3 — aquifer branchless top-4; (5) A7 — перекрытие волн.
+
+---
+
+## cont-207 ШАГ 1 (2026-12-17): BDIAG — реконсиляция CPU/wall + ОТКРЫТИЕ фиктивного таймера песочницы + 2 негативных вердикта (A12-pool, PUMP=2)
+
+- **ОТКРЫТИЕ (инструментально-критичное)**: `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
+  и ITIMER_prof в этой песочнице ФИКТИВНЫ — ведут себя как WALL-часы
+  (спин-тест: sleep 100ms → cpu_delta=101ms; spin 100ms → 99ms — обе «про» wall).
+  **Единственный честный источник per-thread CPU = ThreadMXBean.getThreadCpuTime**
+  (sleep→0.2ms, spin→100ms — верифицировано тестом). Следствия: (1) SIGPROF-гистограммы
+  (prof_*.txt) и async-profiler itimer-сэмплы = WALL-распределение фреймов, не CPU;
+  (2) все Instant-стены (orebody/boxw/post/run-top) включают десчедулинг — их нельзя
+  читать как CPU; (3) native-дельты BDIAG-пата недостоверны — BDIAG перенесён на Java.
+- **BDIAG (Java-side, ThreadMXBean вокруг decoRunBatch)**: окно END=6304.5ms
+  lane-wall / **cpu=1980.9ms (31%)**, FREEZE=1334.7 / cpu=434.5 (33%) — 69% стены
+  батч-вызова = блокировка/десчедулинг. Полный CPU-бюджет окна сошёлся:
+  fill ≈1.9 CPU-s (TERRAIN-волна 938ms насыщает 2 ядра) + deco-runs ≈2.4 CPU-s +
+  Java misc/GC ≈0.9 → 5.2 CPU-s = Workers CPU 5.19 ✓. Пол при текущем CPU =
+  5.2/2 = 2.6s wall; цель 2.88s (5.0 ms/ch) требует утилизацию ≥90% (сейчас 63%).
+- **A12-pool-extra — ОТБРОШЕНО**: pool = lanes+2 → acq 3370→460ms (механизм сработал),
+  но wall 4.073→4.754s (+0.68s, 8.25 ms/ch): 1:1 ctx-lane маппинг = ТРОТТЛ,
+  свободные ctx подняли истинную конкурентность (maxconc 3→4), оверподписка
+  растянула все батчи (p50 8.2→10.9ms, max 100→207ms) + hop-холодные
+  chunk_ov/snap кэши добавили CPU (Workers 5.19→5.53). Урок: декоконкурентность
+  на 2 ядрах >3 — чистый минус; acq-ожидание было дросселем, не потерей.
+- **A7-расширение (PUMP=2, прямой TERRAIN-pump) — ОТБРОШЕНО**: wall 4.073→5.154s
+  (+1.08s, 8.95 ms/ch): native noise mean 50→604µs (12x), p99 165µs→11.9ms,
+  cover 6→34% — прямой TERRAIN-pump через beginChunkLoadForNonFullSync устраивает
+  шторм задач против cover-stage/direct-fill механики; тик-ритм ticket-графа
+  ЗАЩИЩАЕТ fill-путь. Код задеплоен gated (PUMP=2 opt-in; канон PUMP=1 нетронут).
+- **Окно-скоупед ore-диаг (OT=1, вердикты Wall-флейвор)**: orebody 7400ms
+  (boxw 5758 + post 4590, candidates 1.56M, itern 4.25B); per-candidate wall 2.9µs
+  при CPU ≪1µs — ore-стены тоже на ~70% десчедулинг; реальные ore-CPU ≈1-1.4 CPU-s
+  (box-петля) + candidates ~0.5-0.8. Прямые срезы CPU: freeze inline бейлится на
+  «biome/climate miss (zoom/climate)» (TerraLith-климат? — отдельный probe);
+  деревья terralith 504-777ms/78 батчей lane-wall.
+- **Инфраструктура**: scripts/ap_window.sh (async-profiler 4.6 автостарт на
+  arm-фазе окна, reference/ap_*.txt); BDIAG [batch-kind]/[batch-t] cpu= поля
+  (ThreadMXBean); OT-принт без RP-налога (prof_chunk_tick gate); native BDIAG
+  (thread_cpu_ns в features_master — помечен как недостоверный на этой песочнице).
+  RECOVERY-урок: `cargo build | rg -E ...` — сломанный rg-флаг убил сборку по
+  SIGPIPE молча → «старый» .so в леге (детект: strings .so | rg маркер-строку).
 
 ---
 

@@ -621,6 +621,9 @@ pub struct BatchResult {
     pub boundary: BatchBoundary,
     /// (ops, nanos) per completed run — Java stats + native PROF_FEAT feed
     pub per_run: Vec<(usize, u64)>,
+    /// cont-207 BDIAG: sum of per-run thread-CPU deltas (the compute share of
+    /// the per-run wall dts — block share = sumdt - run_cpu_ns)
+    pub run_cpu_ns: u64,
 }
 
 /// freeze_top_layer is the only native feature whose placement READS/WRITES
@@ -640,6 +643,30 @@ pub fn is_freeze_like(name: &str) -> bool {
 /// staged feature (native per-run wall for PROF_FEAT; pass a no-op clock in
 /// tests). `progress` is updated after every completed feature so a panic
 /// mid-batch still reports the valid prefix.
+// cont-207 BDIAG: per-thread CPU clock (CLOCK_THREAD_CPUTIME_ID via the system
+// libc that every Rust linux-gnu binary already links). Wall minus CPU on the
+// same span = the time the thread was BLOCKED (parked on a lock/futex, desche-// duled, waiting on an upcall) — the direct answer to "why does a 0.9ms-CPU
+// batch call hold 10ms of wall".
+#[repr(C)]
+struct BdTSpec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+extern "C" {
+    fn clock_gettime(clk_id: i32, tp: *mut BdTSpec) -> i32;
+}
+const BD_CLOCK_THREAD_CPUTIME_ID: i32 = 6;
+#[inline]
+pub fn thread_cpu_ns() -> u64 {
+    unsafe {
+        let mut ts = BdTSpec { tv_sec: 0, tv_nsec: 0 };
+        if clock_gettime(BD_CLOCK_THREAD_CPUTIME_ID, &mut ts) != 0 {
+            return 0;
+        }
+        (ts.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as u64)
+    }
+}
+
 pub fn run_batch_core(
     state: &crate::features_place_ffi::DecoState,
     level: &dyn crate::features_deco::DecoLevelExt,
@@ -660,6 +687,10 @@ pub fn run_batch_core(
     let mut per_run: Vec<(usize, u64)> = Vec::new();
     let mut boundary = BatchBoundary::End;
     let mut r = start;
+    // cont-207 BDIAG: per-run thread-CPU sum (vs the per-run wall dt) — if the
+    // run wall >> run CPU, the run BLOCKS (lock/futex/upcall), if they match
+    // the run genuinely computes.
+    let mut run_cpu: u64 = 0;
 
     // 1. drain the carry: ops of run `start` staged by the previous call (the
     // buffer was full then). They are already in the overlay — apply as-is.
@@ -685,6 +716,7 @@ pub fn run_batch_core(
                 ops_written: written,
                 boundary: BatchBoundary::Full,
                 per_run,
+                run_cpu_ns: 0,
             };
         }
         progress.set((completed, written));
@@ -727,8 +759,10 @@ pub fn run_batch_core(
             }
         }
         let t0 = clock();
+        let c0 = thread_cpu_ns();
         let staged = run_feature_staged(state, level, deco_seed, paper_seed, origin, name, step, gid);
         let dt = clock().saturating_sub(t0);
+        run_cpu = run_cpu.saturating_add(thread_cpu_ns().saturating_sub(c0));
         // serialize with the exact run_feature_master bounds guard; a partial
         // serialize means the buffer filled mid-feature:
         //   written > 0 — the tail carries over (it is already in the overlay
@@ -779,6 +813,7 @@ pub fn run_batch_core(
         ops_written: written,
         boundary,
         per_run,
+        run_cpu_ns: run_cpu,
     }
 }
 

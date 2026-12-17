@@ -1,3 +1,22 @@
+## cont-207 ШАГ 1 (2026-12-17): BDIAG-реконсиляция + фиктивный таймер песочницы + 2 негативных вердикта (A12-pool, PUMP=2)
+
+- **ОТКРЫТИЕ**: native clock_gettime(CLOCK_THREAD_CPUTIME_ID) и ITIMER_prof в
+  песочнице ФИКТИВНЫ (=wall); честный CPU только ThreadMXBean (верифицировано).
+  Все Instant/SIGPROF стены = wall-флейвор (десчедулинг включён).
+- **BDIAG (ThreadMXBean вокруг decoRunBatch)**: END=6304.5ms wall / cpu=1980.9ms
+  (31%), FREEZE=1334.7 / cpu=434.5 — 69% стены батча = блокировка. CPU-бюджет
+  окна сошёлся: fill 1.9 + deco-runs 2.4 + misc 0.9 ≈ 5.2 CPU-s = Workers ✓.
+  Пол 2.6s wall; цель 5.0 ms/ch требует утилизацию ≥90% (сейчас 63%).
+- **A12-pool-extra ОТБРОШЕНО** (+0.68s): acq 3370→460ms, но maxconc 3→4 растянул
+  батчи; 1:1 ctx-lane маппинг = троттл. Kill-switch CRUS_DECO_POOL_EXTRA=0 default.
+- **A7-расширение PUMP=2 ОТБРОШЕНО** (+1.08s): native noise mean 50→604µs — шторм
+  задач против cover-stage; тик-ритм ticket-графа защищает fill-путь. Gated opt-in.
+- **Ore-диаг окна (OT=1)**: orebody 7400ms wall (boxw 5758, post 4590, 1.56M
+  кандидатов); per-candidate CPU ≪1µs — ore-стены ~70% десчедулинг; реальные
+  ore-CPU ≈1-1.4 CPU-s box + 0.5-0.8 candidates. Freeze inline бейлится
+  «biome/climate miss» — следующий probe. Урок RECOVERY: сломанный rg-флаг
+  в пайпе убил cargo build по SIGPIPE → старый .so в леге (проверять strings).
+
 ## cont-207 ШАГ 0 (2026-12-17, sandbox #30 RECOVERY #30): восстановление + свежий baseline 7.08 ms/ch + профиль с deco-сэмплером
 
 - **RECOVERY #30**: рецикл снёс c-faster целиком; re-clone canon (HEAD bddc39af

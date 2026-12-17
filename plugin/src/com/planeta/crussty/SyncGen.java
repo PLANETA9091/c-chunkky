@@ -157,6 +157,10 @@ public final class SyncGen {
             // stay armed: holder materialization, the FULL path, unload
             // protection. Kill-switch: CRUS_WAVES_PUMP=0.
             boolean pump = !"0".equals(System.getenv("CRUS_WAVES_PUMP"));
+            // cont-207: PUMP=2 extends the direct-task pump to the TERRAIN
+            // status (the fill chain) — the dep chain runs at machine speed.
+            // PUMP=1 keeps the proven features/light-only pump.
+            boolean pumpTerrain = "2".equals(System.getenv("CRUS_WAVES_PUMP"));
             boolean pumpBroken = false;
             World pumpWorld = var0;
             // cont-200 PUMP-CACHE: holder refs + monotonic per-chunk status
@@ -223,18 +227,27 @@ public final class SyncGen {
                   }
                }
                if (doneW[3]) break;
-               if (pump && !pumpBroken && (!doneW[1] || !doneW[2])) {
+               if (pump && !pumpBroken && (!doneW[0] || !doneW[1] || !doneW[2])) {
                   try {
                      runOnMain(() -> {
+                        Object st = CoverStage.pumpStatusTerrain();
                         Object sf = CoverStage.pumpStatusFeatures();
                         Object sl = CoverStage.pumpStatusLight();
                         Object ph = CoverStage.pumpPrioHighest();
-                        if (sf == null && sl == null) {
+                        if (st == null && sf == null && sl == null) {
                            return;
                         }
                         for (int zx = 0; zx <= var3; zx++) {
                            for (int zz = 0; zz <= var3; zz++) {
                               int pi2 = (zx + 1) * pside + (zz + 1);
+                              // cont-207: TERRAIN pumped FIRST (the dep chain
+                              // SS/BIOMES/TERRAIN runs at machine speed —
+                              // the same beginChunkLoadForNonFullSync
+                              // mechanism the staging path proved for
+                              // TERRAIN; the ticket layers stay armed).
+                              if (pumpTerrain && st != null && !pT[pi2]) {
+                                 CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, st, ph);
+                              }
                               if (sf != null && !pF[pi2]) {
                                  CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
                               }

@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-17 cont-207 step 0: RECOVERY #30 (sandbox recycle wiped c-faster; re-clone canon bddc39af, rustup hardlink alias for env.sh, JDK25 from local tar, paper.jar f649771a copied from surviving outer server263, plugin+probe rebuilt) + fresh baseline B1'': wall 4.079s = 7.08 ms/ch (576), waves TERRAIN 938/FEATURES 3559/LIGHT 4050, workers CPU 5.16s (126.5% wall -> floor 4.48 ms/ch at 2 cores, utilization 63.3%), END=5580ms/676, acq=2090ms/676, TPS 20.0/20.0/20.0; profile B3' with NATIVE_DECO=1: 14176 samples, noise/DF ~55 pct (sample_volume_inner 19.6, vc 5.7, gradient_dot 4.2), biomes ~14 (closed per cont-206), aquifer 3.9, place_ore 1.6, corner machine 3.0; priority: A11 ore candidate path -> A12 acq -> A2 gradient AVX -> A3 aquifer -> A7 wave overlap. Raw: bench/bench_cont207_base.txt, reference/prof_cont207*.txt",
+ "updated": "2026-12-17 cont-207 step 1: BDIAG reconciliation (ThreadMXBean-honest CPU: END batch calls 31% CPU/69% blocked; window CPU budget closes: fill 1.9 + deco 2.4 + misc 0.9 = 5.2 CPU-s) + sandbox fake-timer discovery (native CLOCK_THREAD_CPUTIME_ID and ITIMER_PROF report WALL; ThreadMXBean is the only honest CPU clock) + 2 negative verdicts: A12 pool-extra (acq 3370->460ms but wall +0.68s via maxconc 3->4 oversubscription, default 0 kill-switch CRUS_DECO_POOL_EXTRA) and A7 PUMP=2 terrain pump (wall +1.08s, native noise mean 12x slower, task storm vs cover-stage; gated opt-in). Window-scoped ore diag (OT=1): orebody 7400ms wall (boxw 5758, post 4590, 1.56M candidates), per-candidate CPU <<1us => ore walls ~70% deschedule too; real ore CPU ~1-1.4 CPU-s box + 0.5-0.8 candidates. Baseline band: 7.08-7.69 ms/ch. Path to 5.0: CPU cuts (ore box/candidates, trees) + utilization 63->90%",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -1305,6 +1305,53 @@
    "A2 gradient/lerp AVX tail",
    "A3 aquifer branchless",
    "A7 wave overlap"
-  ]
+  ],
+  "step1": {
+   "fake_timer": {
+    "clock_gettime_thread_cpu": "FAKE (=wall)",
+    "itimer_prof": "FAKE (=wall)",
+    "honest": "ThreadMXBean.getThreadCpuTime",
+    "verified": "sleep100->0.2ms, spin100->100ms"
+   },
+   "bdiag": {
+    "END_wall_ms": 6304.5,
+    "END_cpu_ms": 1980.9,
+    "FREEZE_wall_ms": 1334.7,
+    "FREEZE_cpu_ms": 434.5,
+    "budget": {
+     "fill": 1.9,
+     "deco_runs": 2.4,
+     "misc": 0.9,
+     "total": 5.2
+    }
+   },
+   "a12_pool_extra": {
+    "verdict": "REJECTED",
+    "wall_s": 4.754,
+    "base_wall_s": 4.073,
+    "acq_ms": 459.91,
+    "raw": "bench/bench_cont207_poolextra.txt"
+   },
+   "a7_pump2": {
+    "verdict": "REJECTED",
+    "wall_s": 5.154,
+    "raw": "bench/bench_cont207_terr_pump.txt"
+   },
+   "ore_diag_window": {
+    "orebody_ms": 7400,
+    "boxw_ms": 5758,
+    "post_ms": 4590,
+    "candidates": 1558880,
+    "itern": 4245701481
+   },
+   "raw_files": [
+    "bench/bench_cont207_bdiag2.txt",
+    "bench/bench_cont207_poolextra.txt",
+    "bench/bench_cont207_terr_pump.txt",
+    "bench/bench_cont207_orediag3.txt",
+    "reference/ap_cont207_ap.txt",
+    "reference/prof_cont207_resolved.txt"
+   ]
+  }
  }
 }

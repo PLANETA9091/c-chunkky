@@ -612,6 +612,11 @@ public final class CoverStage {
       return ST_FEATURES;
    }
 
+   public static Object pumpStatusTerrain() {
+      initHandles();
+      return ST_TERRAIN;
+   }
+
    public static Object pumpStatusLight() {
       initHandles();
       return ST_LIGHT;

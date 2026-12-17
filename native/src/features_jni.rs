@@ -71,12 +71,17 @@ static B_FLUSH_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 static B_CORECLOCK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static B_SUMDT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static B_ANOM_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// cont-207 BDIAG: the per-call thread-CPU span (vs the wall) + the sum of
+// per-run thread-CPU deltas from run_batch_core. cpu ≪ wall ⇒ the call BLOCKS
+// (lock/futex/desched); runcpu ≈ cpu with sumdt ≫ runcpu ⇒ the RUNS block.
+static B_CPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static B_RUNCPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static B_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 #[inline]
 fn b_now() -> u64 {
     B_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
 }
-fn b_tick(lock: u64, setup: u64, run: u64, wall: u64, flush: u64, coreclock: u64, sumdt: u64, anom: u64) {
+fn b_tick(lock: u64, setup: u64, run: u64, wall: u64, flush: u64, coreclock: u64, sumdt: u64, anom: u64, cpu: u64, runcpu: u64) {
     B_LOCK_NS.fetch_add(lock, std::sync::atomic::Ordering::Relaxed);
     B_SETUP_NS.fetch_add(setup, std::sync::atomic::Ordering::Relaxed);
     B_RUN_NS.fetch_add(run, std::sync::atomic::Ordering::Relaxed);
@@ -85,6 +90,8 @@ fn b_tick(lock: u64, setup: u64, run: u64, wall: u64, flush: u64, coreclock: u64
     B_CORECLOCK_NS.fetch_add(coreclock, std::sync::atomic::Ordering::Relaxed);
     B_SUMDT_NS.fetch_add(sumdt, std::sync::atomic::Ordering::Relaxed);
     B_ANOM_NS.fetch_add(anom, std::sync::atomic::Ordering::Relaxed);
+    B_CPU_NS.fetch_add(cpu, std::sync::atomic::Ordering::Relaxed);
+    B_RUNCPU_NS.fetch_add(runcpu, std::sync::atomic::Ordering::Relaxed);
     let n = B_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if n % 200 == 0 {
         let g = |c: &std::sync::atomic::AtomicU64| {
@@ -92,11 +99,12 @@ fn b_tick(lock: u64, setup: u64, run: u64, wall: u64, flush: u64, coreclock: u64
         };
         let w = g(&B_WALL_NS);
         eprintln!(
-            "[crussty] [batch-t] n={} wall={:.1}ms (per call: wall={:.2}ms lock={:.3} setup={:.3} runs={:.2} flush={:.3} coreclock={:.3} sumdt={:.3} anom={:.3})",
+            "[crussty] [batch-t] n={} wall={:.1}ms (per call: wall={:.2}ms lock={:.3} setup={:.3} runs={:.2} flush={:.3} coreclock={:.3} sumdt={:.3} anom={:.3} cpu={:.3} runcpu={:.3})",
             n, w / 1e6, w / 1e6 / n as f64, g(&B_LOCK_NS) / 1e6 / n as f64,
             g(&B_SETUP_NS) / 1e6 / n as f64, g(&B_RUN_NS) / 1e6 / n as f64,
             g(&B_FLUSH_NS) / 1e6 / n as f64, g(&B_CORECLOCK_NS) / 1e6 / n as f64,
             g(&B_SUMDT_NS) / 1e6 / n as f64, g(&B_ANOM_NS) / 1e6 / n as f64,
+            g(&B_CPU_NS) / 1e6 / n as f64, g(&B_RUNCPU_NS) / 1e6 / n as f64,
         );
     }
 }
@@ -114,7 +122,9 @@ fn prof_chunk_tick() {
         return;
     }
     // cont-190: RP=0 pays zero diagnostics — no tick print, no PROF_FEAT lock
-    if !prof_on() {
+    // cont-207: OT=1 (ore diag) also prints — the ore counters are collected
+    // under the diag gate regardless; RP keeps its PROF_FEAT mutex tax off.
+    if !prof_on() && !crate::features_place::ore_prof::diag_on() {
         return;
     }
     let l = PROF_LOADER_NS.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -1726,6 +1736,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         };
         std::ptr::from_ref(d)
     };
+    // cont-207 BDIAG: the call's thread-CPU span starts here (after the
+    // sessions lock — lock wait is measured separately as b_t1-b_t0)
+    let b_cpu0 = crate::features_master::thread_cpu_ns();
     let b_t1 = b_now();
     let d: &crate::features_master::DecoCtx = unsafe { &*d_ptr };
     // ---- read the requested (step, gid) run pairs -------------------------
@@ -1919,7 +1932,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
                 panic_msg(&p)
             ));
             let b_tp = b_now();
-            b_tick(b_t1 - b_t0, b_t2 - b_t1, b_tp - b_t2, b_tp - b_t0, 0, 0, 0, 0);
+            b_tick(b_t1 - b_t0, b_t2 - b_t1, b_tp - b_t2, b_tp - b_t0, 0, 0, 0, 0, 0, 0);
             return -2;
         }
     };
@@ -1975,7 +1988,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         }
     }
     let b_t3 = b_now();
-    b_tick(b_t1 - b_t0, b_t2 - b_t1, b_t3 - b_t2, b_t3 - b_t0, flush_ns, coreclock, sumdt, anom_ns);
+    let b_cpu1 = crate::features_master::thread_cpu_ns();
+    b_tick(b_t1 - b_t0, b_t2 - b_t1, b_t3 - b_t2, b_t3 - b_t0, flush_ns, coreclock, sumdt, anom_ns,
+           b_cpu1.saturating_sub(b_cpu0), res.run_cpu_ns);
     res.ops_written as jint
 }
 

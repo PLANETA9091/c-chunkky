@@ -5,6 +5,8 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -433,6 +435,27 @@ public final class DecoDriver extends BlockPopulator {
    private WorldGenRegion reg() {
       return this.REG.get();
    }
+
+   // cont-207 BDIAG: honest per-thread CPU clock (ThreadMXBean — the sandbox
+   // fakes native CLOCK_THREAD_CPUTIME_ID, ThreadMXBean is verified honest).
+   private static final class BatchCpuClock {
+      private volatile ThreadMXBean bean;
+
+      ThreadMXBean getBean() {
+         ThreadMXBean b = this.bean;
+         if (b == null) {
+            b = ManagementFactory.getThreadMXBean();
+            if (b.isThreadCpuTimeSupported()) {
+               b.setThreadCpuTimeEnabled(true);
+            }
+            this.bean = b;
+         }
+
+         return b;
+      }
+   }
+
+   private static final BatchCpuClock BATCH_CPU = new BatchCpuClock();
 
    private DecoDriver(World var1) {
       this.world = var1;
@@ -891,6 +914,7 @@ public final class DecoDriver extends BlockPopulator {
 
       while (var22 < var10) {
          long var23 = System.nanoTime();
+         long var23cpu = BATCH_CPU.getBean().getThreadCpuTime(Thread.currentThread().getId());
 
          int var25;
          try {
@@ -902,6 +926,7 @@ public final class DecoDriver extends BlockPopulator {
          }
 
          long var26 = System.nanoTime() - var23;
+         long var26cpu = BATCH_CPU.getBean().getThreadCpuTime(Thread.currentThread().getId()) - var23cpu;
          int var28 = var21[0];
          int var29 = var21[1];
          int var30 = var21[2];
@@ -911,10 +936,16 @@ public final class DecoDriver extends BlockPopulator {
             DecoStats.S1_BATCH_RUNS.addAndGet(var28);
             // cont-175: per-kind batch wall (the honest per-call economics —
             // batchWall/n dilution in RUN_BY_NAME hides boundary-led calls)
-            long[] var45k = DecoStats.BATCH_BY_KIND.computeIfAbsent(var29, k0 -> new long[3]);
+            long[] var45k = DecoStats.BATCH_BY_KIND.computeIfAbsent(var29, k0 -> new long[4]);
             var45k[0] += var26;
             var45k[1] += 1;
             var45k[2] += var28;
+            // cont-207 BDIAG: slot 3 = the honest thread-CPU of the batch call.
+            // The sandbox fakes CLOCK_THREAD_CPUTIME_ID for native clock_gettime
+            // (sleep 100ms reports 101ms CPU) but ThreadMXBean's per-thread CPU
+            // is honest (sleep→~0, spin→wall). cpu ≪ wall ⇒ the JNI call
+            // blocks; cpu ≈ wall ⇒ the runs genuinely compute.
+            var45k[3] += var26cpu;
             long var31 = System.nanoTime();
             int var33 = 0;
             boolean var34 = var28 == 0 && var30 > 0;

@@ -3656,14 +3656,33 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
          } catch (Throwable varL) {
             // default 2
          }
-         CrusstyChunkGenerator.CtxPool var3 = var0.decoPool(lanes);
+         // cont-207 A12-cut: pool = lanes + CRUS_DECO_POOL_EXTRA. **VERDICT
+         // cont-207: NEGATIVE — default 0.** Measured (honest window, DL=4):
+         // extra=2 → acq 3370→460ms (mechanism works) BUT wall 4.073→4.754s
+         // (+0.68s): the 1:1 ctx-lane mapping was a THROTTLE, not idle loss —
+         // free ctxs let 4 lanes run truly concurrent (maxconc 3→4), the 2-core
+         // box oversubscribes, every native batch stretches (p50 8.2→10.9ms,
+         // max 100→207ms) and the per-hop cold chunk_ov/snap caches add CPU
+         // (Workers 5.19→5.53 CPU-s). cont-177's throughput-bound verdict
+         // reconfirmed: deco concurrency beyond ~3 on 2 cores is a net loss.
+         // Kill-switch default 0 = the exact lanes-sized pool.
+         int extra = 0;
+         try {
+            extra = Integer.parseInt(System.getenv("CRUS_DECO_POOL_EXTRA").trim());
+         } catch (Throwable varE) {
+            // default 2
+         }
+         if (extra < 0) {
+            extra = 0;
+         }
+         CrusstyChunkGenerator.CtxPool var3 = var0.decoPool(lanes + extra);
          long var4 = var3.firstCtx();
          String[] var6 = ChunkGenNative.decoStates(var4);
          String[][] var7 = ChunkGenNative.decoPlan(var4);
          if (var6 != null && var7 != null && Arrays.deepEquals(var6, var1) && Arrays.deepEquals(var7, var2)) {
             Logger.getLogger("CrusstyGen")
                .warning(
-                  "deco ctx pool: dedicated pool active (" + lanes + " ctxs, deco tables verified against the fill pool) — CRUS_DECO_SHARED_POOL=1 restores the shared pool"
+                  "deco ctx pool: dedicated pool active (" + (lanes + extra) + " ctxs for " + lanes + " lanes, deco tables verified against the fill pool) — CRUS_DECO_SHARED_POOL=1 restores the shared pool"
                );
             return var3;
          } else {
