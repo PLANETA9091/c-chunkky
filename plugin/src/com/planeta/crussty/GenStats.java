@@ -264,7 +264,7 @@ public final class GenStats {
             double var16 = WIN_DECO_LAST > 0L && WIN_T_LAST > 0L ? (WIN_DECO_LAST - WIN_T_LAST) / 1000000.0 : 0.0;
             double var18 = WIN_DECO_LAST > 0L && WIN_T_FIRST > 0L ? (WIN_DECO_LAST - WIN_T_FIRST) / 1000000.0 / var0 : 0.0;
             return String.format(
-               "window[%d..%d,%d..%d] inside=%d span=%.2fms ramp=%.0fms e2e=%.2fms/chunk gen=%.2f native=%.2f layout=%.2f beard=%.2f marks=%.2f carver=%.2f busy=%.1fms/chunk cover=%.1f%% maxconc=%d margin_fills=%d margin_fill_cpu=%.1fms/ch fill_skip=%d deco_inside=%d deco_tail=%.0fms e2e_deco=%.2f",
+               "window[%d..%d,%d..%d] inside=%d span=%.2fms ramp=%.0fms e2e=%.2fms/chunk gen=%.2f native=%.2f layout=%.2f beard=%.2f marks=%.2f carver=%.2f busy=%.1fms/chunk cover=%.1f%% maxconc=%d margin_fills=%d margin_fill_cpu=%.1fms/ch fill_skip=%d deco_inside=%d deco_tail=%.0fms e2e_deco=%.2f direct[hit=%d live=%d served=%d cache=%d]",
                WIN_MIN_X,
                WIN_MIN_X + WIN_N,
                WIN_MIN_Z,
@@ -287,7 +287,11 @@ public final class GenStats {
                CrusstyChunkGenerator.fillMarginSkipped(),
                WIN_DECO_INSIDE.get(),
                var16,
-               var18
+               var18,
+               CrusstyChunkGenerator.DIRECT_HITS.get(),
+               CrusstyChunkGenerator.DIRECT_LIVE.get(),
+               CrusstyChunkGenerator.directServedSize(),
+               CrusstyChunkGenerator.directCacheSize()
             );
          }
       }

@@ -1757,13 +1757,23 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    public boolean nameIsSolid(String var1) {
-      BlockState var2 = state(var1);
-      return var2 != null && var2.isSolid();
+      long varN0 = System.nanoTime();
+      try {
+         BlockState var2 = state(var1);
+         return var2 != null && var2.isSolid();
+      } finally {
+         DecoStats.UP_SOLID_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public boolean tagIs(int var1, int var2, int var3, String var4) {
-      BlockState var5 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
-      return var5.is(TagKey.create(Registries.BLOCK, Identifier.parse(var4)));
+      long varN0 = System.nanoTime();
+      try {
+         BlockState var5 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+         return var5.is(TagKey.create(Registries.BLOCK, Identifier.parse(var4)));
+      } finally {
+         DecoStats.UP_TAG_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public String[] tagMembers(String var1) {
@@ -1780,12 +1790,22 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    public String stateName(int var1, int var2, int var3) {
-      BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
-      return BuiltInRegistries.BLOCK.getKey(var4.getBlock()).toString();
+      long varN0 = System.nanoTime();
+      try {
+         BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+         return BuiltInRegistries.BLOCK.getKey(var4.getBlock()).toString();
+      } finally {
+         DecoStats.UP_NAME_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public String stateFull(int var1, int var2, int var3) {
-      return stateFullString(this.reg().getBlockState(new BlockPos(var1, var2, var3)));
+      long varN0 = System.nanoTime();
+      try {
+         return stateFullString(this.reg().getBlockState(new BlockPos(var1, var2, var3)));
+      } finally {
+         DecoStats.UP_NAME_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    // cont-176: the exact stateFull string for a BlockState, cached per state.
@@ -1822,58 +1842,88 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    public boolean isSolidRender(int var1, int var2, int var3) {
-      BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
-      return var4.isSolidRender();
+      long varN0 = System.nanoTime();
+      try {
+         BlockState var4 = this.reg().getBlockState(new BlockPos(var1, var2, var3));
+         return var4.isSolidRender();
+      } finally {
+         DecoStats.UP_FLAGQ_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public boolean isReplaceable(int var1, int var2, int var3) {
       DecoStats.UP_OTHER.incrementAndGet();
-      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).is(BlockTags.REPLACEABLE);
+      long varN0 = System.nanoTime();
+      try {
+         return this.reg().getBlockState(new BlockPos(var1, var2, var3)).is(BlockTags.REPLACEABLE);
+      } finally {
+         DecoStats.UP_FLAGQ_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public boolean isSolid(int var1, int var2, int var3) {
       DecoStats.UP_OTHER.incrementAndGet();
-      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isSolid();
+      long varN0 = System.nanoTime();
+      try {
+         return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isSolid();
+      } finally {
+         DecoStats.UP_FLAGQ_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public boolean hasSturdyFace(int var1, int var2, int var3, int var4) {
       DecoStats.UP_OTHER.incrementAndGet();
-      return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isFaceSturdy(this.reg(), new BlockPos(var1, var2, var3), DIRS[var4]);
+      long varN0 = System.nanoTime();
+      try {
+         return this.reg().getBlockState(new BlockPos(var1, var2, var3)).isFaceSturdy(this.reg(), new BlockPos(var1, var2, var3), DIRS[var4]);
+      } finally {
+         DecoStats.UP_FLAGQ_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public boolean wouldSurvive(String var1, int var2, int var3, int var4) {
       DecoStats.UP_CAN_SURVIVE.incrementAndGet();
-      BlockState var5 = state(var1);
-      boolean var6 = var5 != null && var5.canSurvive(this.reg(), new BlockPos(var2, var3, var4));
-      if (SURVIVE_HIST_ON) {
-         BlockState var7 = this.reg().getBlockState(new BlockPos(var2, var3 - 1, var4));
-         DecoStats.surviveSample(var1, var6, BuiltInRegistries.BLOCK.getKey(var7.getBlock()).toString());
-      }
+      long varN0 = System.nanoTime();
+      try {
+         BlockState var5 = state(var1);
+         boolean var6 = var5 != null && var5.canSurvive(this.reg(), new BlockPos(var2, var3, var4));
+         if (SURVIVE_HIST_ON) {
+            BlockState var7 = this.reg().getBlockState(new BlockPos(var2, var3 - 1, var4));
+            DecoStats.surviveSample(var1, var6, BuiltInRegistries.BLOCK.getKey(var7.getBlock()).toString());
+         }
 
-      return var6;
+         return var6;
+      } finally {
+         DecoStats.UP_SURVIVE_NS.addAndGet(System.nanoTime() - varN0);
+      }
    }
 
    public boolean biomeHasFeature(int var1, int var2, int var3, String var4) {
       DecoStats.UP_OTHER.incrementAndGet();
-      Holder var5 = this.reg().getBiomeManager().getBiome(new BlockPos(var1, var2, var3));
-      String var6 = this.biomeKey((Biome)var5.value());
-      if (System.getenv("CRUS_BIOMECHK") != null
-         && DecoStats.UP_OTHER.get() < 200000L
-         && (var6.endsWith("test_a") || var6.endsWith("test_b"))
-         && DecoStats.BIOMECHK_LOG.incrementAndGet() <= 8L) {
-         LOG.info("[biomechk-java] (" + var1 + "," + var2 + "," + var3 + ") biome=" + var6 + " minSecY=" + this.reg().getMinSectionY());
-      }
+      long varN0 = System.nanoTime();
+      try {
+         Holder var5 = this.reg().getBiomeManager().getBiome(new BlockPos(var1, var2, var3));
+         String var6 = this.biomeKey((Biome)var5.value());
+         if (System.getenv("CRUS_BIOMECHK") != null
+            && DecoStats.UP_OTHER.get() < 200000L
+            && (var6.endsWith("test_a") || var6.endsWith("test_b"))
+            && DecoStats.BIOMECHK_LOG.incrementAndGet() <= 8L) {
+            LOG.info("[biomechk-java] (" + var1 + "," + var2 + "," + var3 + ") biome=" + var6 + " minSecY=" + this.reg().getMinSectionY());
+         }
 
-      if (var1 == 1615 && var3 == 1612 || var1 == 1612 && var3 == 1665 || var1 == 1612 && var3 == 1673) {
-         LOG.info("[f1trace] biomeHasFeature " + var4 + " (" + var1 + "," + var2 + "," + var3 + ") biome=" + var6);
-      }
+         if (var1 == 1615 && var3 == 1612 || var1 == 1612 && var3 == 1665 || var1 == 1612 && var3 == 1673) {
+            LOG.info("[f1trace] biomeHasFeature " + var4 + " (" + var1 + "," + var2 + "," + var3 + ") biome=" + var6);
+         }
 
-      Map var7 = BIOME_FEATURES;
-      if (var7 == null) {
-         return false;
-      } else {
-         Set var8 = (Set)var7.get(var6);
-         return var8 != null && var8.contains(var4);
+         Map var7 = BIOME_FEATURES;
+         if (var7 == null) {
+            return false;
+         } else {
+            Set var8 = (Set)var7.get(var6);
+            return var8 != null && var8.contains(var4);
+         }
+      } finally {
+         DecoStats.UP_BIOME_NS.addAndGet(System.nanoTime() - varN0);
       }
    }
 

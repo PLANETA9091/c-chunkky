@@ -656,6 +656,25 @@ extern "C" {
     fn clock_gettime(clk_id: i32, tp: *mut BdTSpec) -> i32;
 }
 const BD_CLOCK_THREAD_CPUTIME_ID: i32 = 6;
+
+// cont-208 A11 DIAG (measurement-only, default OFF — output-CHANGING by
+// design, never part of a parity leg): CRUS_A11_OFF=<substring> skips runs
+// whose placed-feature name contains <substring>. The Workers-CPU/wall delta
+// of an off-leg against the on-baseline attributes the family's real CPU cost
+// (ThreadMXBean is the only honest CPU source on this sandbox — the native
+// thread-CPU clock is wall-flavored, cont-207 step 1). The skipped run still
+// occupies its batch slot (per_run pair, boundaries, batch-kind accounting
+// untouched), so the batch protocol stays identical; only the ops vanish.
+static A11_OFF: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+pub fn a11_off_pattern() -> Option<&'static str> {
+    A11_OFF
+        .get_or_init(|| {
+            std::env::var("CRUS_A11_OFF")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .as_deref()
+}
 #[inline]
 pub fn thread_cpu_ns() -> u64 {
     unsafe {
@@ -760,7 +779,12 @@ pub fn run_batch_core(
         }
         let t0 = clock();
         let c0 = thread_cpu_ns();
-        let staged = run_feature_staged(state, level, deco_seed, paper_seed, origin, name, step, gid);
+        // cont-208 A11 DIAG gate (default OFF = zero surface): skip the run
+        // body, keep the batch slot (empty staged vec -> serialize_ops 0).
+        let staged = match crate::features_master::a11_off_pattern() {
+            Some(pat) if name.contains(pat) => Vec::new(),
+            _ => run_feature_staged(state, level, deco_seed, paper_seed, origin, name, step, gid),
+        };
         let dt = clock().saturating_sub(t0);
         run_cpu = run_cpu.saturating_add(thread_cpu_ns().saturating_sub(c0));
         // serialize with the exact run_feature_master bounds guard; a partial

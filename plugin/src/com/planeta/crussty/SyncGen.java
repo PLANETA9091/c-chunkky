@@ -53,6 +53,16 @@ public final class SyncGen {
       return "started waves2 rect[" + var1 + ".." + (var1 + var3) + "," + var2 + ".." + (var2 + var3) + "] — result in server log [waves2]";
    }
 
+   // cont-208 A11: the burst poll-loop sleep (canon 10ms; PUMP=3 overrides
+   // via CRUS_WAVES_POLL_MS, default 3ms).
+   private static long wavesPollMs(long def) {
+      try {
+         return Long.parseLong(System.getenv("CRUS_WAVES_POLL_MS").trim());
+      } catch (Throwable t) {
+         return def;
+      }
+   }
+
    private static void runOnMain(Runnable var0) throws Exception {
       CountDownLatch var1 = new CountDownLatch(1);
       Bukkit.getScheduler().runTask(Bukkit.getPluginManager().getPlugin("CrusstyGen"), () -> {
@@ -161,6 +171,27 @@ public final class SyncGen {
             // status (the fill chain) — the dep chain runs at machine speed.
             // PUMP=1 keeps the proven features/light-only pump.
             boolean pumpTerrain = "2".equals(System.getenv("CRUS_WAVES_PUMP"));
+            // cont-208 A11 (PUMP=3, opt-in; canon PUMP=1 untouched): the pump
+            // sweep ran wrapped in runOnMain — the main thread executes its
+            // task queue ONCE PER TICK (50ms at 20 TPS), so the direct-task
+            // pump actually dispatched at the TICK cadence and the worker
+            // pool sat in pollTasks between sweeps (the ap_a11_apwall wall
+            // profile: REAL-PARK 37% of the worker pool's window wall =
+            // pollTasks starvation, not CPU). beginChunkLoadForNonFullSync is
+            // off-main-safe by design (the CoverStage staging lane calls it
+            // from its own thread — the pyramid drains at machine speed
+            // pre-window). PUMP=3 = the same features/light pump sweep called
+            // DIRECTLY from the poll thread (no main-thread hop): the sweep
+            // dispatches the status tasks at the poll cadence (3ms) instead
+            // of the tick cadence (50ms). The TERRAIN layer keeps riding the
+            // ticket graph (the PUMP=2 storm lesson: flooding the fill chain
+            // regresses; the deco/light tasks are ctx-pool throttled anyway).
+            // Output-neutral by construction: same tasks, same statuses,
+            // same order guarantees — only the dispatch rhythm changes.
+            boolean pumpOffMain = "3".equals(System.getenv("CRUS_WAVES_PUMP"));
+            long pollSleep = pumpOffMain
+               ? wavesPollMs(3L)
+               : 10L;
             boolean pumpBroken = false;
             World pumpWorld = var0;
             // cont-200 PUMP-CACHE: holder refs + monotonic per-chunk status
@@ -228,8 +259,8 @@ public final class SyncGen {
                }
                if (doneW[3]) break;
                if (pump && !pumpBroken && (!doneW[0] || !doneW[1] || !doneW[2])) {
-                  try {
-                     runOnMain(() -> {
+                  Runnable pumpSweep = () -> {
+                     try {
                         Object st = CoverStage.pumpStatusTerrain();
                         Object sf = CoverStage.pumpStatusFeatures();
                         Object sl = CoverStage.pumpStatusLight();
@@ -256,13 +287,30 @@ public final class SyncGen {
                               }
                            }
                         }
-                     });
+                     } catch (Throwable varPT) {
+                        throw new RuntimeException(varPT);
+                     }
+                  };
+                  if (pumpOffMain) {
+                     // cont-208 PUMP=3: the sweep on the poll thread — no
+                     // main-thread hop, dispatch = poll cadence (3ms), not
+                     // the tick cadence (50ms). The same try/broken guard.
+                     try {
+                        pumpSweep.run();
+                     } catch (Throwable varPT3) {
+                        pumpBroken = true;
+                        LOG.warning("[waves2] pump lane failed once (off-main), disabled: " + varPT3);
+                     }
+                  } else {
+                  try {
+                     runOnMain(pumpSweep);
                   } catch (Throwable varPT) {
                      pumpBroken = true;
                      LOG.warning("[waves2] pump lane failed once, disabled: " + varPT);
                   }
+                  }
                }
-               Thread.sleep(10L);
+               Thread.sleep(pollSleep);
             }
             if (!doneW[3]) {
                LOG.warning("[waves2] burst TIMEOUT full=" + ready[3] + "/" + var27[3]

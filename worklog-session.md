@@ -11461,3 +11461,27 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 4. Парити: ab263_ci ore GATE PASS (11 материалов); blockdump 288 = шум; 118/118.
 5. Позиция: band кута 7.02-7.65 ms/ch. Дальше: ore box/candidates CPU-срезы +
    утилизация (структурные игры с конкурентностью = регрессия, 2 негатива).
+
+### cont-208 (2026-12-17): RECOVERY #31 + атрибуция CPU + структура стены + 2 нейтрала + PUMP=3
+1. Рецикл: re-clone canon 82288511; rust-std sidecar .rmeta потеряны («only metadata
+   stub») → дистрибутивный tar в оба тулчейна + env.sh RUSTC-пин на 1.100.1; JDK из
+   tar; paper.jar f649771a; relfast+plugin пересобраны; 118/118 goldens.
+2. Baseline cont208_base: 4.110s = 7.14 ms/ch (в полосе cont-207 кута). END cpu 2440ms,
+   acq 2766ms, upcalls 40k, freeze 0/0.
+3. A11 family-off диаг (CRUS_A11_OFF в run_batch_core, measurement-only): ore 1.23
+   CPU-s (47% deco-CPU, wall −0.30s), trees 0.19 CPU-s, canyon ≈ 0 CPU (стена +0.07s
+   РЕГРЕСС — поглощает расписание). Конверсия CPU→wall ~25-50%.
+4. B4 AP wall-профиль: п parks 37.4% (pollTasks голод), buildTerrain 39.4%, decoJNI
+   10.2%; run 10.1ms wall при ~1.6ms CPU — растяжка внутри нативного рана.
+5. A8 ucw-лег: мост = 149ms/window → batch-JNI посылка мертва, отброшено.
+6. B5 NOUPCALL: data-путь deco = 1.08s окна (wall 3.033s = 5.27 ms/ch) — верхняя
+   граница anti-contention выигрыша.
+7. A14 FLAG_LAZY + TAG_RW: реализованы, parity-точны (118/118), ABAB нейтрал
+   (−0.02 ms/ch) — отброшено, код откачен.
+8. A15 PUMP=3 off-main pump + CRUS_WAVES_POLL_MS: FEATURES −340ms, acq +145ms, wall
+   нейтрален — ctx-пул поглощает подачу. Gated, канон PUMP=1 нетронут.
+9. direct-диаг: hit=676 = 100% cache-serve окна; fill_skip = margin-light (старая
+   гипотеза live-fills мертва).
+10. NEXT: (1) probe растяжки нативного рана (per-run sumdt vs CPU на честном окне);
+    (2) batch-acq (K чанков/acquire, осторожно A12); (3) anti-contention deco-данных
+    (потолок 1.08s); (4) чистые CPU-срезы A2/A3 как последний резерв (~6.5 потолок).

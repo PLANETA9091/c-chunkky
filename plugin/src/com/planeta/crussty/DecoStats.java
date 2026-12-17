@@ -75,6 +75,17 @@ public final class DecoStats {
    static final AtomicLong ACQ_CALLS = new AtomicLong();
    static final AtomicLong UP_CAN_SURVIVE = new AtomicLong();
    static final AtomicLong UP_OTHER = new AtomicLong();
+   // cont-208 A11 diag: per-bridge-method WALL (nanoTime deltas, lane-thread
+   // wall including every lock wait the body blocks on). The counted upcall
+   // totals (UP_*) cover only the counted subset — tagIs/nameIsSolid/stateName/
+   // stateFull are uncounted; these NS counters give the honest wall split of
+   // the whole bridge surface.
+   static final AtomicLong UP_TAG_NS = new AtomicLong();
+   static final AtomicLong UP_SOLID_NS = new AtomicLong();
+   static final AtomicLong UP_SURVIVE_NS = new AtomicLong();
+   static final AtomicLong UP_BIOME_NS = new AtomicLong();
+   static final AtomicLong UP_FLAGQ_NS = new AtomicLong();
+   static final AtomicLong UP_NAME_NS = new AtomicLong();
    static final AtomicLong BIOMECHK_LOG = new AtomicLong();
    static final AtomicLong S1_BATCHES = new AtomicLong();
    static final AtomicLong S1_BATCH_RUNS = new AtomicLong();
@@ -141,6 +152,12 @@ public final class DecoStats {
       UP_IS_AIR.set(0L);
       UP_CAN_SURVIVE.set(0L);
       UP_OTHER.set(0L);
+      UP_TAG_NS.set(0L);
+      UP_SOLID_NS.set(0L);
+      UP_SURVIVE_NS.set(0L);
+      UP_BIOME_NS.set(0L);
+      UP_FLAGQ_NS.set(0L);
+      UP_NAME_NS.set(0L);
       BIOMECHK_LOG.set(0L);
       STRUCT_STARTS_NS.set(0L);
       STRUCT_PLACE_NS.set(0L);
@@ -220,6 +237,17 @@ public final class DecoStats {
                   SNAP_SECTION_BLOCKS.get(),
                   SNAP_HM.get(),
                   PLAN_BIOMES.get() / 1000000.0
+               )
+            )
+            .concat(
+               String.format(
+                  " ucw[tag=%.2fms solid=%.2fms surv=%.2fms biome=%.2fms flagq=%.2fms name=%.2fms]",
+                  UP_TAG_NS.get() / 1000000.0,
+                  UP_SOLID_NS.get() / 1000000.0,
+                  UP_SURVIVE_NS.get() / 1000000.0,
+                  UP_BIOME_NS.get() / 1000000.0,
+                  UP_FLAGQ_NS.get() / 1000000.0,
+                  UP_NAME_NS.get() / 1000000.0
                )
             )
             .concat(String.format(" batch=%d/%d", S1_BATCHES.get(), S1_BATCH_RUNS.get()))

@@ -1,3 +1,39 @@
+## cont-208 (2026-12-17): RECOVERY #31 + атрибуция CPU семейств + СТРУКТУРА СТЕНЫ (п parks 37%, мост дешёв) + 2 нейтральных микро-среза отброшено + PUMP=3 gated
+
+- **RECOVERY #31**: рецикл уничтожил sidecar `.rmeta` rust-std («only metadata stub
+  found»); фикс = дистрибутивный rust-std-1.100.1 tar в оба каталога тулчейна +
+  env.sh RUSTC-пин на 1.100.1 (default-тулчейн; stable-* = стабы). JDK из локального
+  tar, paper.jar f649771a ✓, relfast+plugin пересобраны, **118/118 goldens**.
+- **Baseline cont208_base: 4.110s = 7.14 ms/ch** (576 canon) — в полосе кута
+  cont-207 (7.02–7.65). Workers CPU 5.34 (65% двух ядер), END=6825ms/676/cpu=2440ms,
+  acq=2766ms, upcalls=40k, freeze=0/0 (A13 жив), TPS 20.0.
+- **A11 family-off атрибуция (честный CPU = ThreadMXBean)**: ore = **1.23 CPU-s =
+  47% deco-CPU** (wall −0.30s), trees = 0.19 CPU-s (дешевы), canyon ≈ 0 CPU
+  (off-стена РЕГРЕССИЯ +0.07s — canyon-стена поглощает расписание). **Конверсия
+  CPU→wall ≈ 25-50%** — стена = расписание, не вычисления.
+- **B4 AP wall-профиль**: worker-пул — **REAL-PARK 37.4% в pollTasks (голод задач!)**,
+  buildTerrain 39.4%, decoJNI 10.2%; CPU-флейвор: fill 38%, deco-run 15%.
+  **run 10.1ms wall при ~1.6ms CPU — растяжка внутри нативного рана** (не мост, не
+  ctx-лок — см. ниже).
+- **A8-посылка МЕРТВА (ucw-лег)**: суммарный wall тел Java-мостов = **149ms/window**
+  (surv 22.4 + biome 116.4 + flagq 10.3) при 40.3k upcalls; snap-sec 47252/177ms.
+  A8 batch-JNI отброшено по цифрам.
+- **B5 NOUPCALL-лег (diag)**: весь data-путь deco (upcalls+snap+apply+ops) = **1.08s
+  окна** (wall 3.033s = 5.27 ms/ch, END lane-wall −5.3s, acq→335ms). По частям мост+
+  snap+apply ≈ 0.78s → остаток = contention-усиление (4 лейна × одни секции).
+- **A14 FLAG_LAZY (per-cell decode) + TAG_RW (RwLock) — ОТБРОШЕНО (нейтрал)**:
+  parity-точны (118/118), ABAB −0.02 ms/ch (шум), CPU −2% (шум). Код откачен.
+- **A15 PUMP=3 (off-main pump, gated)**: runOnMain = раз в тик 50ms = корень парков;
+  off-main свип дал FEATURES −340ms, но acq +145ms, wall нейтрален — **ctx-пул
+  4×13.4ms/batch поглощает подачу**. Канон PUMP=1 нетронут; PUMP=3 opt-in.
+- **direct-диаг**: hit=676 = окно 100% cache-serve; fill_skip = margin-light пропуски
+  (гипотеза «204 live fills» мертва — cont-198 комментарий исправлён фактами).
+- **Позиция**: band 7.02–7.65 ms/ch (cut cont-207); цель 5.0 требует структурных
+  стен-рычагов: (1) причина растяжки нативного рана (per-run sumdt-vs-CPU probe),
+  (2) batch-acq (K чанков на acquire, осторожно с A12-уроком), (3) снятие
+  contention deco-данных (верхняя граница = NOUPCALL-дельта 1.08s). Чистые CPU-срезы
+  (A2/A3) без структурных изменений ≈ −0.4-0.6s стены (потолок ~6.5 ms/ch).
+
 ## cont-207 ШАГ 2 (2026-12-17): A13 freeze inline-lane repair — KEPT: −0.40 ms/ch, кут впереди в ОБОИХ ABAB парах, ore GATE PASS
 
 - **Корень**: biome_at_quart читал биом-секцию через fresh() (без автозагрузки);

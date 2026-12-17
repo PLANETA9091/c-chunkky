@@ -140,6 +140,8 @@ CRUS_DIRECT_MAX="${DM:-1600}" \
 CRUS_PACK="${PACK:-}" \
 CRUS_PROF="${CPROF:-}" CRUS_PROF_OUT="${CPROF_OUT:-}" \
 CRUS_CC_NODEDIAG="${ND:-}" CRUS_CC_NODEDIAG_OUT="${NDO:-}" \
+CRUS_A11_OFF="${A11OFF:-}" \
+CRUS_DECO_NOUPCALL="${NOUPCALL:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid

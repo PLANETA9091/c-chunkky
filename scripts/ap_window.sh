@@ -29,8 +29,13 @@ for i in $(seq 1 900); do
   if [ "$ARMED" = "0" ]; then
     if grep -q "burst mode: all 4 ticket layers" "$REPO/server263/run.out" 2>/dev/null && [ -s "$PIDFILE" ]; then
       SPID=$(cat "$PIDFILE")
-      "$AP" start -e itimer -i 2ms -F 16 "$SPID" >/tmp/ap_start.log 2>&1 \
-        || "$AP" start -i 2ms -F 16 "$SPID" >>/tmp/ap_start.log 2>&1
+      # cont-208 A11: AP_EVENT switch — "itimer" (default, CPU-flavor) or
+      # "wall" (per-thread wall clock, samples blocked threads too; pass
+      # --threads via AP_EXTRA).
+      AP_EVENT="${AP_EVENT:-itimer}"
+      AP_EXTRA="${AP_EXTRA:-}"
+      "$AP" start -e "$AP_EVENT" -i "${AP_INT:-2ms}" -F 16 $AP_EXTRA "$SPID" >/tmp/ap_start.log 2>&1 \
+        || "$AP" start -i "${AP_INT:-2ms}" -F 16 $AP_EXTRA "$SPID" >>/tmp/ap_start.log 2>&1
       ARMED=1
       echo "--- asprof armed on pid $SPID ---" | tee -a "bench/bench_${TAG}.txt"
       cat /tmp/ap_start.log | tee -a "bench/bench_${TAG}.txt" | head -3

@@ -39,11 +39,15 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
 | A6 | Архитектура: deco END-batch → нативные порты deleg-фич + ore candidate-loop cut. **Часть 1 (deleg-порты) done**: корень = TerraLith-оверрайды minecraft:* placed с dangling 26.3-рефами (patch_grass→missing; DFU-миграция только на сервере) + named-provider alias (cave_vines_body). Фиксы: (1) CRUS_PROV_RESOLVE mode-2 = дефолт (kill-switch =0); (2) dangling-override → vanilla-семантика (CRUS_DANGLING_VANILLA=0 kill-switch; crusdelegdump доказал vanilla-resolved конфиг count 2+32). Verdict: delegate=0 (было 154), DELEG-батч исчез (1804→0), upcalls −17k, lane CPU −0.45 CPU-s; **wall нейтрален** (9.53 vs 9.02/8.89 band ±1.3 — урок cont-197 «порт невиден в стене» подтверждён); парити-пара region_diff 144 чанков: treatment 475 < noise 608 (одна категория vein/clay band); 117/117 golden. Сырое: bench/probe_cut203_deleg.txt, /tmp/parity_pair.log | FEATURES-волна −0.8…1.5 ms/ch → фактически 0 (нейтрал, kept ради delegate=0) | done (частично) | END 4575.6ms/676 | END 6107/676 (+native patch_grass 241), DELEG 1804→0 |
 | A6b | Архитектура: ore box-итерация → SIMD — ОТБРОШЕНА по цифрам: disc-range не режет итерации (vanilla box = уже аналитический экстент; itern 6.05B vs 6.08B — идентичны), candidate-путь = 80% ore (CAND_POST 6.69s vs box-iter ~1.5s), SIMd итераций = ≤0.3s потолок | ≤0.16 ms/ch wall | отброшено | boxw 7.64s (iter ~1.56), CANDW 6.08s | itern 6.053B vs 6.076B (off/on) |
 | A7 | Архитектура: перекрытие TERRAIN/FEATURES волн (deco lanes стартуют на TERRAIN-готовых секциях без барьера FEATURES) | wall −0.5…1.5 ms/ch | **частично done (burst+PUMP=1 канон) + расширение отброшено (cont-207)**: PUMP=2 (прямой pump TERRAIN-статуса через beginChunkLoadForNonFullSync) — РЕГРЕССИЯ wall 4.073→5.154s (+1.08s): native noise mean 50→604µs (12x), p99 165µs→11.9ms, cover 6→34% — прямой TERRAIN-pump устраивает шторм задач против cover-stage/direct-fill механики, тик-ритм ticket-графа ЗАЩИЩАЕТ fill-путь. Gated: PUMP=2 opt-in, canon PUMP=1 нетронут | - | bench/bench_cont207_terr_pump.txt: wall 5.154s = 8.95 ms/ch |
-| A8 | Архитектура: struct/deco JNI-порт (снижение границы Java↔Rust: batch-JNI, меньше up-calls). Сырое: upcalls=153473/window | - | todo | 153473 | - |
-| A11 | Архитектура: deco per-run срезы по композиции cont-206 (ore-кандидатный путь ore_tuff 729ms/окно + семейство ≈2.5s lane-wall; terralith trees 519.84ms на 78 батчах = 6.7ms/батч; canyon cliff grass_upper/lower 658ms place-петля) — контур: per-run diagnosis уже есть (per_run_out), срез = кандидатный сэмпл-путь и place-петля | −1.0…1.5 CPU-s/window → −0.5…0.8 ms/ch wall | todo | ore_tuff 729.58ms(676), trees 519.84ms(78), canyon 657.85ms(676), END 5718.5ms/676; cont-207 база: ore_tuff 522, ore_gravel 439, canyon grass_u/l 606, ore_dirt 382, trees 540(78+206), spring_lava 207, freeze 188, monster_room_deep 178, END 5580ms/676/28411 | - |
+| A8 | Архитектура: struct/deco JNI-порт (снижение границы Java↔Rust: batch-JNI, меньше up-calls). **cont-208 ИЗМЕРЕНИЕ: посылка строки МЕРТВА** — ucw-лег (nanoTime-таймеры в Java-мостах DecoDriver, bench/bench_a11_ucw.txt): суммарный wall тел моста = 149ms/window (surv 22.4 + biome 116.4 + flagq 10.3 + solid 0.03 + tag 0 + name 0) при 40.3k upcalls + snap-sec 47252/176.9ms — сам JNI/мост НЕ в стене. Остаток = contention-усиление (те же секции, 4 лейна параллельно). upcalls 40k после A13 | - | **отброшено (посылка измерена = 149ms/window, cont-208)** | upcalls=153473/window (cont-202); 135k (cont-207 до A13); 40k после A13 | bench/bench_a11_ucw.txt: ucw[tag=0 solid=0.03 surv=22.44 biome=116.39 flagq=10.25 name=0] |
+| A11 | Архитектура: deco per-run срезы по композиции cont-206 (ore-кандидатный путь ore_tuff 729ms/окно + семейство ≈2.5s lane-wall; terralith trees 519.84ms на 78 батчах = 6.7ms/батч; canyon cliff grass_upper/lower 658ms place-петля). **cont-208 честная атрибуция CPU (family-off диаг-леги, ThreadMXBean — единственный честный CPU на песочнице)**: ore-off Workers 5.34→4.11 = **ore ≈ 1.23 CPU-s (47% deco-CPU, END cpu 2440→1288ms)**; trees-off = −0.19 CPU-s (деревья дешевы, стена 407ms = десчедулинг); canyon-off = CPU −0.0/стена +0.07s (canyon по CPU ≈ 0, его стена поглощает расписание; maxconc 2→4, acq +900ms — регресс). **Семейные off-стены: base 4.110s; ore-off 3.807s (−0.30s = −0.53 ms/ch); trees-off 3.978s; canyon-off 4.180s — срез CPU конвертируется в wall лишь ~25-50%** (стена = расписание: парки + растяжка батчей, не CPU). Отброшено в cont-208 два parity-точных микро-среза: (a) FLAG_LAZY per-cell decode вместо 4096-таблицы (см. A14), (b) TAG_RW реестр без Mutex (см. A14) — оба wall-нейтральны | ore −1.0…1.5 CPU-s реальность: ore = 1.23 CPU-s потолок; wall-конверсия ~25-50% | **атрибуция done; сами срезы — см. A14 (отброшено нейтрально); выживший рычаг = A15-структура, не CPU** | ore 1.23 CPU-s (END cpu −1152ms); trees 0.19; canyon ~0 | bench/bench_a11off_ore/trees/canyon.txt, bench/bench_cont208_base.txt (7.14 ms/ch) |
 | A12 | Архитектура: acq-ожидание деколейнов (acq=1823ms/676 — contended RegionGrab на 2 ядрах; стена растягивается на ожидании захвата) — контур: меньше contention (batch-acq, prefetch-очередь, другой порядок подачи чанков деколянам) | wall −0.2…0.5 ms/ch (если ожидание не перекрыто CPU) | **отброшено (pool-extra, cont-207)**: acq 3370→460ms (механизм работает) НО wall 4.073→4.754s (+0.68s): 1:1 ctx-lane маппинг был ТРОТТЛОМ — свободные ctx пустили 4 лейна в истинную конкурентность (maxconc 3→4), оверподписка растянула батчи (p50 8.2→10.9ms, max 100→207ms), hop-холодные chunk_ov/snap добавили CPU (Workers 5.19→5.53). Урок cont-177 подтверждён: >3 деколейнов на 2 ядрах — чистый минус. Kill-switch CRUS_DECO_POOL_EXTRA, default 0 | acq 1823.09ms/676; cont-207: acq 2090.08ms/676 | bench/bench_cont207_poolextra.txt: wall 4.754s = 8.25 ms/ch, acq 459.91ms/676, END 7442.9ms/676/cpu=2045.4ms |
 | A13 | Архитектура: freeze inline-lane repair — biome_at_quart читал секцию через fresh() БЕЗ ensure: верхние секции (только freeze их трогает) не были снапшотнуты → каждый freeze-пасс бейлился «biome/climate miss» → конт-172 нативный вердикт-путь был недостижим, весь фриз шёл через flushed gate-lane (168 freeze-led батчей/окно + Java column lane). Фикс: ensure(qx<<2, qy<<2, qz<<2) перед чтением (конт-207, +1 строка). **Вердикт: KEPT — кут впереди в ОБОИХ ABAB парах**: B1=4.071/C1=4.044, B2=4.843/C2=4.409 (mean −0.23s = −0.40 ms/ch, −4.5%); механика: FREEZE-батчи 168→0 (batch=676/38424 End-only), upcalls 135k→40k, p50 батча 8.2→6.9ms; парити: ab263_ci ore pair **GATE PASS** (11 материалов), blockdump 288 линий = deco-order шум; 118/118 goldens. Kill-switch не нужен (bugfix достижимости конт-172 пути) | −0.40 ms/ch wall (измерено) | done (kept) | freeze=104.60ms/171 (конт-206), 904-1774ms FREEZE lane-wall, 168-173 freeze-led батчей/окно | bench/bench_cont207_fab_b1/c1/b2/c2.txt, /tmp/ab_ore.log: GATE PASS |
 | B3 | Профиль: SIGPROF-гистограмма cont-206 (scripts/profile_session.sh cont206, relfast, 12x12 БЕЗ пака — композиция смещена к router-biome пути, для canon-выводов сверять с B2) | - | done | [prof_cont206.txt](reference/prof_cont206.txt): 14185 in-module сэмплов. noise/DF ≈47%: sample_volume_inner 19.0, vecf::avx512::vc 5.8, gradient_dot 4.4, perlin get 3.2, sample_and_lerp 3.0, lerp2 2.9, spline_eval_vol 2.7, _mm512_storeu 2.6, lerp3 2.1, corner_probe 1.8, NoiseStack get 1.4, perlin_col_point_plain 1.4, spline_value 1.0, corner_insert 0.7, mapc 0.8, floor 0.8, smoothstep 0.6; биомс ≈12%: Param::distance 5.1 (!), search 2.5, wrapping_* 4.4, dist_sum 1.3; aquifer 3.6; place_ore 1.6; unpack 0.7; fill_chunk 0.9. **Param::distance = крупнейшая одиночная функция после sample_volume_inner** | = до |
+| A14 | Архитектура: (a) FLAG_LAZY — per-cell decode флаг-запроса вместо eager 4096-клеточной таблицы секции (порог 48 запросов, CRUS_FLAG_LAZY=0 kill-switch) + (b) TAG_RW — реестр тегов Mutex→RwLock, fetch вне лока, содержит()-по stripped-именам (бит-точно). Оба parity-точны, goldens 118/118 | −0.3…0.5 CPU-s (AP: snap_flag build 218 сэмплов + tag_registry_is 107) | **отброшено (wall/CPU-нейтральны, ABAB)**: B1=4.391/B2=4.092 vs C1=4.383/C2=4.077 — кут впереди в обеих парах на −0.011s mean = **−0.02 ms/ch (шум)**; END cpu 2420→2366 (−2%, шум). Вывод: eager-таблицы амортизируются лучше, чем выглядело в wall-профиле (сэмплы = wall-флейвор). Код откачен | base mean 4.241s vs cut mean 4.230s | bench/bench_fab208_b1/b2/c1/c2.txt |
+| A15 | Архитектура: PUMP=3 — pump-свип features/light DIRECTLY с poll-потока (runOnMain = раз в ТИК 50ms = корень 37% REAL-PARK воркеров в pollTasks; beginChunkLoadForNonFullSync off-main-safe — стейджинг так работает). + CRUS_WAVES_POLL_MS (default 3 для PUMP=3). Канон PUMP=1 нетронут | FEATURES-волна −1…2 ms/ch | **нейтрален (kept gated)**: wall 4.144s = 7.19 ms/ch (в полосе base); FEATURES 3726→3386 (−340ms), НО acq 2766→2911, END 6825→6739 — помпа подала темп, **ctx-пул (4×13.4ms/batch) поглотил подачу** — батчи по-прежнему сериализуются через ctx-троттл; парки перетекли из pollTasks в acq-очередь | base FEATURES 3726ms/acq 2766ms | bench/bench_pump3_1.txt: wall 4.144s, FEATURES 3386ms, acq 2910.91ms/676 |
+| B4 | Профиль: AP wall-профиль окна (asprof -e wall --threads, 3ms, reference/ap_a11_apwall.txt) + AP itimer (reference/ap_a11_ap.txt) | - | done | **WORKER-ПУЛ (8 Paper Common Worker): REAL-PARK 37.4% (pollTasks = голод задач), buildTerrain 39.4%, decoJNI 10.2%, generateFeatures/Biomes/Spawn ~2.5% каждый, light 1.1%**. CPU-флейвор (itimer): fill 38% (perlin263_fill_col 620+197, sample_and_lerp 429, compute_substance 348, sample_volume 298+212, perlin get 205+266, surface 248+242, biomes 218+181, corner_grid 215, layoutBulk 129), deco-run 15%, snap_flag build 104, write_overlay 83, place_ore 79, applyOpStatic 72. **Стена = расписание (п parks+растяжка), не CPU** | - | reference/ap_a11_apwall.txt, ap_a11_ap.txt |
+| B5 | Диаг: NOUPCALL-лег (CRUS_DECO_NOUPCALL=1 — все upcalls+snap+ops заглушки; вывод НЕ паритетен, только измерение) + direct-диаг (hit/live/served/cache в honest-строке) | - | done | **NOUPCALL: wall 3.033s = 5.27 ms/ch (−1.08s от базы!), END lane-wall 6825→1480ms (−5.3s), END cpu 2440→528, acq 2766→335, deco_tail 2964→764** — весь data-путь deco (upcalls+snap+apply+ops) стоит 1.08s окна; по отдельности мост 149ms + snap 177ms + apply ~450ms → остаток = contention-усиление (4 лейна × одни секции). **direct-диаг: hit=676 = ВЕСЬ prewarm-рект сёрвится из кэша — окно 100% cache-serve (fill_skip=372/243 = margin-light пропуски, НЕ cache-мисс — старая гипотеза «204 live fills» мертва)** | - | bench/bench_a11_noupcall.txt, bench/bench_a11_direct.txt |
 
 Отброшено (с цифрами):
 - (пусто — записывается по мере экспериментов)
@@ -173,3 +177,60 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
 - Верификация изменения: ABAB (base vs cut), каждый leg — сырой вывод;
   золотые 117/117 (relfast) на каждой сборке; при парити-риске — judge CI.
 - Профиль: `bash scripts/profile_session.sh <tag>` + `scripts/resolve_samples.py`.
+
+---
+
+## cont-208 (2026-12-17, sandbox #31 RECOVERY #31): RECOVERY + атрибуция CPU по семействам + структура стены (парки 37%) + 2 негативных микро-среза + PUMP=3
+
+- **RECOVERY #31**: рецикл снёс всё, кроме download/-артефактов и внешнего server263.
+  repo re-clone canon (HEAD 82288511 = cont-207 step 2). **НОВОЕ**: рецикл уничтожил
+  sidecar `.rmeta` файлы rust-std (rlib-теневые hardlink'и остались без данных —
+  «only metadata stub found for rlib dependency»); восстановление = дистрибутивный
+  tar rust-std-1.100.1 (static.rust-lang.org) в ОБА каталога тулчейна + env.sh пин
+  RUSTC на полный 1.100.1-тулчейн (default_toolchain уцелел, stable-* = стабы).
+  JDK 25.0.5.1+2 извлечён из локального tar; paper.jar f649771a + versions/libraries
+  из внешнего server263; relfast + plugin пересобраны; **118/118 goldens**.
+- **B1''' baseline (bench/bench_cont208_base.txt)**: wall **4.110s = 7.14 ms/ch** (576,
+  canon) — в полосе кута cont-207 (7.02–7.65) ✓ сравнимо. waves TERRAIN 776 |
+  FEATURES 3726 | LIGHT 3936 | FULL 3964. Workers CPU 5.340s (129.9% wall = 65% двух
+  ядер), END=6825ms/676/cpu=2439.8ms, acq=2766.5ms/676, upcalls=40277, freeze=0/0
+  (A13 жив), TPS 20.0/19.8/19.8.
+- **Атрибуция CPU по семействам (A11, family-off диаг-леги CRUS_A11_OFF —
+  measurement-only гейт в run_batch_core, default OFF)**: ore-off → Workers 5.34→4.11
+  (**ore = 1.23 CPU-s = 47% deco-CPU**), wall 4.110→3.807 (−0.30s); trees-off → −0.19
+  CPU-s, wall 3.978; canyon-off → CPU −0.0, wall 4.180 (РЕГРЕСС — canyon-стена
+  поглощает расписание). **Конверсия CPU-среза в wall ≈ 25-50%** — стена = расписание.
+- **B4 AP wall-профиль (asprof -e wall --threads)**: worker-пул = REAL-PARK 37.4%
+  (pollTasks — голод ЗАДАЧ, не CPU!), buildTerrain 39.4%, decoJNI 10.2%. CPU-флейвор:
+  fill 38% (perlin263_fill_col/sample_and_lerp/compute_substance/sample_volume),
+  deco-run 15%. **run-wall 10.1ms/batch при ~1.6ms CPU — растяжка внутри нативного
+  ран, источник не в мосте (см. ucw) и не в парках ctx (lock=0.1-0.2ms)**
+- **B5 NOUPCALL-лег**: все upcalls+snap+ops заглушки → wall 3.033s = 5.27 ms/ch
+  (−1.08s), END lane-wall 6825→1480ms, acq→335ms, deco_tail→764ms. Весь data-путь
+  deco стоит 1.08s окна, но по частям: мост 149ms (ucw), snap 177ms, apply ~450ms →
+  остаток = **contention-усиление (4 лейна × одни секции)** — контент — цель, а не
+  объём.
+- **A14 FLAG_LAZY + TAG_RW — ОТБРОШЕНО (нейтраль)**: parity-точные срезы (goldens
+  118/118 на куте) дали −0.02 ms/ch (ABAB: B 4.391/4.092 vs C 4.383/4.077), CPU
+  −2% (шум). eager-таблицы амортизируются лучше, чем показал wall-флейвор профиля.
+  Код откачен.
+- **A15 PUMP=3 — нейтрален (kept gated)**: pump-свип off-main (runOnMain = раз в тик
+  50ms) — FEATURES 3726→3386 (−340ms), НО acq 2766→2911, END wall нейтрален:
+  **ctx-пул 4×13.4ms/batch — троттл, поглощающий подачу задач**; парки перетекли из
+  pollTasks в acq-очередь. CRUS_WAVES_PUMP=3 opt-in + CRUS_WAVES_POLL_MS.
+- **direct-диаг (hit/live/served/cache в honest-строке)**: hit=676 = весь prewarm-рект
+  сёрвится из кэша — окно 100% cache-serve; fill_skip=372/243 = margin-light пропуски
+  (гипотеза «204 live fills из-за cap» МЕРТВА — cont-198 комментарий исправлен).
+- **Диаг-инфраструктура (всё default OFF / gates)**: CRUS_A11_OFF (family-off),
+  CRUS_DECO_NOUPCALL pass-through, ucw-таймеры моста (DecoStats), direct-счётчики
+  (GenStats), scripts/ap_window.sh AP_EVENT/AP_INT/AP_EXTRA. Драйвер-вывод не меняют
+  (проверено: baseline в полосе cont-207).
+- **Вывод для приоритизации**: на 2 ядрах стена окна = расписание (парки 37% +
+  растяжка нативного рана + ctx-троттл), а не CPU. Чистые CPU-срезы (A2/A3/A11)
+  конвертируются в wall на ~25-50% → суммарный потолок ~−0.4-0.6s (≈6.5 ms/ch) без
+  структурных изменений. Рычаги 5.0: (1) сократить batch-wall 13.4ms (run 10.1 →
+  причина растяжки внутри нативного рана — следующий probe: per-run sumdt vs CPU на
+  честном окне); (2) снять сериализацию ctx-пула без оверподписки (batch-acq =
+  K чанков на один acquire — amortize парка; ОСТОРОЖНО: A12-урок); (3) NOUPCALL-дельта
+  1.08s = верхняя граница выигрыша от устранения contention deco-данных
+  (пер-лейн секционное разделение / меньший обмен секциями между лейнами).

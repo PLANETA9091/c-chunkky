@@ -1135,6 +1135,23 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
       return FILL_MARGIN_SKIPPED;
    }
 
+   // cont-208 A11 diag: honest-window direct-cache visibility (hit/live/served/cache)
+   static int directServedSize() {
+      int n = 0;
+      for (CrusstyChunkGenerator g : DIRECT_INSTANCES.values()) {
+         n += g.directServed.size();
+      }
+      return n;
+   }
+
+   static int directCacheSize() {
+      int n = 0;
+      for (CrusstyChunkGenerator g : DIRECT_INSTANCES.values()) {
+         n += g.directCache.size();
+      }
+      return n;
+   }
+
    private static boolean marginLight(int var0, int var1) {
       if (FILL_MARGIN_LIGHT <= 0) {
          return false;
