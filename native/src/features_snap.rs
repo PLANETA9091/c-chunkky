@@ -1207,6 +1207,14 @@ impl<'a> ChunkLevel<'a> {
 
     fn biome_zoomed(&self, pos: BlockPos) -> Option<String> {
         let (qx, qy, qz) = self.biome_zoom_quart(pos)?;
+        // cont-207 FIX: ensure the BIOME section is loaded before the read.
+        // biome_at_quart reads fresh() (no auto-load), and the freeze path
+        // asks for the TOP sections of the chunk — sections the deco features
+        // below never touched, so they were never snapshotted. Every freeze
+        // attempt then bailed "biome/climate miss" (once: biome=<no-biome-data>,
+        // cont-207_freeze_diag leg) and the whole inline-freeze lane degraded
+        // to the flushed gate lane (168 freeze-led batch boundaries/window).
+        self.ensure(qx << 2, qy << 2, qz << 2);
         let snap = self.snap.borrow();
         snap.biome_at_quart(qx, qy, qz).map(|s| s.to_string())
     }
@@ -2506,7 +2514,10 @@ impl<'a> ChunkLevel<'a> {
                 }
             };
             let Some((biome, (base, frozen_mod, precip))) = got else {
-                freeze_bail!("biome/climate miss (zoom/climate)");
+                // cont-207: name the miss (biome data vs climate resolution) —
+                // the bail is once-per-process, so the format! leak is once.
+                let bname = self.biome_zoomed(top).map(|s| s.to_string()).unwrap_or_else(|| "<no-biome-data>".to_string());
+                freeze_bail!(format!("biome/climate miss (zoom/climate) biome={}", bname));
             };
             // biomeCap skip (the Java lane): base >= 0.15 -> 32768
             if !(base < 0.15f32) {

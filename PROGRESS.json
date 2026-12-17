@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "2026-12-17 cont-207 step 1: BDIAG reconciliation (ThreadMXBean-honest CPU: END batch calls 31% CPU/69% blocked; window CPU budget closes: fill 1.9 + deco 2.4 + misc 0.9 = 5.2 CPU-s) + sandbox fake-timer discovery (native CLOCK_THREAD_CPUTIME_ID and ITIMER_PROF report WALL; ThreadMXBean is the only honest CPU clock) + 2 negative verdicts: A12 pool-extra (acq 3370->460ms but wall +0.68s via maxconc 3->4 oversubscription, default 0 kill-switch CRUS_DECO_POOL_EXTRA) and A7 PUMP=2 terrain pump (wall +1.08s, native noise mean 12x slower, task storm vs cover-stage; gated opt-in). Window-scoped ore diag (OT=1): orebody 7400ms wall (boxw 5758, post 4590, 1.56M candidates), per-candidate CPU <<1us => ore walls ~70% deschedule too; real ore CPU ~1-1.4 CPU-s box + 0.5-0.8 candidates. Baseline band: 7.08-7.69 ms/ch. Path to 5.0: CPU cuts (ore box/candidates, trees) + utilization 63->90%",
+ "updated": "2026-12-17 cont-207 step 2: A13 freeze inline-lane repair KEPT — root cause: biome_at_quart read sections via fresh() without ensure; freeze queries TOP sections never touched by deco => every freeze pass bailed 'biome/climate miss' => the cont-172 native verdict path was unreachable, all freeze ran the flushed gate lane (168 freeze-led batches/window + Java column lane + 95k extra upcalls). Fix: ensure(qx<<2,qy<<2,qz<<2) before read. ABAB with separate .so builds (base=HEAD, cut=fix, 118/118 goldens both): B1=4.071/C1=4.044, B2=4.843/C2=4.409 — cut ahead in BOTH pairs, mean -0.23s = -0.40 ms/ch (-4.5%). Parity: ab263_ci ore pair GATE PASS (11 materials). Cut band 7.02-7.65 ms/ch (576 canon). Remaining to 5.0: ore box/candidate CPU cuts (~1.4-2.2 CPU-s), fill floor (A2/A1), utilization 63->90 (structural concurrency games = regressions, 2 negatives)",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -1352,6 +1352,33 @@
     "reference/ap_cont207_ap.txt",
     "reference/prof_cont207_resolved.txt"
    ]
+  },
+  "step2": {
+   "a13_freeze_fix": {
+    "root": "biome_at_quart fresh() without ensure; freeze top sections never snapshotted; bail 'biome/climate miss biome=<no-biome-data>'",
+    "fix": "self.ensure(qx<<2, qy<<2, qz<<2) before read (features_snap.rs)",
+    "mechanics": {
+     "freeze_led_batches": "168->0",
+     "upcalls": "135k->40k",
+     "end_p50_ms": "8.2->6.9"
+    },
+    "abab": {
+     "B1": 4.071,
+     "C1": 4.044,
+     "B2": 4.843,
+     "C2": 4.409,
+     "verdict": "cut ahead in BOTH pairs, mean -0.23s = -0.40 ms/ch (-4.5%)"
+    },
+    "parity": "ab263_ci ore GATE PASS (11 materials), blockdump 288 = deco order noise, 118/118 goldens",
+    "raw": [
+     "bench/bench_cont207_fab_b1.txt",
+     "bench/bench_cont207_fab_c1.txt",
+     "bench/bench_cont207_fab_b2.txt",
+     "bench/bench_cont207_fab_c2.txt",
+     "bench/ab263_ore_freeze_fix.log"
+    ]
+   },
+   "band_after": "7.02-7.65 ms/ch (cut, 576 chunks canon protocol)"
   }
  }
 }

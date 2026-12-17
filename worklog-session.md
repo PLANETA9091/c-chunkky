@@ -11450,3 +11450,14 @@ CRUS_ORE_TIMING маппится в diag-гейт.
    gated PUMP=2 (канон PUMP=1 нетронут).
 5. Ore-диаг окна: boxw 5758/post 4590 wall (70% десчедулинг); следующий фронт —
    CPU-срезы ore box/candidates + freeze inline climate bail probe.
+
+### cont-207 step 2 (2026-12-17): A13 freeze inline-lane repair — KEPT (−0.40 ms/ch, ABAB обе пары, ore GATE PASS)
+1. Корень: biome_at_quart без ensure — верхние секции не снапшотнуты, каждый
+   freeze бейлился «biome/climate miss» → конт-172 нативный фриз был мёртв.
+2. Фикс: ensure() перед чтением. FREEZE-батчи 168→0, upcalls 135k→40k,
+   p50 батча 8.2→6.9ms.
+3. ABAB (два .so: /tmp/so_base_f vs /tmp/so_cut_f): B1=4.071/C1=4.044,
+   B2=4.843/C2=4.409 — кут впереди в обеих, mean −0.40 ms/ch.
+4. Парити: ab263_ci ore GATE PASS (11 материалов); blockdump 288 = шум; 118/118.
+5. Позиция: band кута 7.02-7.65 ms/ch. Дальше: ore box/candidates CPU-срезы +
+   утилизация (структурные игры с конкурентностью = регрессия, 2 негатива).
