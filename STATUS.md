@@ -2003,3 +2003,5 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   на canon-профиле), A3 aquifer top-4 branchless. Каждый следующий шаг = leg + сырой вывод.
 
 ## CONT-206b ШАГ 2 (2026-12-16): SIMD-next leg закрыт — SoA vpmullq-ядро бит-точно (тест 4096+14k), но офлайн НЕЙТРАЛЬНО-ОТРИЦАТЕЛЬНО (+2% / шум) — LLVM уже автовекторизует scalar dist_sum; default OFF (CRUS_BIO_SIMD=1), арена+SoA остаются фундаментом. Биомс-кластер теперь измерен до пола: мемо-семья мертва (0% повторов), branchless distance медленнее (cmov), SIMD dist_sum нейтрален — остаток = неразложимая арифметика. 118/118 goldens. push 08572138 + этот коммит.
+
+## CONT-209 (2026-12-18, sandbox #32): RECOVERY #32 (JDK из tar, rust-std из dist-tar, re-clone 4412f77) + baseline 7.04 ms/ch (canon, 118/118) + acq = ctx-pool wait (математика 676/maxconc3 x 13.4ms = deco_tail закрыта) + XP6 отброшено 7.30 + PUMP3+XP6 нейтрал (deco_tail 2335 но span 1006) + safepoints 2.5-4% + A16 спецификация. push 583fde8

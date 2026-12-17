@@ -11485,3 +11485,19 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 10. NEXT: (1) probe растяжки нативного рана (per-run sumdt vs CPU на честном окне);
     (2) batch-acq (K чанков/acquire, осторожно A12); (3) anti-contention deco-данных
     (потолок 1.08s); (4) чистые CPU-срезы A2/A3 как последний резерв (~6.5 потолок).
+
+## CONT-209 (2026-12-18): восстановление среды после рецикла + 4 честных лега
+- RECOVERY #32: JDK-25 из tools/OpenJDK25U tar; rust-std-1.100.1 sidecar'ы из dist tar
+  static.rust-lang.org в тулчейн 1.100.1 (stable-тулчейн не трогал — RUSTC пин на 1.100.1);
+  re-clone canon 4412f77 в /home/z/my-project/c-faster; paper.jar f649771a + ассеты из
+  внешнего server263; relfast 22297856B; goldens 118/118; плагин f2267b3d.
+- B1'''' baseline: 4.056s = 7.04 ms/ch (bench/bench_cont209_base.txt) — полоса cont-208 ✓.
+- Декод acq: это decoAcquire = WAIT CTX-ПУЛА (не RegionGrab): 3896ms/676 = 5.76ms/batch.
+  Пропускная способность deco = pool/batch-wall; maxconc=3 фактическая → 3.02s ≈ deco_tail ✓.
+- Лега: XP6 7.30 отброшено; PUMP3+XP6 7.08 нейтрал (deco_tail 2335 лучший, span 1006
+  регресс — pump-свип бьёт TERRAIN, урок PUMP=2 подтверждён); gclog 7.09 (young-паузы
+  70-180ms, в окно 1-2 = 2.5-4% — не главная причина растяжки).
+- Вывод: все env-рычаги расписания нейтральны; растяжка рана = per-upcall контеншн
+  (~140µs/переход при 3-4 лейнах). A16 = нативное разрешение флаг-запросов через
+  snap-секции + overlay (прецедент freeze v2). Ожидание −1.5…3 ms/ch. Спецификация в
+  docs/targets.md § cont-209.
