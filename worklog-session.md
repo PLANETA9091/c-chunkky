@@ -11501,3 +11501,18 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   (~140µs/переход при 3-4 лейнах). A16 = нативное разрешение флаг-запросов через
   snap-секции + overlay (прецедент freeze v2). Ожидание −1.5…3 ms/ch. Спецификация в
   docs/targets.md § cont-209.
+
+## CONT-210 (2026-12-18): A16 полный цикл — диаг → фикс → парити-фейл → откат
+- RECOVERY #33: standalone тулчейн (dist tar rustc/cargo/rust-std 1.100.1 → tools/tc11001),
+  /tmp НЕ переживает паузу между командами (A/B артефакты пересборкой через stash).
+- Диаг: UP_BIOFT (Java, print-only) — other=30806 bioft=30806: ВСЕ "other" = biomeHasFeature;
+  флаги уже нативные. Кварт-фикс (ensure секции КВАРТА в quart_biome_id, зеркало A13):
+  upcalls 40301→22197 (−59%) в обоих легах, run 10.82/10.62→10.17/10.04 ms/batch,
+  deco_tail 2704→2589 — но decoab fill-bytes hash разошёлся (base 2c9a19 vs cut 3c4b62):
+  натив-вердикт ≠ Java live на boundary-кварцах. ОТБРОШЕНО, откат верифицирован.
+- 5x5 widening (slot ±2 + getChunkNow fallback Java): bioft 12753 unchanged — остаток =
+  незагруженные ring-2 чанков краёв окна; wall нейтрален. ОТБРОШЕНО.
+- Контроль отката: 7.55 ms/ch (полоса дня 7.04-7.74), goldens 118/118, hash=base.
+- Вывод: upcall-путь не whale (34µs/вызов, полный срез ≈ −0.45 ms/ch); whale = упаковка
+  декофазы (пол 1.25s vs факт 2.3-2.9s). Рычаги 5.0: структурное перекрытие волн натив-сайд,
+  ore-CPU срез, per-run ожидание внутри рана. Сырые: bench/bench_cont210_*.txt, bench_a16_*.txt.

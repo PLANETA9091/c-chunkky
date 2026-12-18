@@ -1900,6 +1900,7 @@ public final class DecoDriver extends BlockPopulator {
 
    public boolean biomeHasFeature(int var1, int var2, int var3, String var4) {
       DecoStats.UP_OTHER.incrementAndGet();
+      DecoStats.UP_BIOFT.incrementAndGet();
       long varN0 = System.nanoTime();
       try {
          Holder var5 = this.reg().getBiomeManager().getBiome(new BlockPos(var1, var2, var3));
@@ -2101,6 +2102,10 @@ public final class DecoDriver extends BlockPopulator {
    }
 
    private ByteBuffer decoSnapSection0(int var1, int var2, int var3) {
+      // cont-210: ring-2 getChunkNow fallback tried and ОТБРОШЕНО (A16b):
+      // 5x5 widening left the residue upcalls unchanged (12753 — the
+      // positions' ring-2 chunks are genuinely unloaded during deco) and
+      // the wall moved within noise. Region-bounded loader restored.
       ChunkAccess var4 = this.reg().getChunk(var1, var2);
       int var5 = var3 - this.reg().getMinSectionY();
       ByteBuffer var6 = snapBuf(16384);

@@ -279,3 +279,46 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   Ожидаемо: upcalls 40283 → ~9-10k, batch-wall −3…6ms, окно −1.5…3 ms/ch.
   Парити-гейты: goldens 118/118, fill-bytes hash, region_diff/judge.
   После A16: пере-профиль и следующий бутылочный узел.
+
+---
+
+## cont-210 (2026-12-18, sandbox #33 RECOVERY #33): A16 — bioft-диаг (состав other=100% biomeHasFeature) + quart-fix UP −59% НО decoab hash DIVERGED → отброшено; 5x5 widening → отброшено (остаток = незагруженные ring-2)
+
+- **RECOVERY #33**: рецикл снёс c-faster + rustup + JDK-бин; standalone dist-тулчейн
+  1.100.1 (rustc+cargo+rust-std tar с static.rust-lang.org) в tools/tc11001, env.sh
+  переписан на него; JDK из локального tar; re-clone canon 3cd6453; paper.jar f649771a ✓.
+  relfast 22297856B, 118/118 goldens. **НОВОЕ**: /tmp вычищается МЕЖДУ командами —
+  артефакты A/B держать НЕ в /tmp (пересборка base через git stash).
+- **Диаг-лег bioft (bench/bench_cont210_bioftdiag.txt, wall 4.104 в полосе)**: Java-счётчик
+  UP_BIOFT разделил "other": **other=30806 bioft=30806 = 100% biomeHasFeature** —
+  per-cell флаг-запросы (isReplaceable/isSolid/hasSturdyFace) уже 100% нативные
+  (overlay+snap_flag). Гипотеза A16-«флаги» умерла; A16 перецелился на biomeHasFeature.
+- **A16a quart-fix — ОТБРОШЕНО (парити-брейк, откат верифицирован)**: корень = fast-path
+  `quart_biome_id` делал ensure СЕКЦИИ pos, а читал КВАРТ зума (у границы секции — другая,
+  незагруженная секция; тот же класс бага что A13-freeze). Фикс ensure(qx<<2,qy<<2,qz<<2):
+  upcalls 40301→22197 (bioft 30791→12753, −59%) устойчиво в обоих кут-легах, run-wall
+  10.82/10.62→10.17/10.04 ms/batch (−6%), deco_tail 2704→2589. **НО decoab fill-bytes hash:
+  base 2c9a19c31e4506b5 vs cut 3c4b627d3dc4da2f — deco-вывод РАЗЛИЧАЕТСЯ**: нативный
+  битсет-вердикт (frozen snap biome + biome_uid_bits, None=>false) ≠ Java live
+  getBiomeManager для boundary-квартов. Правило «ломает вывод → откат» — откачено,
+  hash и goldens верифицированы на откатах (2c9a19… + 118/118).
+  **Урок**: cont-200 «verdicts bit-identical» верен только для уже-резолвимых кварцов;
+  расширение области натив-вердиктов требует бит-точной пере-верификации Java-семантики
+  getBiome (zoom-математика + uid-таблица + frozen-vs-live) ДО ленда.
+- **A16b 5x5 widening — ОТБРОШЕНО**: slot() ±2 + Java getChunkNow-fallback:
+  bioft НЕ изменился (12753 в обоих кут-легах) — остаток = кварцы ring-2+ НЕЗАГРУЖЕННЫХ
+  чанков (край окна 24x24; sync-load запрещён), wall нейтрален в шуме (B 4.082 vs C 4.172).
+  Код откачен. 2 упавших теста = layout-фикстуры со старой слот-формулой (не выходные
+  goldens) — зафиксировано, при ревизии layout обновлять через reg.slot().
+- **Контроль после отката (bench/bench_cont210_revert_ctrl.txt)**: wall 4.347s = 7.55 ms/ch
+  — в дневной полосе машины (базы дня: 4.056-4.457 = 7.04-7.74 ms/ch; песочница #33
+  медленнее #32 в пределах ±10% — AB-пары внутри дня валидны, абсолютный band сдвинут).
+- **Вывод для 5.0**: upcall-канал измерен до пола: 34µs/переход (НЕ 140), полный срез
+  всех 40k upcalls ≈ −0.4-0.5 ms/ch — НЕ whale. Whale = декофазная упаковка: 676 батчей
+  × 3.7ms CPU / 2 ядра = 1.25s пол против 2.3-2.9s факт; разница = подача тикетов
+  (maxconc=3 наблюдаемая, пины PUMP-ритм — PUMP=2/3 и XPOOL-свипы нейтральны) +
+  растяжка рана вне upcalls. Живые рычаги: (1) структурное перекрытие TERRAIN/FEATURES
+  вне ticket-ритма (требует натив-сайд генерации задач — большой план), (2) CPU-срез
+  deco (ore 1.23 CPU-s) с конверсией >25% (cont-208: 25%), (3) batch-wall срез внутри
+  нативного рана (sumdt ≈ runs wall — искать per-run ожидание). Каждый следующий шаг =
+  leg + сырой вывод + decoab-hash гейт.

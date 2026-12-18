@@ -1,0 +1,3 @@
+=== bench leg a16x_c2 (2026-12-18T18:45:16Z) ===
+--- SAVE=1: in-leg chunk saves deferred to the post-stats flush (armed post-boot) ---
+--- boot Done=1 after 22s ---

@@ -75,6 +75,9 @@ public final class DecoStats {
    static final AtomicLong ACQ_CALLS = new AtomicLong();
    static final AtomicLong UP_CAN_SURVIVE = new AtomicLong();
    static final AtomicLong UP_OTHER = new AtomicLong();
+   // cont-210 A16 diag: biomeHasFeature share of UP_OTHER (the rest = per-cell
+   // flag queries isReplaceable/isSolid/hasSturdyFace). Print-only, no parity.
+   static final AtomicLong UP_BIOFT = new AtomicLong();
    // cont-208 A11 diag: per-bridge-method WALL (nanoTime deltas, lane-thread
    // wall including every lock wait the body blocks on). The counted upcall
    // totals (UP_*) cover only the counted subset — tagIs/nameIsSolid/stateName/
@@ -152,6 +155,7 @@ public final class DecoStats {
       UP_IS_AIR.set(0L);
       UP_CAN_SURVIVE.set(0L);
       UP_OTHER.set(0L);
+      UP_BIOFT.set(0L);
       UP_TAG_NS.set(0L);
       UP_SOLID_NS.set(0L);
       UP_SURVIVE_NS.set(0L);
@@ -200,7 +204,7 @@ public final class DecoStats {
          long var9 = Math.max(1L, COUNT.get());
          long var11 = UP_HEIGHT.get() + UP_STATE_IS.get() + UP_FLUID_IS.get() + UP_IS_AIR.get() + UP_CAN_SURVIVE.get() + UP_OTHER.get() + UP_FREEZE.get();
          return String.format(
-               "native deco stage: chunks=%d  mean=%.1fus  min=%.1fus  p50=%.1fus  p99=%.1fus  max=%.1fus  [plan=%.2fms struct=%.2fms run=%.2fms apply=%.2fms deleg=%.2fms]  ops=%d features=%d delegate=%d skip=%d  upcalls=%d (h=%d stateis=%d fluidis=%d isair=%d survive=%d other=%d)",
+               "native deco stage: chunks=%d  mean=%.1fus  min=%.1fus  p50=%.1fus  p99=%.1fus  max=%.1fus  [plan=%.2fms struct=%.2fms run=%.2fms apply=%.2fms deleg=%.2fms]  ops=%d features=%d delegate=%d skip=%d  upcalls=%d (h=%d stateis=%d fluidis=%d isair=%d survive=%d other=%d bioft=%d)",
                COUNT.get(),
                (double)TOTAL.get() / var9 / 1000.0,
                var3 / 1000.0,
@@ -222,7 +226,8 @@ public final class DecoStats {
                UP_FLUID_IS.get(),
                UP_IS_AIR.get(),
                UP_CAN_SURVIVE.get(),
-               UP_OTHER.get()
+               UP_OTHER.get(),
+               UP_BIOFT.get()
             )
             .concat(
                String.format(
