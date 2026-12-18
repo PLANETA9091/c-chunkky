@@ -2007,3 +2007,23 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 ## CONT-209 (2026-12-18, sandbox #32): RECOVERY #32 (JDK из tar, rust-std из dist-tar, re-clone 4412f77) + baseline 7.04 ms/ch (canon, 118/118) + acq = ctx-pool wait (математика 676/maxconc3 x 13.4ms = deco_tail закрыта) + XP6 отброшено 7.30 + PUMP3+XP6 нейтрал (deco_tail 2335 но span 1006) + safepoints 2.5-4% + A16 спецификация. push 583fde8
 
 ## CONT-210 (2026-12-18, sandbox #33): RECOVERY #33 (standalone dist-тулчейн 1.100.1 в tools/tc11001, /tmp вычищается между командами) + bioft-диаг (other=100% biomeHasFeature, флаг-запросы уже нативные) + A16a quart-fix: upcalls −59%, run −6%, НО decoab hash DIVERGED → отброшено (парити-правило, откат верифицирован) + A16b 5x5: bioft unchanged → отброшено + контроль 7.55 ms/ch (полоса дня 7.04-7.74). Upcall-канал = НЕ whale (34µs/переход); whale = декофазная упаковка (1.25s пол vs 2.3-2.9s факт). push 16893480
+
+## cont-211 (2026-12-18, sandbox #34, RECOVERY #34) — per-run ожидание = DESCHED; DL/PUMP пространство закрыто; zoom-memo отброшено; ore-hoists kept
+
+- RECOVERY #34: re-clone a281ea38; JDK+rust-std restore; paper.jar f49e2996 + jar a85c90fb;
+  118/118 goldens; decoab hash-гейт 2c9a19c31e4506b5 поднят локально (2 мин, без сервера).
+- База **4.098s = 7.11 ms/ch** (band 7.04-7.74 OK). END cpu 3.63ms/call vs wall 10.55 (duty 34%).
+- **Вердикт per-run ожидания**: batch-t (RP+OT) — cpu≈wall в вызовах (lock 0.09-0.18ms),
+  ucw-тела upcalls 1.1-1.8µs/переход (cont-210 «34µs» = усреднительный артефакт);
+  растяжка = **desched** (6-8 runnable нитей на 2 ядрах), не локи/переходы.
+- **DL-свип**: DL=2 → 7.57 (batch wall −28%, duty 59% — desched модель подтверждена;
+  НО acq=6948ms/676 — пул=2 = троттл); DL=3 → 7.70; **DL=4 canon 7.11 подтверждён**.
+- **PUMP=3 закрыт**: POLL=15 → 8.28; terrain-gated (pumpArm, jar e3e154f8) → 8.44 span 1075
+  — cont-209 gain не воспроизвёлся; правка откачена, канон-jar восстановлен.
+- **ZOOM-CELL memo ОТБРОШЕНО**: zoom НЕ клеточно-чист (дробные оффсеты внутри ячейки);
+  decoab hash d2dda529 ≠ 2c9a19 поймал дивергенс без сервера; откат верифицирован.
+- **ore-hoists KEPT**: statics+ore_class per-vein; 118/118 + hash OK; ABAB нейтрал
+  (base 4.098/4.122 vs cut 4.402/4.122); deco_tail 2656 (лучший за день).
+- Позиция: канон env локально-оптимален; floor 4.62 ms/ch при 100% упаковке,
+  измеренная упаковка 65-70% → 7.0-7.1. 5.0 = натив-сайд перекрытие волн (native
+  deco lane pool, «большой план») или CPU-срез ≥1.2 CPU-s с конверсией >90%.

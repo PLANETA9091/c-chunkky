@@ -322,3 +322,70 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   deco (ore 1.23 CPU-s) с конверсией >25% (cont-208: 25%), (3) batch-wall срез внутри
   нативного рана (sumdt ≈ runs wall — искать per-run ожидание). Каждый следующий шаг =
   leg + сырой вывод + decoab-hash гейт.
+
+---
+
+## cont-211 (2026-12-18, sandbox #34 RECOVERY #34): база 7.11 + batch-t вердикт (per-run ожидание = DESCHED, не локи) + DL-свип (пул-cap бьёт desched) + PUMP=3-пространство закрыто + zoom-memo отброшено (парити-брейк) + ore-hoists kept (нейтрал)
+
+- **RECOVERY #34**: рецикл снёс c-faster (третий раз; JDK-каталог и rust-std sidecar'ы
+  восстанавливаются той же процедурой: JDK из локального tar, rust-std из
+  tools/tc11001 dist-тулчейна). re-clone canon **a281ea38** (cont-210 финал);
+  paper.jar f49e2996 + CrusstyGen.jar a85c90fb из внешнего server263; relfast
+  пересобран (22297856B), **118/118 goldens** (10.6-10.8s). **decoab hash-гейт
+  поднят локально**: `cargo run --profile relfast --bin decoab -- 40 40 16` →
+  pass A/B = **2c9a19c31e4506b5** (= cont-210 база) — быстрый (~2 мин) парити-гейт
+  нативных правок без сервера.
+- **B1'''''' база (сырое: bench/bench_cont211_base.txt)**: window wall **4.098s =
+  7.11 ms/ch (576, canon)** — в дневной полосе #34 (4.05-4.86). waves TERRAIN 709 |
+  FEATURES 3609 | LIGHT 0 | FULL 3908. Workers 5.320 CPU-s (129.8%), END=7135.1ms/
+  676/cpu=2454.6ms, acq=1765ms, run=10.55ms, deco_tail=2741ms, maxconc=3,
+  upcalls=40304 (bioft=30804).
+- **batch-t ДИАГ (RP=1 OT=1, bench/bench_cont211_diag.txt; wall 4.052 в полосе) —
+  ВЕРДИКТ ПО PER-RUN ОЖИДАНИЮ**: staging-эра вызовы: **cpu≈wall (14.2-15.8ms/call,
+  cpu=wall в пределах 1-2%) при lock=0.09-0.18ms** — в нативном вызове НЕТ
+  блокировок/фьютексов; sumdt≈runs≈runcpu (раны реально вычисляют). Оконная эра:
+  END cpu 3.63-3.66ms/call при wall 9.69-10.55 = **duty 34-38%** — растяжка =
+  ДЕСШЕДУЛИРОВАНИЕ (6-8 runnable-нитей на 2 ядрах), не локи и не upcalls:
+  ucw-тела (biome=45-72ms/окно на 30.8k вызовов = **1.1-1.8µs/переход**) —
+  cont-210 «34µs/переход» был усреднительным артефактом (stretch/upcall_count),
+  сами переходы дешевы. Диаг-хвост run.out теряется при SIGKILL (буфер log4j
+  async) — batch-t строки оконной эры надо ловить в bench-tee, не в run.out.
+- **DL-свип (CRUS_DECO_LANES = размер deco-ПУЛА = потолок concurrency)**:
+  - **DL=2 (bench/bench_cont211_dl2.txt): 4.362s = 7.57** — batch mean **7678µs
+    (−28% к 13138)**, END wall 6.16ms/call при cpu 3.65 = **duty 59%** — модель
+    desched ПОДТВЕРЖДЕНА (меньше лейнов = меньше растяжка); НО deco-пул=2 →
+    **acq=6948ms/676 (троттл пула)**, deco_tail 2951, ramp 513 — общий итог хуже.
+  - **DL=3 (bench/bench_cont211_dl3.txt): 4.438s = 7.70** — END 8.70/call (duty
+    43%), acq 2827, span 888 — промежуточный троттл.
+  - **DL=4 (canon): 7.11 — подтверждён**: пул-cap бьёт desched; throughput деки
+    = cores/CPU (551 ch/s), лейны распределяют его по фазам, но cap<4 заставляет
+    populate-нити парковаться в acq и выпадать из других фаз.
+- **PUMP=3-пространство закрыто (обе ноги хуже канона)**: POLL=15
+  (bench/bench_cont211_p3poll15.txt) **4.769 = 8.28** (deco_tail 3027, span 784);
+  **terrain-gated off-main pump** (правка SyncGen.java: sweeparmed только после
+  doneW[0], jar e3e154f8; bench/bench_cont211_p3g.txt) **4.860 = 8.44, span 1075**
+  — cont-209 deco_tail −580 НЕ воспроизвёлся на #34; посылка «gating снимет
+  span-регрессию» ложна. Java-правка откачена, канон-jar a85c90fb восстановлен,
+  plugin/classes откачены через git checkout.
+- **ZOOM-CELL memo — ОТБРОШЕНО (парити-брейк, откат верифицирован)**: гипотеза
+  «biome_zoom_quart чист на сдвинутую кварт-ячейку» — ложь: дробные оффсеты
+  d=(i&3)/4 меняются ВНУТРИ ячейки (4 значения на ось), 8 fiddled-дистанций
+  зависят от них → победитель у двух позиций одной ячейки разный. Класс
+  эквивалентности = точная позиция → мемо бесполезно. Факт: decoab hash
+  d2dda5297a943a96 ≠ 2c9a19c31e4506b5 (первый же прогон поймал дивергенс БЕЗ
+  сервера — гейт работает); после отката hash восстановлен (2c9a19…) + 118/118.
+- **ore-hoists — KEPT (нейтрал в шуме, парити-гейты OK)**: DISCRANGE/ROWSKIP
+  OnceLock-чтения подняты из per-node цикла на верх place_ore; ore_class()
+  резолвится раз на вену вместо per-candidate (2M dyn-вызовов/окно сняты).
+  118/118 goldens + decoab hash 2c9a19c31e4506b5. ABAB: база 4.098/4.122
+  (base/a2) vs срез 4.402/4.122 (a/a2) — срез нейтрален, выброс 4.402 = шум;
+  deco_tail 2656 = лучший за день. Raw: bench/bench_cont211_a.txt, _a2.txt.
+- **СВОДКА ДЛЯ 5.0**: пол CPU-бюджета окна = 5.32 CPU-s / 2 ядра = 2.66s = 4.62
+  ms/ch floor при 100% упаковке; измеренная упаковка 65-70% капирует на 7.0-7.1.
+  Пространство env-свипов (DL/PUMP/POLL/XPOOL) исчерпано и подтверждено
+  локально-оптимальным на каноне (DL=4/PUMP=1/XPOOL=4); micro-cuts sub-noise.
+  Оставшиеся живые рычаги: (1) структурное перекрытие волн натив-сайд
+  генерацией задач (cont-210 «большой план» — deco-раны на собственных нитях .so
+  с attached-JNI upcalls; оценочный потолок −1.0-1.5s); (2) CPU-срез ≥1.2 CPU-s
+  с конверсией >90% (сейчас доступно ~0.3-0.5 = sub-noise). Следующий шаг:
+  спека и пилот native deco lane pool.

@@ -3107,6 +3107,17 @@ fn place_ore(
     }
 
     // ---- regular OreFeature ----
+    // cont-211 hoists: the kill-switch statics were read per-node inside the
+    // box loop (OnceLock get_or_init + branch per ix); the ore-class dyn
+    // lookup was resolved per candidate cell. All three are loop-invariant.
+    static DISCRANGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let discrange = *DISCRANGE.get_or_init(|| {
+        !std::env::var("CRUS_ORE_DISCRANGE").map_or(false, |v| v == "0")
+    });
+    static ROWSKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let rowskip = *ROWSKIP.get_or_init(|| {
+        !std::env::var("CRUS_ORE_ROWSKIP").map_or(false, |v| v == "0")
+    });
     let f: f32 = rng.next_f32() * std::f32::consts::PI;
     let size_f = size as f32;
     let f1: f32 = size_f / 8.0f32;
@@ -3188,6 +3199,10 @@ fn place_ore(
     } else {
         None
     };
+    // H7a per-cell verdicts: resolve the backend ONCE per vein (None = the
+    // exact per-cell path for the whole vein; identical to the per-cell
+    // resolution because the level is fixed for the run).
+    let ocs = plan.is_some().then(|| ctx.level.ore_class()).flatten();
 
     // vein node cloud (Mth.sin/cos = the 65536-entry f32 table)
     let pts: Vec<(f64, f64, f64, f64)> = ore_prof::measure_t(ore_prof::S_NODES, || {
@@ -3273,14 +3288,7 @@ fn place_ore(
             // Same pattern for the ix extent: dx² < 1 => ix in one range
             // around px−0.5. Kill-switch CRUS_ORE_DISCRANGE=0 = the vanilla
             // full box (rowskip kill-switch CRUS_ORE_ROWSKIP=0 unchanged).
-            static DISCRANGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let discrange = *DISCRANGE.get_or_init(|| {
-                !std::env::var("CRUS_ORE_DISCRANGE").map_or(false, |v| v == "0")
-            });
-            static ROWSKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let rowskip = *ROWSKIP.get_or_init(|| {
-                !std::env::var("CRUS_ORE_ROWSKIP").map_or(false, |v| v == "0")
-            });
+            // cont-211: the statics hoisted to the vein top (per-call reads).
             // per-node ix extent (hoisted out of the iy loop — the dx test is
             // iy-invariant): |dx| < 1 => (px-0.5-rad, px-0.5+rad) ± 1.
             let (ix_lo, ix_hi) = if discrange {
@@ -3387,7 +3395,8 @@ fn place_ore(
                     let fast = ore_prof::measure(ore_prof::S_CVERD, || {
                         let mut fast = false;
                         if let Some(plan) = plan.as_mut() {
-                            if let Some(ocs) = ctx.level.ore_class() {
+                            // cont-211: the backend resolved once per vein.
+                            if let Some(ocs) = ocs {
                                 fast = ocs.cell_verdicts(plan, pos, &mut vbuf[..targets.len()]);
                             }
                         }

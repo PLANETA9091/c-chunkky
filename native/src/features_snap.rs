@@ -740,6 +740,12 @@ pub struct ChunkLevel<'a> {
     /// test on the per-biome uid table (same source of truth as the legacy
     /// slow path). Keys are absolute quarts; the level lives one fill.
     biome_quart_ids: std::cell::RefCell<CoordMap<(i32, i32, i32), u32>>,
+    // cont-211 ZOOM-CELL memo — ОТБРОШЕНО (парити-брейк, decoab hash
+    // d2dda5297a943a96 != 2c9a19c31e4506b5): посылка "zoom чист на
+    // сдвинутую кварт-ячейку" оказалась ЛОЖЬ — дробные оффсеты d=(i&3)/4
+    // меняются внутри ячейки (4 значения на ось), 8 дистанций зависят от
+    // них, победитель у двух позиций одной ячейки РАЗНЫЙ. Класс
+    // эквивалентности = точная позиция — мемо бесполезно. Код откачен.
     /// cont-200 BIOF-ID: interned biome id -> (epoch, len, fp, uid bitset) —
     /// the biome_uid_bits table keyed by id (no String map probe on the hot
     /// path). Epoch/fingerprint stamps invalidate exactly like the shared
@@ -1183,6 +1189,10 @@ impl<'a> ChunkLevel<'a> {
         let i1 = pos.y as i64 - 2;
         let i2 = pos.z as i64 - 2;
         let (i3, i4, i5) = (i >> 2, i1 >> 2, i2 >> 2);
+        // cont-211 ZOOM-CELL memo probe: ОТБРОШЕНО (see the field doc) —
+        // the zoom is NOT cell-pure (fractional offsets vary within a
+        // cell); any cell-keyed memo answers the wrong quart for most
+        // positions. The exact-pos class = the pos itself: no reuse.
         let d = (i & 3) as f64 / 4.0;
         let d1 = (i1 & 3) as f64 / 4.0;
         let d2 = (i2 & 3) as f64 / 4.0;

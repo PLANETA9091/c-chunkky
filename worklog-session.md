@@ -11516,3 +11516,14 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - Вывод: upcall-путь не whale (34µs/вызов, полный срез ≈ −0.45 ms/ch); whale = упаковка
   декофазы (пол 1.25s vs факт 2.3-2.9s). Рычаги 5.0: структурное перекрытие волн натив-сайд,
   ore-CPU срез, per-run ожидание внутри рана. Сырые: bench/bench_cont210_*.txt, bench_a16_*.txt.
+
+### cont-211 session (2026-12-18)
+- Recovery #34 (repo wipe #3): re-clone a281ea38, JDK/rust-std restore, server263 repop,
+  118/118 goldens, decoab gate 2c9a19c31e4506b5.
+- Legs: cont211_base 4.098 (7.11) | diag RP+OT 4.052 (batch-t: cpu==wall staging, duty 34-38% window) |
+  dl2 4.362 (7.57, duty 59%, acq 6948) | dl3 4.438 (7.70, acq 2827) | a 4.402 / a2 4.122 (hoists neutral) |
+  p3poll15 4.769 (8.28) | p3g 4.860 (8.44, span 1075) — java revert + jar a85c90fb restored.
+- Findings: per-run wait = desched (not locks/upcalls); DL pool-cap dominates; PUMP=3 space closed;
+  zoom memo parity-break caught by decoab gate in 2 min (d2dda529 != 2c9a19) — revert verified.
+- Code landed: place_ore hoists (parity-gated). Code discarded: zoom_cells memo, SyncGen pumpArm.
+- Docs: targets.md §cont-211, STATUS.md, PROGRESS.json. Push: main.
