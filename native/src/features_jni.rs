@@ -1824,7 +1824,31 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         PROF_LOADER_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let r = if pool_on {
             if let Some(hit) = crate::features_snap::snap_pool_get(pool_ns, cx, cz, sec_y) {
-                Some(hit)
+                if crate::features_snap::snap_pool_verify_on() {
+                    // cont-214c VERIFY: re-fetch fresh and compare — the fresh
+                    // section always wins (parity-preserving); the counters
+                    // report whether the pool ever served a moved section.
+                    match level_ref.snap_section(cx, cz, sec_y) {
+                        Some(f) => {
+                            if crate::features_snap::snap_sections_equal_pub(&f, &hit) {
+                                crate::features_snap::SNAP_POOL_MATCH
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                Some(hit)
+                            } else {
+                                crate::features_snap::SNAP_POOL_MISMATCH
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let a = std::sync::Arc::new(f);
+                                crate::features_snap::snap_pool_put(
+                                    pool_ns, cx, cz, sec_y, std::sync::Arc::clone(&a),
+                                );
+                                Some(a)
+                            }
+                        }
+                        None => Some(hit),
+                    }
+                } else {
+                    Some(hit)
+                }
             } else {
                 let p0 = prof_now();
                 let parsed = level_ref.snap_section(cx, cz, sec_y);
@@ -2033,10 +2057,14 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // entry can never outlive the Java state it mirrors.
     if pool_on {
         let ns = d.chunk_zoom_seed.get() as u64;
+        // HashSet dedup — the ov accumulates the whole chunk's writes
+        // (~2-3k keys by the last batch); a linear scan would cost ~0.3ms.
+        // Key order = the loader/pool order (cx, cz, sec_y).
+        let mut seen: std::collections::HashSet<(i32, i32, i32)> = Default::default();
         let mut keys: Vec<(i32, i32, i32)> = Vec::new();
         for &(x, y, z) in d.chunk_ov.borrow().keys() {
-            let k = (x >> 4, y >> 4, z >> 4);
-            if !keys.contains(&k) {
+            let k = (x >> 4, z >> 4, y >> 4);
+            if seen.insert(k) {
                 keys.push(k);
             }
         }

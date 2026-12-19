@@ -159,7 +159,7 @@ CRUS_CC_NODEDIAG="${ND:-}" CRUS_CC_NODEDIAG_OUT="${NDO:-}" \
 CRUS_A11_OFF="${A11OFF:-}" \
 CRUS_DECO_NOUPCALL="${NOUPCALL:-}" \
 CRUS_PHASE_CPU="${PHC:-}" CRUS_WAVE_MARK="${WM:-}" \
-CRUS_SNAP_POOL="${SP:-}" \
+CRUS_SNAP_POOL="${SP:-}" CRUS_SNAP_POOL_VERIFY="${SPV:-}" \
   setsid "$JAVA" -Xms2G -Xmx2G ${JVM_FLAGS_ADD:-} -Djava.library.path="$SO_DIR" \
     -jar paper.jar nogui < run.in > run.out 2>&1 &
 echo $! > server.pid

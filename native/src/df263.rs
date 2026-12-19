@@ -502,7 +502,7 @@ pub fn prof263_snapshot() -> String {
     // vs the takeover tails the bench does NOT measure. Divided by the same
     // per-fill count.
     s.push_str(&format!(
-        " | stage[terrain={:.3} surface={:.3} hood={:.3} hood_compute={:.3} ncomp={} park={:.3} bio_served={} bio_serve={:.3} bio_live={:.3} bio_live_t={:.3}]",
+        " | stage[terrain={:.3} surface={:.3} hood={:.3} hood_compute={:.3} ncomp={} park={:.3} bio_served={} bio_serve={:.3} bio_live={:.3} bio_live_t={:.3} spool_match={} spool_mism={} spool_puts={} spool_drops={}]",
         ms(&PROF_STAGE_TERRAIN),
         ms(&PROF_STAGE_SURFACE),
         ms(&PROF_STAGE_HOOD),
@@ -512,7 +512,11 @@ pub fn prof263_snapshot() -> String {
         PROF_BIO_SERVED_N.load(std::sync::atomic::Ordering::Relaxed),
         ns_ms(&PROF_BIO_SERVED_NS),
         PROF_BIO_LIVE_N.load(std::sync::atomic::Ordering::Relaxed),
-        ns_ms(&PROF_BIO_LIVE_NS)
+        ns_ms(&PROF_BIO_LIVE_NS),
+        crate::features_snap::SNAP_POOL_MATCH.load(std::sync::atomic::Ordering::Relaxed),
+        crate::features_snap::SNAP_POOL_MISMATCH.load(std::sync::atomic::Ordering::Relaxed),
+        crate::features_snap::SNAP_POOL_PUTS.load(std::sync::atomic::Ordering::Relaxed),
+        crate::features_snap::SNAP_POOL_DROPS.load(std::sync::atomic::Ordering::Relaxed)
     ));
     s.push_str(&format!(
         " surf_aux={:.3} surf_walk={:.3}",

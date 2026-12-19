@@ -171,6 +171,49 @@ struct SnapPoolState {
 
 const SNAP_POOL_CAP: usize = 4096;
 
+/// cont-214c verify mode: every pool hit re-fetches the section fresh and
+/// compares content — a mismatch means the pool served a section whose Java
+/// state has moved under it (a parity bug); the FRESH section wins and the
+/// pool refreshes. Measurement-only (CRUS_SNAP_POOL_VERIFY=1, doubles the
+/// fetch cost); the counters land in the fill263 prof stage line.
+pub static SNAP_POOL_MATCH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static SNAP_POOL_MISMATCH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static SNAP_POOL_PUTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static SNAP_POOL_DROPS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub fn snap_pool_verify_on() -> bool {
+    use std::sync::atomic::AtomicI8;
+    use std::sync::atomic::Ordering;
+    static STATE: AtomicI8 = AtomicI8::new(-1);
+    let s = STATE.load(Ordering::Relaxed);
+    if s >= 0 {
+        return s == 1;
+    }
+    let on = std::env::var("CRUS_SNAP_POOL_VERIFY").as_deref() == Ok("1");
+    STATE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+    on
+}
+
+/// Content equality of two parsed sections (the parity surface: every field
+/// the deco queries read). Names/full compared as strings; the build-once
+/// caches (air flag, cell flags) are DERIVED from these fields.
+pub fn snap_sections_equal_pub(a: &SnapSection, b: &SnapSection) -> bool {
+    a.sec_y == b.sec_y
+        && a.bits == b.bits
+        && a.raw == b.raw
+        && a.pal == b.pal
+        && a.names.iter().map(|s| &**s).eq(b.names.iter().map(|s| &**s))
+        && a.full.iter().map(|s| &**s).eq(b.full.iter().map(|s| &**s))
+        && a.bio_bits == b.bio_bits
+        && a.bio_pal == b.bio_pal
+        && a.bio_raw == b.bio_raw
+        && a.bio_names.iter().map(|s| &**s).eq(b.bio_names.iter().map(|s| &**s))
+}
+
 pub fn snap_pool_enabled() -> bool {
     use std::sync::atomic::AtomicI8;
     use std::sync::atomic::Ordering;
@@ -190,6 +233,7 @@ pub fn snap_pool_get(ns: u64, cx: i32, cz: i32, sy: i32) -> Option<std::sync::Ar
 }
 
 pub fn snap_pool_put(ns: u64, cx: i32, cz: i32, sy: i32, sec: std::sync::Arc<SnapSection>) {
+    SNAP_POOL_PUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut guard = SNAP_POOL.lock().unwrap();
     let p = guard.get_or_insert_with(|| SnapPoolState {
         map: std::collections::HashMap::new(),
@@ -218,7 +262,7 @@ pub fn snap_pool_drop_keys(ns: u64, keys: &[(i32, i32, i32)]) {
     let Some(p) = guard.as_mut() else { return };
     for &(cx, cz, sy) in keys {
         if p.map.remove(&(ns, cx, cz, sy)).is_some() {
-            // keep the order queue stale-tolerant: a missed key is a no-op
+            SNAP_POOL_DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
