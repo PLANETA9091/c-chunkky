@@ -1,0 +1,10 @@
+=== ABAB cont214pool pool-off vs pool-on (2026-12-19T21:02:49Z) ===
+=== leg cont214pool_off1 (21:02:49) ===
+--- cont214pool_off1 window wall: 3.346s | waves=[TERRAIN 807ms | FEATURES 2707ms | spool_match=0 spool_mism=0
+=== leg cont214pool_on1 (21:07:22) ===
+--- cont214pool_on1 window wall: 3.708s | waves=[TERRAIN 509ms | FEATURES 3087ms | spool_match=0 spool_mism=0
+=== leg cont214pool_off2 (21:11:57) ===
+--- cont214pool_off2 window wall: 3.677s | waves=[TERRAIN 459ms | FEATURES 3108ms | spool_match=0 spool_mism=0
+=== leg cont214pool_on2 (21:16:31) ===
+--- cont214pool_on2 window wall: 3.300s | waves=[TERRAIN 1035ms | FEATURES 2969ms | spool_match=0 spool_mism=0
+=== ABAB done (2026-12-19T21:21:05Z) ===
