@@ -444,6 +444,10 @@ pub fn prof263_reset() {
     PROF_STAGE_HOOD.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_HOOD_COMPUTE.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_HOOD_COMPUTED.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_BIO_SERVED_N.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_BIO_SERVED_NS.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_BIO_LIVE_N.store(0, std::sync::atomic::Ordering::Relaxed);
+    PROF_BIO_LIVE_NS.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_PARK.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_SURF_AUX.store(0, std::sync::atomic::Ordering::Relaxed);
     PROF_STAGE_SURF_WALK.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -477,6 +481,11 @@ pub fn prof263_snapshot() -> String {
     let ms = |v: &std::sync::atomic::AtomicU64| {
         v.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / n
     };
+    // cont-214: total-ms helper for the fillBiomes grid-serve counters (the
+    // values are window totals in ns, not per-fill means).
+    let ns_ms = |v: &std::sync::atomic::AtomicU64| {
+        v.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6
+    };
     let mut s = format!("fills={} ", PROF_FILLS_263.load(std::sync::atomic::Ordering::Relaxed));
     for (i, name) in PROF_KIND_NAMES.iter().enumerate() {
         let v = ms(&PROF_KINDS[i]);
@@ -493,13 +502,17 @@ pub fn prof263_snapshot() -> String {
     // vs the takeover tails the bench does NOT measure. Divided by the same
     // per-fill count.
     s.push_str(&format!(
-        " | stage[terrain={:.3} surface={:.3} hood={:.3} hood_compute={:.3} ncomp={} park={:.3}]",
+        " | stage[terrain={:.3} surface={:.3} hood={:.3} hood_compute={:.3} ncomp={} park={:.3} bio_served={} bio_serve={:.3} bio_live={:.3} bio_live_t={:.3}]",
         ms(&PROF_STAGE_TERRAIN),
         ms(&PROF_STAGE_SURFACE),
         ms(&PROF_STAGE_HOOD),
         ms(&PROF_STAGE_HOOD_COMPUTE),
         PROF_STAGE_HOOD_COMPUTED.load(std::sync::atomic::Ordering::Relaxed),
-        ms(&PROF_STAGE_PARK)
+        ms(&PROF_STAGE_PARK),
+        PROF_BIO_SERVED_N.load(std::sync::atomic::Ordering::Relaxed),
+        ns_ms(&PROF_BIO_SERVED_NS),
+        PROF_BIO_LIVE_N.load(std::sync::atomic::Ordering::Relaxed),
+        ns_ms(&PROF_BIO_LIVE_NS)
     ));
     s.push_str(&format!(
         " surf_aux={:.3} surf_walk={:.3}",
@@ -766,6 +779,17 @@ pub static PROF_STAGE_HOOD_COMPUTE: std::sync::atomic::AtomicU64 =
 pub static PROF_STAGE_HOOD_COMPUTED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 pub static PROF_STAGE_PARK: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+/// cont-214 fillBiomes grid-serve counters (ffi.rs): SERVED = grids served
+/// from V263_GRIDS (deterministic per (cx,cz)), LIVE = computed by
+/// fill_biomes263. NS = wall nanos of the serve/compute call.
+pub static PROF_BIO_SERVED_N: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_BIO_SERVED_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_BIO_LIVE_N: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub static PROF_BIO_LIVE_NS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 /// Surface-stage internals (surface263.rs apply_surface263): AUX = the 3
 /// ore-vein sample_volume fills (copper/iron/richness) + the chunk_surface_

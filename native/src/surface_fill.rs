@@ -1088,6 +1088,11 @@ pub fn apply_surface(
                     cz,
                     &mut fb_grid,
                 );
+                // cont-214b: the fallback grid IS the chunk's deterministic
+                // legacy biome grid — store it globally so the window's
+                // fillBiomes serves it instead of recomputing (the prewarm
+                // fills pass through here and pre-populate BIO_GRIDS).
+                crate::ffi::store_biome_grid_global(cx, cz, &fb_grid);
             }
             &fb_grid
         }

@@ -1,0 +1,10 @@
+=== bench leg cont214bio_base1 (2026-12-19T18:55:03Z) ===
+--- SAVE=1: in-leg chunk saves deferred to the post-stats flush (armed post-boot) ---
+--- boot Done=1 after 18s ---
+--- drained after 6 polls (count=1031 stable=6) ---
+--- prewarm rect +ring1 (direct driver, idle span) ---
+
+--- prewarm queue drained STABLE after 12 polls ---
+--- prewarm cache=676 >= 676 after 1 polls ---
+
+--- JIT settle 10s (C2 backlog drain) ---

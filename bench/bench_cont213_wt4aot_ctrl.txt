@@ -31,3 +31,5 @@ window wall: 4.658s = (4.658260822296143)*1000/576 ms/ch over 576 chunks
 
 
 --- post-stats save-all flush: 1.04s ---
+--- AOT create-child never appeared (no training leg or single-phase) ---
+--- cycle complete ---

@@ -126,6 +126,24 @@ public final class SyncGen {
          }
 
          long var21 = System.nanoTime();
+         // cont-214 PHASE-CPU probe (CRUS_PHASE_CPU=1, measurement-only):
+         // honest ThreadMXBean CPU deltas sampled at each poll and bucketed
+         // by wave phase (P0 = arm->TERRAIN, P1 = TERRAIN->FEATURES,
+         // P2 = FEATURES->FULL). Printed as a per-phase per-thread table in
+         // the waves2 summary. Default off — one getAllThreadIds pass per
+         // 10ms poll, on the poll thread, never on a worker.
+         final boolean phaseCpu = "1".equals(System.getenv("CRUS_PHASE_CPU"));
+         final java.lang.management.ThreadMXBean pBean = phaseCpu
+            ? java.lang.management.ManagementFactory.getThreadMXBean() : null;
+         java.util.HashMap<Long, String> pNames = new java.util.HashMap<>();
+         java.util.HashMap<Long, Long> pLast = new java.util.HashMap<>();
+         java.util.ArrayList<java.util.HashMap<Long, Long>> pByThread = new java.util.ArrayList<>();
+         for (int pi3 = 0; pi3 < 3; pi3++) pByThread.add(new java.util.HashMap<>());
+         long pStamp = phaseCpu ? System.nanoTime() : 0L;
+         // cont-214 WAVE-MARK (CRUS_WAVE_MARK=1, measurement-only): one LOG
+         // line per completed wave — the phase boundary marker for per-phase
+         // async-profiler legs. Default off.
+         final boolean waveMark = "1".equals(System.getenv("CRUS_WAVE_MARK"));
          long[] var23 = new long[4];
          String[] var24 = new String[]{"TERRAIN", "FEATURES", "LIGHT", "FULL"};
          ChunkStatus[] var25 = new ChunkStatus[]{ChunkStatus.TERRAIN, ChunkStatus.FEATURES, ChunkStatus.LIGHT, ChunkStatus.FULL};
@@ -137,7 +155,8 @@ public final class SyncGen {
             // SETS as the legacy 4 waves — 4 levels x rect+ring1 FORCED — only
             // the timing changes: barriers removed, dependency order enforced by
             // moonrise's own chunk-status graph).
-            LOG.info("[waves2] burst mode: all 4 ticket layers armed at once (pipelined, no wave barriers, no dep-warmup)");
+            LOG.info("[waves2] burst mode rect[" + var1 + ".." + (var1 + var3)
+               + "]: all 4 ticket layers armed at once (pipelined, no wave barriers, no dep-warmup)");
             runOnMain(() -> {
                try {
                   for (int lv : var26) {
@@ -255,6 +274,31 @@ public final class SyncGen {
                   if (!doneW[i] && ready[i] >= var27[i]) {
                      doneW[i] = true;
                      var23[i] = (nowN - burstStart) / 1000000L;
+                     if (waveMark) {
+                        LOG.info("[waves2] wave " + var24[i] + " complete wall=" + var23[i]
+                           + "ms rect[" + var1 + ".." + (var1 + var3) + "]");
+                     }
+                  }
+               }
+               if (phaseCpu) {
+                  long nowN2 = System.nanoTime();
+                  int pb = !doneW[0] ? 0 : (!doneW[1] ? 1 : 2);
+                  pStamp = nowN2;
+                  java.util.HashMap<Long, Long> acc = pByThread.get(pb);
+                  long[] tids = pBean.getAllThreadIds();
+                  for (long tid : tids) {
+                     long c = pBean.getThreadCpuTime(tid);
+                     if (c < 0) continue;
+                     Long last = pLast.put(tid, c);
+                     if (last != null && c > last) {
+                        acc.merge(tid, c - last, Long::sum);
+                     }
+                     if (!pNames.containsKey(tid)) {
+                        try {
+                           java.lang.management.ThreadInfo ti = pBean.getThreadInfo(tid);
+                           if (ti != null) pNames.put(tid, ti.getThreadName());
+                        } catch (Throwable tIgn) { pNames.put(tid, "?" + tid); }
+                     }
                   }
                }
                if (doneW[3]) break;
@@ -472,6 +516,26 @@ public final class SyncGen {
                var23[3]
             )
          );
+         if (phaseCpu) {
+            String[] phn = {"P0 arm->TERRAIN", "P1 TERRAIN->FEATURES", "P2 FEATURES->FULL"};
+            for (int p = 0; p < 3; p++) {
+               long pw = p == 0 ? var23[0] : (p == 1 ? var23[1] - var23[0] : var23[3] - var23[1]);
+               StringBuilder sb = new StringBuilder(String.format("[phase-cpu] %s wall=%dms", phn[p], pw));
+               java.util.HashMap<Long, Long> acc = pByThread.get(p);
+               java.util.ArrayList<java.util.Map.Entry<Long, Long>> list =
+                  new java.util.ArrayList<>(acc.entrySet());
+               list.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+               long all = 0;
+               for (long v : acc.values()) all += v;
+               sb.append(String.format(" total=%.3f CPU-s top:", all / 1.0E9));
+               for (int i = 0; i < Math.min(list.size(), 14); i++) {
+                  sb.append(String.format(" %s=%.3f",
+                     pNames.getOrDefault(list.get(i).getKey(), "?" + list.get(i).getKey()),
+                     list.get(i).getValue() / 1.0E9));
+               }
+               LOG.info(sb.toString());
+            }
+         }
       }
    }
 

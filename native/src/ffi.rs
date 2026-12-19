@@ -2632,12 +2632,39 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBiomes
             ((*tbl).v1_1.ReleaseIntArrayElements)(env, out, ptr, 0);
             return -1;
         }
+        // cont-214: deterministic grid serve — V263_GRIDS already holds the
+        // (cx, cz) grid when the prewarm fill (or an earlier fillBiomes of
+        // this window) computed it. fill_biomes263 is a pure function of
+        // (world, cx, cz) (compute_grid263 contract: identical from any
+        // thread), so serving the stored grid is bit-identical and skips the
+        // live biome computation (~0.58ms CPU/call) + the ctx-pool mutex
+        // contention this JNI call sat on during the TERRAIN wave.
+        // Kill-switch: CRUS_BIO_SERVE=0 -> the exact live path below.
+        if bio_serve_enabled() {
+            let ts = std::time::Instant::now();
+            let cached = take_biome_grid263(cx as i32, cz as i32);
+            if cached.as_ref().is_some_and(|g| g.len() == n) {
+                slice[..n].copy_from_slice(&cached.unwrap());
+                crate::df263::PROF_BIO_SERVED_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                crate::df263::PROF_BIO_SERVED_NS.fetch_add(
+                    ts.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                ((*tbl).v1_1.ReleaseIntArrayElements)(env, out, ptr, 0);
+                return n as jni_sys::jint;
+            }
+            crate::df263::PROF_BIO_LIVE_NS.fetch_add(
+                ts.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
         drop(state_guard);
         crate::biome263::fill_biomes263(&b, min_y, height, cx as i32, cz as i32, &mut slice[..n]);
         ((*tbl).v1_1.ReleaseIntArrayElements)(env, out, ptr, 0);
         // the grid handoff is global (see V263_GRIDS) — the consuming fill
         // may run on ANY pool ctx.
         store_biome_grid263(cx as i32, cz as i32, &slice[..n]);
+        crate::df263::PROF_BIO_LIVE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return n as jni_sys::jint;
     }
     let Some(state) = c.biomes.as_ref() else {
@@ -2651,6 +2678,32 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBiomes
         ((*tbl).v1_1.ReleaseIntArrayElements)(env, out, ptr, 0);
         return -1;
     }
+    // cont-214b: deterministic LEGACY grid serve (BIO_GRIDS global). The
+    // legacy fillBiomes path (c.biomes — the branch the BIOMES status takes
+    // on this ctx) computed the same grid live on EVERY call (the per-ctx
+    // grid_cache had no lookup and a 48-entry cap): ~2026 calls x ~0.58ms
+    // CPU in the measured window = ~1.16 CPU-s on the TERRAIN critical path.
+    // biomes::fill_biomes is a pure function of (state, cx, cz) — the same
+    // grids the surface_tail fb-fallback computes during prewarm fills — so
+    // serving the stored grid is bit-identical. Kill-switch CRUS_BIO_SERVE=0.
+    if bio_serve_enabled() {
+        let ts = std::time::Instant::now();
+        let cached = take_biome_grid_global(cx as i32, cz as i32);
+        if cached.as_ref().is_some_and(|g| g.len() == n) {
+            slice[..n].copy_from_slice(&cached.unwrap());
+            crate::df263::PROF_BIO_SERVED_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::df263::PROF_BIO_SERVED_NS.fetch_add(
+                ts.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            ((*tbl).v1_1.ReleaseIntArrayElements)(env, out, ptr, 0);
+            return n as jni_sys::jint;
+        }
+        crate::df263::PROF_BIO_LIVE_NS.fetch_add(
+            ts.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     crate::biomes::fill_biomes(
         &state.src,
         &state.climate,
@@ -2661,6 +2714,8 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBiomes
         &mut slice[..n],
     );
     store_biome_grid(&c, cx as i32, cz as i32, &slice[..n]);
+    store_biome_grid_global(cx as i32, cz as i32, &slice[..n]);
+    crate::df263::PROF_BIO_LIVE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     ((*tbl).v1_1.ReleaseIntArrayElements)(env, out, ptr, 0);
     n as jni_sys::jint
 }
@@ -2726,6 +2781,57 @@ fn take_biome_grid263(cx: i32, cz: i32) -> Option<Box<[i32]>> {
         .as_ref()
         .and_then(|c| c.map.get(&(cx, cz)))
         .cloned()
+}
+
+/// cont-214b: global cache of LEGACY biome grids (the biomes::fill_biomes
+/// wire layout) — the fillBiomes serve source. Separate from V263_GRIDS (the
+/// fill_biomes263 grids): the two engines are verified in their own roles and
+/// their grids must never cross. Same keep-cache semantics (deterministic per
+/// (cx, cz); bounded by GRID_CAP eviction, pending entries never dropped).
+static BIO_GRIDS: std::sync::Mutex<Option<GridCache263>> = std::sync::Mutex::new(None);
+
+pub fn store_biome_grid_global(cx: i32, cz: i32, grid: &[i32]) {
+    let mut guard = BIO_GRIDS.lock().unwrap();
+    let c = guard.get_or_insert_with(|| GridCache263 {
+        map: std::collections::HashMap::new(),
+        order: std::collections::VecDeque::new(),
+    });
+    if !c.map.contains_key(&(cx, cz)) {
+        c.order.push_back((cx, cz));
+    }
+    c.map.insert((cx, cz), Box::from(grid));
+    // evict oldest HALF (pending grids stay: they were inserted later)
+    if c.map.len() > GRID_CAP {
+        let drop_n = c.map.len() / 2;
+        for _ in 0..drop_n {
+            if let Some(k) = c.order.pop_front() {
+                c.map.remove(&k);
+            }
+        }
+    }
+}
+
+fn take_biome_grid_global(cx: i32, cz: i32) -> Option<Box<[i32]>> {
+    let guard = BIO_GRIDS.lock().unwrap();
+    guard
+        .as_ref()
+        .and_then(|c| c.map.get(&(cx, cz)))
+        .cloned()
+}
+
+/// cont-214: fillBiomes grid-serve kill-switch (CRUS_BIO_SERVE=0 disables;
+/// default on — the serve is bit-identical, see the fillBiomes comment).
+fn bio_serve_enabled() -> bool {
+    use std::sync::atomic::AtomicI8;
+    use std::sync::atomic::Ordering;
+    static STATE: AtomicI8 = AtomicI8::new(-1);
+    let s = STATE.load(Ordering::Relaxed);
+    if s >= 0 {
+        return s == 1;
+    }
+    let on = std::env::var("CRUS_BIO_SERVE").ok().as_deref() != Some("0");
+    STATE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+    on
 }
 
 /// Compute a wave-front biome grid on the fly: fill_biomes263 + prof +
@@ -2997,6 +3103,7 @@ pub fn bench_fill_biomes(id: i64, cx: i32, cz: i32, out: &mut [i32]) -> i32 {
         &mut out[..n],
     );
     store_biome_grid(c, cx, cz, &out[..n]);
+    store_biome_grid_global(cx, cz, &out[..n]);
     n as i32
 }
 
