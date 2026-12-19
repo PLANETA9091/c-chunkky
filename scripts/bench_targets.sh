@@ -25,9 +25,9 @@ export SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 \
 #   bash scripts/e2e_honest_window.sh
 AOT_FILE=/home/z/my-project/tools/gen5.aot
 if [ -s "$AOT_FILE" ]; then
-  export JVM_FLAGS_ADD="-XX:TieredStopAtLevel=1 -XX:AOTCache=$AOT_FILE"
+  export JVM_FLAGS_ADD="-XX:TieredStopAtLevel=1 -XX:AOTCache=$AOT_FILE ${JVM_FLAGS_EXTRA:-}"
 else
-  export JVM_FLAGS_ADD="-XX:TieredStopAtLevel=1"
+  export JVM_FLAGS_ADD="-XX:TieredStopAtLevel=1 ${JVM_FLAGS_EXTRA:-}"
 fi
 
 echo "=== bench leg $TAG ($(date -u +%FT%TZ)) ===" | tee "bench/bench_${TAG}.txt"
