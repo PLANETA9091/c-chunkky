@@ -90,6 +90,11 @@ public final class DecoStats {
    static final AtomicLong UP_FLAGQ_NS = new AtomicLong();
    static final AtomicLong UP_NAME_NS = new AtomicLong();
    static final AtomicLong BIOMECHK_LOG = new AtomicLong();
+   // cont-213: deco FIFO queue diag — job executions (owner drain + steals)
+   // and the owner poll-wait wall (parkNanos loops while the job is queued
+   // behind others / mid-run on another worker). Print-only, no parity.
+   static final AtomicLong Q_EXEC_N = new AtomicLong();
+   static final AtomicLong Q_WAIT_NS = new AtomicLong();
    static final AtomicLong S1_BATCHES = new AtomicLong();
    static final AtomicLong S1_BATCH_RUNS = new AtomicLong();
    // cont-175: per-boundary-kind batch wall (RUN_TOTAL split by the batch's
@@ -141,6 +146,8 @@ public final class DecoStats {
       FREEZE_CALLS.set(0L);
       ACQ_TOTAL.set(0L);
       ACQ_CALLS.set(0L);
+      Q_EXEC_N.set(0L);
+      Q_WAIT_NS.set(0L);
 
       for (AtomicLong var3 : UP_H_TY) {
          var3.set(0L);
@@ -256,6 +263,13 @@ public final class DecoStats {
                )
             )
             .concat(String.format(" batch=%d/%d", S1_BATCHES.get(), S1_BATCH_RUNS.get()))
+            .concat(
+               String.format(
+                  " | [deco-q] exec=%d wait=%.2fms",
+                  Q_EXEC_N.get(),
+                  Q_WAIT_NS.get() / 1000000.0
+               )
+            )
             .concat(
                String.format(
                   " | [struct-split] starts=%.2fms place=%.2fms [gate=%.2fms setup=%.2fms pre=%.2fms/%d catch=%.2fms loop=%.2fms func=%.2fms iters=%d startCalls=%d]",

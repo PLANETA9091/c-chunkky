@@ -464,6 +464,27 @@ public final class CrusstyChunkGenerator extends ChunkGenerator {
       return var1 == null ? 0L : var1.acquire(var0);
    }
 
+   // cont-213: non-blocking "is any deco ctx lock free" probe for the FIFO
+   // deco queue drain loop — a worker pops a queued chunk job only when the
+   // pool has a free ctx, so executors never park inside decoAcquire holding
+   // a popped job. Momentary races are benign (the executor's own decoAcquire
+   // handles a lost race with its blocking lock, same wait as today).
+   static boolean decoAnyFree() {
+      CrusstyChunkGenerator.CtxPool var0 = DECO_POOL;
+      if (var0 == null) {
+         return false;
+      } else {
+         ReentrantLock[] var1 = var0.locks;
+         for (ReentrantLock var5 : var1) {
+            if (!var5.isLocked()) {
+               return true;
+            }
+         }
+
+         return false;
+      }
+   }
+
    static void decoRelease(ReentrantLock[] var0) {
       if (var0[0] != null) {
          var0[0].unlock();

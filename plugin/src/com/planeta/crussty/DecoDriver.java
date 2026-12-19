@@ -468,6 +468,131 @@ public final class DecoDriver extends BlockPopulator {
       DECO_OFFLOAD = Math.max(0, Math.min(4, v));
    }
 
+   // cont-213: work-conserving FIFO deco queue (CRUS_DECO_Q=1; 0 = today's
+   // direct populate path verbatim). populate no longer runs its chunk's deco
+   // inline: it enqueues a WHOLE-CHUNK job (the full runChunk body — plan,
+   // structures, batches, apply) and drains the queue work-conservingly: the
+   // waiting populate worker POPS AND RUNS OTHER CHUNKS' jobs instead of
+   // parking (today's decoAcquire hostage park). The ctx is acquired by the
+   // EXECUTOR (decoAnyFree() probe gates the pop, so executors almost never
+   // park on the pool), released in the executor's finally; the owner never
+   // touches the ctx pool and waits on its job's done flag with 150us polls.
+   //
+   // Parity surface (deliberately narrow):
+   //  - per-chunk batch->apply atomicity preserved 1:1 (the job = the same
+   //    runChunk call on one thread with one ctx — the S1 ctx state machine
+   //    never sees a different interleaving than today);
+   //  - same threads, same pool: executors are moonrise worker threads (the
+   //    threads populate already runs on), NOT new attached lanes — the
+   //    cont-212 lane-pool REG/binding surface does not exist here;
+   //  - cross-chunk run/apply order becomes FIFO (vs today's ctx-race free-
+   //    for-all) — the cont-212 lane leg already proved the output is order-
+   //    insensitive in practice (118/118 + decoab hash green under lane
+   //    scheduling); the gates re-verify every leg.
+   //  - no native changes: decoab/goldens run single-threaded native, the
+   //    e2e region-diff/fill-hash verify the live pipeline.
+   static final int DECO_Q;
+   static {
+      int v = 0;
+      try {
+         String s = System.getenv("CRUS_DECO_Q");
+         if (s != null) {
+            v = Integer.parseInt(s.trim());
+         }
+      } catch (Throwable t) {
+         v = 0;
+      }
+      DECO_Q = Math.max(0, Math.min(1, v));
+   }
+
+   static final java.util.concurrent.ConcurrentLinkedQueue<DecoDriver.QJob> DECO_QUEUE = new java.util.concurrent.ConcurrentLinkedQueue<>();
+   static volatile boolean Q_BROKEN = false;
+
+   // One queued chunk deco. The reg/lim/cx/cz/cache snapshot mirrors exactly
+   // what today's populate passes to runChunk; done is set by the executor's
+   // finally (owner polls it).
+   private static final class QJob {
+      final DecoDriver driver;
+      final WorldGenRegion reg;
+      final LimitedRegion lim;
+      final int cx;
+      final int cz;
+      final DecoDriver.CachedDeco cache;
+      final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+      QJob(DecoDriver var1, WorldGenRegion var2, LimitedRegion var3, int var4, int var5, DecoDriver.CachedDeco var6) {
+         this.driver = var1;
+         this.reg = var2;
+         this.lim = var3;
+         this.cx = var4;
+         this.cz = var5;
+         this.cache = var6;
+      }
+   }
+
+   // Owner side: drain the FIFO until MY job is done. Work-conserving — poll
+   // the queue first (steal = run another chunk's whole deco), park 150us
+   // only when there is nothing runnable (queue empty OR no free ctx). The
+   // park is a plain timed park: the thread leaves the ctx pool alone (no
+   // decoAcquire hostage) and stays resumable by moonrise scheduling.
+   private void drainUntilDone(DecoDriver.QJob var1) {
+      long var2 = 0L;
+
+      while (!var1.done.get()) {
+         if (DECO_QUEUE.isEmpty() || !CrusstyChunkGenerator.decoAnyFree()) {
+            long var4 = System.nanoTime();
+            java.util.concurrent.locks.LockSupport.parkNanos(150000L);
+            var2 += System.nanoTime() - var4;
+            continue;
+         }
+
+         DecoDriver.QJob var6 = (DecoDriver.QJob)DECO_QUEUE.poll();
+         if (var6 == null) {
+            continue;
+         }
+
+         this.executeJob(var6);
+      }
+
+      DecoStats.Q_WAIT_NS.addAndGet(var2);
+   }
+
+   // Executor side: acquire a ctx (blocking decoAcquire, same wait class as
+   // today), run the EXISTING runChunk body verbatim on this thread, release,
+   // mark done. The REG ThreadLocal is bound/unbound around the run exactly
+   // like populate does for the direct path.
+   private void executeJob(DecoDriver.QJob var1) {
+      long var2 = DecoStats.Q_EXEC_N.incrementAndGet();
+      if ((var2 & 255L) == 0L) {
+         LOG.info("[deco-q] exec=" + var2 + " q=" + DECO_QUEUE.size() + " waitMs=" + DecoStats.Q_WAIT_NS.get() / 1000000L);
+      }
+
+      ReentrantLock[] var4 = new ReentrantLock[1];
+      long var5 = System.nanoTime();
+      long var7 = CrusstyChunkGenerator.decoAcquire(var4);
+      DecoStats.ACQ_TOTAL.addAndGet(System.nanoTime() - var5);
+      DecoStats.ACQ_CALLS.incrementAndGet();
+      if (var7 == 0L) {
+         var1.done.set(true);
+      } else {
+         try {
+            var1.driver.REG.set(var1.reg);
+            long var9 = System.nanoTime();
+            var1.driver.runChunk(var7, var1.cx, var1.cz, var1.lim, var1.cache);
+            DecoStats.recordChunk(System.nanoTime() - var9);
+            if (var1.cache != null) {
+               DECO_CACHE.put(chunkKey(var1.cx, var1.cz), var1.cache);
+            }
+         } catch (Throwable var11) {
+            LOG.warning("deco[q]: chunk " + var1.cx + "," + var1.cz + " failed: " + var11);
+         } finally {
+            var1.driver.REG.remove();
+            CrusstyChunkGenerator.decoRelease(var4);
+            var1.done.set(true);
+         }
+      }
+   }
+
    // cont-207 BDIAG: honest per-thread CPU clock (ThreadMXBean — the sandbox
    // fakes native CLOCK_THREAD_CPUTIME_ID, ThreadMXBean is verified honest).
    private static final class BatchCpuClock {
@@ -603,6 +728,30 @@ public final class DecoDriver extends BlockPopulator {
             }
 
             this.REG.set(var6);
+
+            if (DECO_Q > 0 && !Q_BROKEN) {
+               // cont-213: FIFO queue lane — enqueue the whole-chunk job and
+               // drain work-conservingly (steal other chunks' jobs while
+               // waiting). The ctx is owned by the EXECUTOR (acquired and
+               // released inside executeJob), so the owner never parks on
+               // the pool. Any failure here disables the lane for the
+               // session (Q_BROKEN) — subsequent chunks take the direct
+               // path below; this chunk's job either ran or the failure is
+               // logged.
+               try {
+                  DecoDriver.QJob varQ = new DecoDriver.QJob(this, var6, var5, var3, var4, CACHE_MODE == 1 ? new DecoDriver.CachedDeco() : null);
+                  DECO_QUEUE.add(varQ);
+                  this.drainUntilDone(varQ);
+               } catch (Throwable varQF) {
+                  Q_BROKEN = true;
+                  LOG.warning("deco[q]: queue lane failed once, disabled for session: " + varQF);
+               } finally {
+                  this.REG.remove();
+               }
+
+               return;
+            }
+
             ReentrantLock[] var29 = new ReentrantLock[1];
             // cont-175: ctx-pool wait timer (outside recordChunk — the run
             // walls never saw this; the wave-vs-calls-sum arithmetic needs it)

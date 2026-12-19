@@ -2035,3 +2035,11 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 - **Lane pool v1 (натив-сайд перекрытие волн) — механика работает (duty 99%, upcalls/cpu паритет, 118/118), НО regress на чистом каноне: 8.21 vs 7.60** (deco_tail 3364 vs 2883, batch 14.58 vs 9.56 — парк/wake-хопы дороже work-conserving desched; lanes 201 b/s ≈ воркеры 234 b/s). Код gated-off (CRUS_DECO_OFFLOAD=0 = точный канон-путь).
 - Ore-профиль (decoab OT=1): box 50% (алгоритмический пол) + cverd 23% (memo уже есть) — безопасные срезы 0.1-0.3 CPU-s = sub-noise. НЕ лендились.
 - Спека async-deco записана в targets.md (populate не ждёт деку; completion по лейну; потолок −1.0-1.5s). Позиция: 7.60, пол 4.7-5.75 при 100% упаковке (62-76% факт).
+
+## cont-213 (2026-12-19, sandbox #36) — FIFO deco-очередь ОТБРОШЕНА; WT=4 ЛЕНДИРОВАН (−0.63-0.70 ms/ch); канон 6.34-6.94
+
+- RECOVERY #36: re-clone 3135afa8; JDK bin из tar; relfast 1m09s; decoab 2c9a19c31e4506b5 + 118/118.
+- **FIFO deco-очередь (CRUS_DECO_Q, cont-213 v1) — ОТБРОШЕНО**: acq-парк устранён (2283→74ms), НО regress 8.16 vs 7.58: batch +25%, maxconc 3→2 (readiness-front замедлился), FIFO-порядок = выход чуть иной (features −55). Урок: wait→work при ctx-насыщении невозможна; handoff-схемы (lane pool cont-212 + queue cont-213) дороже десчеда. Код gated-off.
+- **WT=4 = новый канон (пин e2e+bench)**: смежные пары wt4c 3.653=6.34 vs base4 4.015=6.97; wt4b 4.008=6.96 vs base3 4.413=7.66; WT=3 6.73 / WT=5 7.05. Механика: acq→0.51ms, run −15%, END −14%, **Workers CPU 5.49→4.75 CPU-s (−13%)**, deco_tail 1854. Floor 4.12 ms/ch.
+- GC MaxGCPauseMillis=40 нейтрален (3.651=6.34); PUMP=2 на WT=4 регресс (7.54). Пространство env закрыто.
+- Позиция: 6.34-6.94 (дрейф хоста ±10%, смежные пары — валюта); пол 4.12 при 100% упаковке (65% факт). К 5.0: async-deco surgery или CPU-срез ≥0.7 CPU-s. Следующий шаг: ре-профиль на WT=4.

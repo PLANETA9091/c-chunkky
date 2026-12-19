@@ -77,7 +77,15 @@ fi
 # 12.6->0.03 ms/fill) but lengthens the LIGHT/FULL tail; the headline window
 # wall favors WT=8 (mean 20.95 vs WT2 22.02 ms/ch, box noise +/-1.3). Default
 # stays 8; WT is a documented tradeoff knob, not a lever.
-WT="${CRUS_WORKER_THREADS:-8}"
+# cont-213 REVISED verdict (4 legs, deco-dominated profile era): WT=4 is the
+# canon — desched cut lands the win the cont-179 profile could not show:
+#   wt4c 3.653s=6.34 vs base4 4.015s=6.97 (adjacent reverse pair, -0.63 ms/ch)
+#   wt4b 4.008s=6.96 vs base3 4.413s=7.66 (adjacent pair, -0.70 ms/ch)
+# mechanics: acq 2283ms->0.5ms/676 (ctx contention gone), batch run wall
+# 10.49->8.97ms (-15%), END 7088->6066ms, Workers CPU 5.49->4.75 CPU-s (-13%:
+# less scheduler/JIT churn), deco_tail 2391->1854ms. WT=3 6.73 / WT=5 7.05 —
+# 4 is the sweet spot on the 2-core box.
+WT="${CRUS_WORKER_THREADS:-4}"
 PGEN_YML=config/paper-global.yml
 [ -f "$PGEN_YML" ] && sed -i -E "s/^([[:space:]]*)worker-threads:.*$/\1worker-threads: ${WT}/" "$PGEN_YML"
 
@@ -137,6 +145,7 @@ CRUS_PACK263_FT_BATCH="${PKFT:-}" \
 CRUS_FILL263_PROF="${FP:-}" \
 CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
 CRUS_DECO_OFFLOAD="${DO:-}" \
+CRUS_DECO_Q="${DQ:-}" \
 CRUS_WALK_REGIONS="${WRG:-}" CRUS_AQ_UNI="${AQU:-}" CRUS_AQ_COLG="${AQG:-}" \
 CRUS_CVERD_UNIF="${CVU:-}" \
 CRUS_FILL_THREADS_263="${FT263:-}" \
