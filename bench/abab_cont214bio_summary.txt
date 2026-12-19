@@ -1,2 +1,12 @@
 === ABAB cont214bio: base=60d9587be32d cut=5797e899585e (2026-12-19T18:55:03Z) ===
 === leg cont214bio_base1 (18:55:03) ===
+--- cont214bio_base1 window wall: 3.988s = (3.9878907203674316)*1000/576 | waves=[TERRAIN 881ms | FEATURES 3264ms | LIGHT 0ms | FULL 3626ms]
+=== leg cont214bio_cut1 (18:59:38) ===
+--- cont214bio_cut1 window wall: 3.330s = (3.330369472503662)*1000/576 | waves=[TERRAIN 430ms | FEATURES 2730ms | LIGHT 0ms | FULL 3147ms]
+bio_served=484 bio_serve=0.757 bio_live=124
+=== leg cont214bio_base2 (19:04:12) ===
+--- cont214bio_base2 window wall: 3.646s = (3.6462652683258057)*1000/576 | waves=[TERRAIN 930ms | FEATURES 3229ms | LIGHT 0ms | FULL 3467ms]
+=== leg cont214bio_cut2 (19:08:47) ===
+--- cont214bio_cut2 window wall: 3.663s = (3.6631827354431152)*1000/576 | waves=[TERRAIN 809ms | FEATURES 3058ms | LIGHT 0ms | FULL 3259ms]
+bio_served=484 bio_serve=0.702 bio_live=124
+=== ABAB done (2026-12-19T19:13:23Z) ===
