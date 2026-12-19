@@ -24,6 +24,12 @@ sed -i 's/^rcon\.port=.*/rcon.port=25576/' server.properties
 # level-name=vanilla behind and the honest window then measures the wrong
 # (pack-less) world: ctx pool boots packs=none, waves2 logs "vanilla rect".
 sed -i 's/^level-name=.*/level-name=world/' server.properties
+# cont-212: pin the canon world config — this sandbox's boots regenerated the
+# server.properties defaults (generate-structures=true: +~1.1s of in-window
+# structure+beard work — struct place 486ms, beard 82 chunks/1919 pieces,
+# walk full=301k — vs the cont-197..211 canon false: struct=0, beard=0,
+# walk=0) and diverged the window workload from the recorded base band.
+sed -i 's/^generate-structures=.*/generate-structures=false/' server.properties
 # cont-184 noise-takeover (PARKED): the bukkit.yml generator registration +
 # shouldGenerateNoise=true DIVERGED (noise1 leg: features 24723 vs 26797 —
 # surface-before-biomeswap + beard-at-noise-status + fills 400/576). cont-186
@@ -130,6 +136,7 @@ CRUS_PACK263="${PK263:-}" \
 CRUS_PACK263_FT_BATCH="${PKFT:-}" \
 CRUS_FILL263_PROF="${FP:-}" \
 CRUS_DECO_TAIL_DIAG="${DD:-}" CRUS_DECO_LANES="${DL:-}" \
+CRUS_DECO_OFFLOAD="${DO:-}" \
 CRUS_WALK_REGIONS="${WRG:-}" CRUS_AQ_UNI="${AQU:-}" CRUS_AQ_COLG="${AQG:-}" \
 CRUS_CVERD_UNIF="${CVU:-}" \
 CRUS_FILL_THREADS_263="${FT263:-}" \

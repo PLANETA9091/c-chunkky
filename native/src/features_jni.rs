@@ -1994,6 +1994,48 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     res.ops_written as jint
 }
 
+/// cont-212: Rust-callable passthrough to the decoRunBatch export — the deco
+/// lane pool (deco_lane.rs) calls it VERBATIM on its attached threads with the
+/// global-ref'd job arrays; the submit-side Java call site passes the same
+/// arguments, so the batch body (and its parity surface) is unchanged.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn deco_run_batch_direct(
+    env: *mut jni_sys::JNIEnv,
+    ctx: jlong,
+    deco_seed: jlong,
+    paper_seed: jlong,
+    ox: jint,
+    oy: jint,
+    oz: jint,
+    max_y: jint,
+    runs: jintArray,
+    n_runs: jint,
+    start_run: jint,
+    bridge: jobject,
+    out: jintArray,
+    per_run: jintArray,
+    meta: jintArray,
+) -> jint {
+    Java_com_planeta_crussty_ChunkGenNative_decoRunBatch(
+        env,
+        std::ptr::null_mut(),
+        ctx,
+        deco_seed,
+        paper_seed,
+        ox,
+        oy,
+        oz,
+        max_y,
+        runs,
+        n_runs,
+        start_run,
+        bridge,
+        out,
+        per_run,
+        meta,
+    )
+}
+
 /// decoDecoSeed(levelSeed, originX, originZ) -> long — the vanilla chunk
 /// decoration seed `l` (computed once per chunk; every feature re-seeds from it).
 #[no_mangle]

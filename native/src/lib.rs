@@ -32,6 +32,7 @@ pub mod features_place;
 pub mod features_place_ffi;
 pub mod features_master;
 pub mod features_jni;
+pub mod deco_lane;
 pub mod features_snap;
 pub mod features_survive;
 pub mod n263;

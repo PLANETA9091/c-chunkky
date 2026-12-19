@@ -436,6 +436,38 @@ public final class DecoDriver extends BlockPopulator {
       return this.REG.get();
    }
 
+   // cont-212: native deco lane pool REG binding. The lanes run decoRunBatch
+   // on their own attached threads; every bridge method reads this.reg() = the
+   // REG ThreadLocal (cont-199 precedent: pool threads have no REG entry). The
+   // lane upcalls laneBind(region) before its batch and laneUnbind() after.
+   // One lane processes one chunk at a time (the ctx pool lock serializes each
+   // chunk's deco pipeline), so the ThreadLocal never carries two regions.
+   public void laneBind(Object region) {
+      this.REG.set((WorldGenRegion)region);
+   }
+
+   public void laneUnbind() {
+      this.REG.remove();
+   }
+
+   // cont-212: deco lane offload gate (parsed once; 0 = the direct
+   // decoRunBatch call site, today's behavior). The value must match the
+   // native CRUS_DECO_OFFLOAD lanes count (Java gates the call, native arms
+   // the pool).
+   static final int DECO_OFFLOAD;
+   static {
+      int v = 0;
+      try {
+         String s = System.getenv("CRUS_DECO_OFFLOAD");
+         if (s != null) {
+            v = Integer.parseInt(s.trim());
+         }
+      } catch (Throwable t) {
+         v = 0;
+      }
+      DECO_OFFLOAD = Math.max(0, Math.min(4, v));
+   }
+
    // cont-207 BDIAG: honest per-thread CPU clock (ThreadMXBean — the sandbox
    // fakes native CLOCK_THREAD_CPUTIME_ID, ThreadMXBean is verified honest).
    private static final class BatchCpuClock {
@@ -918,7 +950,14 @@ public final class DecoDriver extends BlockPopulator {
 
          int var25;
          try {
-            var25 = ChunkGenNative.decoRunBatch(var1, var3, -1L, var5, var6, var7, var8, var9, var10, var22, this, var11, var20, var21);
+            if (DECO_OFFLOAD > 0) {
+               // cont-212: the batch runs on a native deco lane (submit+wait
+               // fused in one JNI crossing — this thread parks on the pool
+               // condvar); the region rides along for the lane's REG binding.
+               var25 = ChunkGenNative.decoRunBatchOffload(var1, var3, -1L, var5, var6, var7, var8, var9, var10, var22, this, var11, var20, var21, this.reg());
+            } else {
+               var25 = ChunkGenNative.decoRunBatch(var1, var3, -1L, var5, var6, var7, var8, var9, var10, var22, this, var11, var20, var21);
+            }
          } catch (Throwable var43) {
             S1_BATCH_BROKEN = true;
             LOG.warning("deco: decoRunBatch unavailable, S1 lane off for this session: " + var43);

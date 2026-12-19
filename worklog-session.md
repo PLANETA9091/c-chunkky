@@ -11527,3 +11527,11 @@ CRUS_ORE_TIMING маппится в diag-гейт.
   zoom memo parity-break caught by decoab gate in 2 min (d2dda529 != 2c9a19) — revert verified.
 - Code landed: place_ore hoists (parity-gated). Code discarded: zoom_cells memo, SyncGen pumpArm.
 - Docs: targets.md §cont-211, STATUS.md, PROGRESS.json. Push: main.
+
+## cont-212 (2026-12-19, sandbox #35): RECOVERY #35 + lane pool pilot (discarded) + generate-structures pin + ore floor
+
+- Восстановление: re-clone 3d37bd5f, JDK 25 tar, cargo vendor/registry restore. УРОК: cargo config (vendor) подхватывается только от CWD — сборка из native/. 118/118, decoab 2c9a19c31e4506b5.
+- ENV-рыба: первые леги дня 8.88/8.97 (полоса 7.x). Корень — generate-structures=true при бутах (+1.1s структуры/beard/walk в окне; struct place 486ms, beard 82/1919, walk full=301k в окне vs канон 0/0/0). Пин generate-structures=false в e2e (cont-197..211 канон). После пина база 4.38s=7.60 (в полосе).
+- Lane pool v1 реализован полностью (decoRunBatchOffload: submit+wait один JNI-переход, global refs, PushLocalFrame, laneBind/laneUnbind REG-биндинг, 2 attached лейна, ticket-очередь). Парити-механика чистая (upcalls 40297, END cpu 2444 = base, 118/118). Чистый канон ABAB: base 7.60 vs lane2 8.21 = РЕГРЕСС. Разбор: десчед воркеров work-conserving; handoff (парк+wake+очередь) дороже; lanes 201 b/s ≈ воркеры 234 b/s. Отброшено, код gated-off. Спека async-deco (следующий структурный шаг) записана в targets.md.
+- Ore-профиль до пола (decoab OT=1): box 50%, cverd 23%, hm 6%, gq/build 11% — безопасных срезов 0.1-0.3 CPU-s = sub-noise. Не лендились.
+- Пуш: см. git log main.

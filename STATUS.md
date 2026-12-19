@@ -2027,3 +2027,11 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 - Позиция: канон env локально-оптимален; floor 4.62 ms/ch при 100% упаковке,
   измеренная упаковка 65-70% → 7.0-7.1. 5.0 = натив-сайд перекрытие волн (native
   deco lane pool, «большой план») или CPU-срез ≥1.2 CPU-s с конверсией >90%.
+
+## cont-212 (2026-12-19, sandbox #35) — lane pool пилот ОТБРОШЕН (regress 8.21 vs 7.60 на чистом каноне); generate-structures env-дивергенция найдена+запинена (спасло канон-полосу); ore-профиль до пола
+
+- RECOVERY #35: re-clone 3d37bd5f; JDK из tar; vendor/registry restore; **сборка только из native/ (cargo config от CWD)**; 118/118 + decoab 2c9a19c31e4506b5.
+- **ENV-РЫБА**: буты переворачивали generate-structures=false→true (+~1.1s структуры/beard/walk уезжали В окно: 8.88-8.97 вместо 7.x). Пин в e2e (sed) — база вернулась в полосу: **cont212b_base 4.38s = 7.60 ms/ch**.
+- **Lane pool v1 (натив-сайд перекрытие волн) — механика работает (duty 99%, upcalls/cpu паритет, 118/118), НО regress на чистом каноне: 8.21 vs 7.60** (deco_tail 3364 vs 2883, batch 14.58 vs 9.56 — парк/wake-хопы дороже work-conserving desched; lanes 201 b/s ≈ воркеры 234 b/s). Код gated-off (CRUS_DECO_OFFLOAD=0 = точный канон-путь).
+- Ore-профиль (decoab OT=1): box 50% (алгоритмический пол) + cverd 23% (memo уже есть) — безопасные срезы 0.1-0.3 CPU-s = sub-noise. НЕ лендились.
+- Спека async-deco записана в targets.md (populate не ждёт деку; completion по лейну; потолок −1.0-1.5s). Позиция: 7.60, пол 4.7-5.75 при 100% упаковке (62-76% факт).

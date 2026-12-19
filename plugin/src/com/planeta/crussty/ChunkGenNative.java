@@ -71,6 +71,29 @@ public final class ChunkGenNative {
       int[] var16
    );
 
+   // cont-212: lane-pool offload — same args as decoRunBatch plus the chunk's
+   // WorldGenRegion (the native lane upcalls laneBind/laneUnbind on the bridge
+   // to install its ThreadLocal REG for the batch). Returns the same protocol
+   // (opsWritten / -1 unusable / -2 panicked prefix). CRUS_DECO_OFFLOAD=0 keeps
+   // the direct decoRunBatch call site.
+   public static native int decoRunBatchOffload(
+      long var0,
+      long var2,
+      long var4,
+      int var6,
+      int var7,
+      int var8,
+      int var9,
+      int[] var10,
+      int var11,
+      int var12,
+      Object var13,
+      int[] var14,
+      int[] var15,
+      int[] var16,
+      Object var17
+   );
+
    public static native long decoDecoSeed(long var0, int var2, int var3);
 
    public static native void decoChunkBegin(long var0, int var2, int var3, int var4, long var5);

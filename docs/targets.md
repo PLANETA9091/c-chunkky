@@ -389,3 +389,57 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   с attached-JNI upcalls; оценочный потолок −1.0-1.5s); (2) CPU-срез ≥1.2 CPU-s
   с конверсией >90% (сейчас доступно ~0.3-0.5 = sub-noise). Следующий шаг:
   спека и пилот native deco lane pool.
+
+---
+
+## cont-212 (2026-12-19, sandbox #35 RECOVERY #35): lane pool пилот = ОТБРОШЕНО (handoff дороже desched) + generate-structures env-дивергенция найдена и запинена + ore-профиль до пола (cverd 23%/box 50%)
+
+- **RECOVERY #35**: рецикл снёс c-faster, JDK, vendor/, registry src. re-clone canon
+  **3d37bd5f** (cont-211 финал); JDK 25.0.5.1+2 из локального tar в tools/jdk-25.0.5.1+2;
+  cargo registry re-extract (7 крейтов из .crate-кэша); **native/.cargo/config.toml =
+  vendor-редирект — сборка ДОЛЖНА идти из native/ (cd native && cargo build), из корня
+  --manifest-path конфиг НЕ подхватывает** (cargo ищет config от CWD). relfast 22298656B,
+  **118/118 goldens**, decoab hash **2c9a19c31e4506b5** (обa пасса) — база канон.
+- **ENV-ДИВЕРГЕНЦИЯ (важно для всех будущих замеров)**: первые два лега дня дали
+  8.88/8.97 при «старых» 7.04-7.74. Корень: **server263/server.properties
+  generate-structures переворачивался false→true при бутах** (Paper перезаписывает
+  дефолты; бутовый след struct-split place=486ms, beard 82 ch/1919 pieces, walk
+  full=301k в ОКНЕ — cont-197..211 канон = false, всё это = 0). +~1.1s работы
+  уезжало В окно. **Фикс: sed-пин generate-structures=false в e2e_honest_window.sh
+  рядом с rcon.port/level-name** (защита на каждый бут). После пина база вернулась
+  в полосу. paper.jar f649771a = канон (sha из RECOVERY #27) — НЕ менялся.
+- **Lane pool пилот (натив-сайд перекрытие волн, v1) — ОТБРОШЕНО (код остаётся
+  gated-off)**: decoRunBatchOffload = submit+wait в одном JNI-переходе (global refs,
+  PushLocalFrame, laneBind/laneUnbind REG-биндинг через upcall; 2 нативных лейна
+  AttachedCurrentThreadAsDaemon; очередь Mutex+Condvar, ticket-идентификация).
+  Механика РАБОТАЕТ: 118/118, upcalls 40297 (=base 40284±шум), END cpu 2444ms
+  (=base), lane duty 99%/лейн (busy/wall), queue_peak=4, goldens+decoab не тронуты.
+  НО на чистом каноне **regress: 4.73s = 8.21 ms/ch vs база 4.38s = 7.60**
+  (bench/bench_cont212b_{base,lane2}.txt): deco_tail 3364 vs 2883, batch
+  14.58 vs 9.56ms (парк+wake-хопы), feed-темп не растёт — **десчед воркеров
+  work-conserving (CPU уходит чужим батчам), handoff-задержки дороже**; lanes
+  дренируют 201 batch/s ≈ воркеры 234/s. Потолок модели = async-статус FEATURES
+  (populate не ждёт деку вообще, чанк продвигается по завершении лейна) —
+  «большой план» (Paper status-flow пересборка), спека ниже.
+- **Ore-профиль до пола (decoab CRUS_ORE_TIMING=1, 1600 ch)**: ore total 1.48s =
+  box-итерация ~0.75s (50%, алгоритмический пол — disc-range/rowskip/битсет уже
+  есть) + cverd 0.49s (23%, memo/uniform уже есть; остаток = ov-probe + section_of
+  ~40ns/клетку × 2.07M) + hm 0.09 + bplan 0.02 + gq/build 0.16. Безопасные срезы
+  (пер-вейн overlay-счётчики по секциям) ≈ 0.1-0.3 CPU-s = sub-noise машины
+  (±10% = ±0.7 ms/ch) — подтверждён cont-211 вердикт. НЕ лендились (нет парити-
+  поверхности дешевле риска).
+- **ABAB-пары дня (bench/)**: bench_cont212_base_ab.txt 5.167s=8.97 (СТРУКТУРЫ-ON,
+  аномалия) vs bench_cont212_lane2.txt 5.116s=8.88; чистые: bench_cont212b_base.txt
+  **4.38s=7.60** (полоса машины: cont-211 7.11 ±10% ✓) vs bench_cont212b_lane2.txt
+  4.73s=8.21 (lane pool регресс). deco_tail день: 2883 (база) — лучший за день.
+- **СПЕКА async-deco (следующий большой шаг, потолок −1.0-1.5s)**: FEATURES-статус
+  отрывается от воркера: populate инжектит чанк-деку в lane pool (весь ранк: батчи
+  + apply + структуры на 1-2 лейнах, 99% duty уже доказан) и ВОЗВРАЩАЕТСЯ СРАЗУ;
+  завершение чанка триггерит продолжение статуса (weave NewChunkHolder/ChunkStep
+  completion). Требует: Paper status-flow surgery (cplug-sdk/weave), safe-гейт
+  CRUS_DECO_ASYNC, парити-гейты те же + region-diff. Риски: Paper внутренние
+  зависимости статусов, JVM-механика completion-callbacks.
+- Позиция: база 7.60 (полоса дня); floor при 100% упаковке = CPU/2 ≈ 2.7-3.3s
+  = 4.7-5.75 ms/ch; измеренная упаковка 62-76%. 5.0 = async-deco (структурный)
+  или CPU-срез ≥1.2 CPU-s с конверсией >90% (недоступен: ore до пола, остальное
+  — нативный noise/DF вне декофазы). Следующий шаг: async-deco спека → пилот.
