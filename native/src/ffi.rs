@@ -3787,12 +3787,12 @@ mod s1_batch_parity {
     /// stone-mock level closures: no snapshot sections, no heightmap handshake,
     /// no state flags (identical for both protocols)
     fn mock_closures() -> (
-        impl Fn(i32, i32, i32) -> Option<crate::features_snap::SnapSection>,
+        impl Fn(i32, i32, i32) -> Option<std::sync::Arc<crate::features_snap::SnapSection>>,
         impl Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
         impl Fn(&str) -> Option<u8>,
     ) {
         (
-            |_cx: i32, _cz: i32, _sy: i32| -> Option<crate::features_snap::SnapSection> { None },
+            |_cx: i32, _cz: i32, _sy: i32| -> Option<std::sync::Arc<crate::features_snap::SnapSection>> { None },
             |_cx: i32, _cz: i32| -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>> { None },
             |_n: &str| -> Option<u8> { None },
         )

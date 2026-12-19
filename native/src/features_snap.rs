@@ -71,11 +71,12 @@ fn uid_fp(uid_names: &[String]) -> (usize, u64) {
 
 
 /// One section: block palette (nameIdx+flags), packed raw, biome palette.
+/// cont-214c: pooled — immutable after parse (the air flag and the cell-flag
+/// table are build-once caches), shared via Arc across batches through the
+/// global SNAP_POOL. The load-epoch stamp moved OUT of the section into the
+/// SnapRegion slot (SecSlot::stamp) — a pooled section is stamped per load.
 pub struct SnapSection {
     pub sec_y: i32,
-    /// epoch at load — sections older than the current epoch are stale
-    /// (vanilla delegate features wrote through the region) and reload lazily
-    pub epoch: u64,
     pub bits: u32,
     pub names: Vec<Box<str>>,
     /// (nameIdx, flags) per palette entry
@@ -99,7 +100,9 @@ pub struct SnapSection {
     /// Feeds the ore isAdjacentToAir section-proof prune (verdict-neutral: the
     /// prune fires only when every neighbor's section PROVABLY has no air —
     /// the exact scan's answer would be false there).
-    pub air_state: std::cell::Cell<u8>,
+    /// cont-214c: AtomicU8 (was Cell) — the section is Arc-shared across
+    /// deco lanes through the pool; the flag stays build-once.
+    pub air_state: std::sync::atomic::AtomicU8,
     /// cont-201: lazily materialized per-CELL flag words ([u32; 4096], ONE
     /// unpack pass per section). The first SIGPROF composition histogram put
     /// snap_flag at 4.3% of native CPU — the per-query palette unpack (bits
@@ -118,10 +121,11 @@ impl SnapSection {
     /// true = this section holds at least one air palette entry (cached).
     #[inline]
     pub fn air_any(&self) -> bool {
-        let f = self.air_state.get();
+        use std::sync::atomic::Ordering;
+        let f = self.air_state.load(Ordering::Relaxed);
         if f == 0 {
             let any = self.pal.iter().any(|&(_, fl)| fl & flags::IS_AIR != 0);
-            self.air_state.set(if any { 2 } else { 1 });
+            self.air_state.store(if any { 2 } else { 1 }, Ordering::Relaxed);
             any
         } else {
             f == 2
@@ -132,6 +136,98 @@ impl SnapSection {
     #[inline]
     pub fn air_none(&self) -> bool {
         !self.air_any()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// cont-214c: global SNAP_POOL — cross-batch reuse of parsed sections.
+//
+// The deco batch fetches its 3x3 neighborhood sections from Java per batch
+// (~70 fetches/batch x 676 batches; each = Java palette serialization +
+// JNI crossing + native parse + 16KB flag-table build). Adjacent batches
+// share 8/9 of the neighborhood, and a section's Java state only changes
+// when an op-apply (or a delegate feature) writes into it — so the pool
+// serves the parsed section for unchanged sections and the batch only pays
+// for the diff.
+//
+// Parity protocol (the reason this is bit-safe):
+//   1. A section is immutable after parse (air flag + cell flags are
+//      build-once caches, AtomicU8/OnceLock).
+//   2. The Java op-apply loop calls decoSnapTakeTouched BEFORE applying —
+//      the native side drops the batch's written sections from the pool
+//      first; any later fetch re-serializes the mutated Java state. So a
+//      pool entry can never outlive the Java state it mirrors.
+//   3. Delegate features (vanilla writes through the region) bump the
+//      region epoch mid-batch; the driver calls decoSnapPoolClear (whole
+//      namespace flush) around delegate batches.
+//   4. Namespace = zoom seed (per world) — different worlds never share.
+// Kill-switch: CRUS_SNAP_POOL=0 restores the per-batch fetch verbatim.
+static SNAP_POOL: std::sync::Mutex<Option<SnapPoolState>> = std::sync::Mutex::new(None);
+
+struct SnapPoolState {
+    map: std::collections::HashMap<(u64, i32, i32, i32), std::sync::Arc<SnapSection>>,
+    order: std::collections::VecDeque<(u64, i32, i32, i32)>,
+}
+
+const SNAP_POOL_CAP: usize = 4096;
+
+pub fn snap_pool_enabled() -> bool {
+    use std::sync::atomic::AtomicI8;
+    use std::sync::atomic::Ordering;
+    static STATE: AtomicI8 = AtomicI8::new(-1);
+    let s = STATE.load(Ordering::Relaxed);
+    if s >= 0 {
+        return s == 1;
+    }
+    let on = std::env::var("CRUS_SNAP_POOL").as_deref() == Ok("1");
+    STATE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+    on
+}
+
+pub fn snap_pool_get(ns: u64, cx: i32, cz: i32, sy: i32) -> Option<std::sync::Arc<SnapSection>> {
+    let guard = SNAP_POOL.lock().unwrap();
+    guard.as_ref().and_then(|p| p.map.get(&(ns, cx, cz, sy))).cloned()
+}
+
+pub fn snap_pool_put(ns: u64, cx: i32, cz: i32, sy: i32, sec: std::sync::Arc<SnapSection>) {
+    let mut guard = SNAP_POOL.lock().unwrap();
+    let p = guard.get_or_insert_with(|| SnapPoolState {
+        map: std::collections::HashMap::new(),
+        order: std::collections::VecDeque::new(),
+    });
+    let key = (ns, cx, cz, sy);
+    if !p.map.contains_key(&key) {
+        p.order.push_back(key);
+    }
+    p.map.insert(key, sec);
+    if p.map.len() > SNAP_POOL_CAP {
+        let drop_n = p.map.len() / 2;
+        for _ in 0..drop_n {
+            if let Some(k) = p.order.pop_front() {
+                p.map.remove(&k);
+            }
+        }
+    }
+}
+
+pub fn snap_pool_drop_keys(ns: u64, keys: &[(i32, i32, i32)]) {
+    if keys.is_empty() {
+        return;
+    }
+    let mut guard = SNAP_POOL.lock().unwrap();
+    let Some(p) = guard.as_mut() else { return };
+    for &(cx, cz, sy) in keys {
+        if p.map.remove(&(ns, cx, cz, sy)).is_some() {
+            // keep the order queue stale-tolerant: a missed key is a no-op
+        }
+    }
+}
+
+pub fn snap_pool_clear_ns(ns: u64) {
+    let mut guard = SNAP_POOL.lock().unwrap();
+    if let Some(p) = guard.as_mut() {
+        p.map.retain(|k, _| k.0 != ns);
+        p.order.retain(|k| k.0 != ns);
     }
 }
 
@@ -161,6 +257,14 @@ pub mod flags {
         STURDY_N | STURDY_S | STURDY_E | STURDY_W | STURDY_UP | STURDY_DOWN;
 }
 
+/// cont-214c: a snap slot = the shared section + the epoch stamp it was
+/// loaded at. The stamp replaces the old per-section epoch field (the pooled
+/// section must stay immutable — the stamp lives here).
+pub struct SecSlot {
+    pub stamp: u64,
+    pub sec: std::sync::Arc<SnapSection>,
+}
+
 pub struct SnapRegion {
     pub origin_cx: i32,
     pub origin_cz: i32,
@@ -170,7 +274,7 @@ pub struct SnapRegion {
     /// directly — the snapshot cannot see those writes)
     pub epoch: std::cell::Cell<u64>,
     /// (dcx+1)*3*nsec + (dcz+1)*nsec + (sec_y - min_sec_y)
-    pub secs: Vec<Option<SnapSection>>,
+    pub secs: Vec<Option<SecSlot>>,
 }
 
 impl SnapRegion {
@@ -218,11 +322,11 @@ impl SnapRegion {
     #[inline]
     fn fresh(&self, cx: i32, cz: i32, sec_y: i32) -> Option<&SnapSection> {
         let slot = self.slot(cx, cz, sec_y)?;
-        let sec = self.secs.get(slot)?.as_ref()?;
-        if sec.epoch != self.epoch.get() {
+        let es = self.secs.get(slot)?.as_ref()?;
+        if es.stamp != self.epoch.get() {
             return None; // stale (a vanilla delegate wrote after this load)
         }
-        Some(sec)
+        Some(es.sec.as_ref())
     }
 
     /// Decode the block at (x,y,z): Some((block_name, flags)); None = the
@@ -474,7 +578,6 @@ pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
     }
     Some(SnapSection {
         sec_y,
-        epoch: 0, // stamped by ChunkLevel::ensure at load
         bits: bits as u32,
         names,
         pal,
@@ -484,7 +587,7 @@ pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
         bio_names,
         bio_pal,
         bio_raw,
-        air_state: std::cell::Cell::new(0),
+        air_state: std::sync::atomic::AtomicU8::new(0),
         cell_flags: std::sync::OnceLock::new(),
     })
 }
@@ -714,7 +817,7 @@ pub struct ChunkLevel<'a> {
     ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
     snap: &'a std::cell::RefCell<SnapRegion>,
     /// bridge fallback loader for missing sections
-    loader: &'a dyn Fn(i32, i32, i32) -> Option<SnapSection>,
+    loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
     /// WG heightmap handshake loader: (cx, cz) -> 512 i32 (WS_WG 256 +
     /// OF_WG 256, +1 semantics) — one JNI per chunk, cached by the caller
     /// (DecoCtx.chunk_hms survives the whole chunk deco)
@@ -864,7 +967,7 @@ impl<'a> ChunkLevel<'a> {
         ov: &'a std::cell::RefCell<OvMap>,
         ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
         snap: &'a std::cell::RefCell<SnapRegion>,
-        loader: &'a dyn Fn(i32, i32, i32) -> Option<SnapSection>,
+        loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
         hm_loader: &'a dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
         uid_names: &'a [String],
         zoom_seed: i64,
@@ -891,10 +994,11 @@ impl<'a> ChunkLevel<'a> {
         }
         let s = self.snap.borrow();
         let slot = s.slot(pos.x >> 4, pos.z >> 4, pos.y >> 4)?;
-        let sec = s.secs.get(slot)?.as_ref()?;
-        if sec.epoch != s.epoch.get() {
+        let es = s.secs.get(slot)?.as_ref()?;
+        if es.stamp != s.epoch.get() {
             return None; // stale — ensure() reloads, then the old chain
         }
+        let sec = es.sec.as_ref();
         let idx = ((pos.y & 15) as usize) << 8 | ((pos.z & 15) as usize) << 4 | (pos.x & 15) as usize;
         let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
         let (ni, _) = *sec.pal.get(v)?;
@@ -919,12 +1023,13 @@ impl<'a> ChunkLevel<'a> {
             let Some(slot) = s.slot(pos.x >> 4, pos.z >> 4, pos.y >> 4) else {
                 return;
             };
-            let Some(sec) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
+            let Some(es) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
                 return;
             };
-            if sec.epoch != s.epoch.get() {
+            if es.stamp != s.epoch.get() {
                 return; // stale — nothing frozen to memoize against yet
             }
+            let sec = es.sec.as_ref();
             let idx = ((pos.y & 15) as usize) << 8 | ((pos.z & 15) as usize) << 4 | (pos.x & 15) as usize;
             let Some(v) = unpack(&sec.bits, &sec.raw, idx) else {
                 return;
@@ -1243,8 +1348,8 @@ impl<'a> ChunkLevel<'a> {
             let Some(slot) = s.slot(cx, cz, sec_y) else {
                 return; // outside the 3x3 grid or section range
             };
-            match s.secs[slot].as_ref() {
-                Some(sec) if sec.epoch == s.epoch.get() => return, // fresh
+            match s.secs.get(slot).and_then(|o| o.as_ref()) {
+                Some(es) if es.stamp == s.epoch.get() => return, // fresh
                 Some(_) if self.frozen_loader => {
                     // cont-186: the section exists and the loader is a pure
                     // function of (chunk, sec_y) over FROZEN turn buffers —
@@ -1254,19 +1359,18 @@ impl<'a> ChunkLevel<'a> {
                     let e = s.epoch.get();
                     drop(s);
                     let mut sm = self.snap.borrow_mut();
-                    if let Some(sec) = sm.secs[slot].as_mut() {
-                        sec.epoch = e;
+                    if let Some(es) = sm.secs[slot].as_mut() {
+                        es.stamp = e;
                     }
                     return;
                 }
                 _ => {}
             }
         }
-        if let Some(mut loaded) = (self.loader)(cx, cz, sec_y) {
+        if let Some(loaded) = (self.loader)(cx, cz, sec_y) {
             let mut s = self.snap.borrow_mut();
             if let Some(slot) = s.slot(cx, cz, sec_y) {
-                loaded.epoch = s.epoch.get();
-                s.secs[slot] = Some(loaded);
+                s.secs[slot] = Some(SecSlot { stamp: s.epoch.get(), sec: loaded });
             }
         }
     }
@@ -1312,12 +1416,12 @@ impl<'a> ChunkLevel<'a> {
         {
             let s = self.snap.borrow();
             if let Some(slot) = s.slot(cx, cz, sec_y) {
-                if let Some(sec) = s.secs[slot].as_ref() {
-                    if sec.epoch == s.epoch.get() {
+                if let Some(es) = s.secs[slot].as_ref() {
+                    if es.stamp == s.epoch.get() {
                         let idx = ((y & 15) as usize) << 8
                             | ((z & 15) as usize) << 4
                             | (x & 15) as usize;
-                        return f(sec, idx);
+                        return f(&es.sec, idx);
                     }
                 }
             }
@@ -1326,13 +1430,13 @@ impl<'a> ChunkLevel<'a> {
         self.ensure(x, y, z);
         let s = self.snap.borrow();
         let slot = s.slot(cx, cz, sec_y)?;
-        let sec = s.secs.get(slot)?.as_ref()?;
-        if sec.epoch != s.epoch.get() {
+        let es = s.secs.get(slot)?.as_ref()?;
+        if es.stamp != s.epoch.get() {
             return None;
         }
         let idx =
             ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
-        f(sec, idx)
+        f(&es.sec, idx)
     }
 
     /// flag-only cell query (no name fetch — the old flag() decoded the
@@ -2303,10 +2407,11 @@ impl<'a> ChunkLevel<'a> {
         self.ensure(pos.x, pos.y, pos.z);
         let s = self.snap.borrow();
         let slot = s.slot(pos.x >> 4, pos.z >> 4, pos.y >> 4)?;
-        let sec = s.secs.get(slot)?.as_ref()?;
-        if sec.epoch != s.epoch.get() {
+        let es = s.secs.get(slot)?.as_ref()?;
+        if es.stamp != s.epoch.get() {
             return None;
         }
+        let sec = es.sec.as_ref();
         let idx =
             ((pos.y & 15) as usize) << 8 | ((pos.z & 15) as usize) << 4 | (pos.x & 15) as usize;
         let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
@@ -2763,10 +2868,10 @@ impl ChunkLevel<'_> {
             let Some(slot) = s.slot(px >> 4, pz >> 4, py >> 4) else {
                 return false;
             };
-            let Some(sec) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
+            let Some(es) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
                 return false;
             };
-            if sec.epoch != s.epoch.get() || !sec.air_none() {
+            if es.stamp != s.epoch.get() || !es.sec.air_none() {
                 return false;
             }
         }
@@ -2776,16 +2881,16 @@ impl ChunkLevel<'_> {
     /// slot + fresh section for pos (loads lazily through ensure, epoch-aware).
     /// The Ref keeps the snap borrow alive for the caller (classify reads the
     /// section while the cell_verdicts frame runs).
-    fn section_of(&self, x: i32, y: i32, z: i32) -> Option<(usize, std::cell::Ref<'_, SnapSection>)> {
+    fn section_of(&self, x: i32, y: i32, z: i32) -> Option<(usize, std::cell::Ref<'_, std::sync::Arc<SnapSection>>)> {
         let sec_y = y >> 4;
         let (cx, cz) = (x >> 4, z >> 4);
         {
             let s = self.snap.borrow();
             if let Some(slot) = s.slot(cx, cz, sec_y) {
-                if let Some(sec) = s.secs[slot].as_ref() {
-                    if sec.epoch == s.epoch.get() {
+                if let Some(es) = s.secs[slot].as_ref() {
+                    if es.stamp == s.epoch.get() {
                         return Some((slot, std::cell::Ref::map(s, |r| {
-                            r.secs[slot].as_ref().unwrap()
+                            &r.secs[slot].as_ref().unwrap().sec
                         })));
                     }
                 }
@@ -2798,12 +2903,12 @@ impl ChunkLevel<'_> {
             .secs
             .get(slot)?
             .as_ref()
-            .map(|sec| sec.epoch == s.epoch.get())
+            .map(|es| es.stamp == s.epoch.get())
             .unwrap_or(false);
         if !fresh {
             return None;
         }
-        Some((slot, std::cell::Ref::map(s, |r| r.secs[slot].as_ref().unwrap())))
+        Some((slot, std::cell::Ref::map(s, |r| &r.secs[slot].as_ref().unwrap().sec)))
     }
 
     /// Classify every palette entry of one section against the plan's rules.
@@ -2907,7 +3012,9 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
             }
             v
         };
-        let epoch = sec.epoch;
+        // cont-214c: the section identity = the region epoch at load — the
+        // section_of freshness check guarantees it equals the current epoch.
+        let epoch = self.snap.borrow().epoch.get();
         // cont-186: memo-first one-pass lookup (kill-switch CRUS_CVERD_MEMO=0
         // restores the legacy double scan). The memo is self-validating — the
         // pointed entry is re-checked because retain() below can shift
@@ -2940,7 +3047,7 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
                 // S_CVERDB (diag-gated) — S_CVERD lumped it with the per-cell
                 // reads, hiding whether the level-level table cache matters.
                 let t = std::time::Instant::now();
-                let built = self.classify_section(plan, slot, epoch, &sec);
+                let built = self.classify_section(plan, slot, epoch, &**sec);
                 crate::features_place::ore_prof::add_time(
                     crate::features_place::ore_prof::S_CVERDB,
                     t.elapsed().as_nanos() as u64,
@@ -3019,7 +3126,7 @@ mod tests {
         assert_eq!(sec.sec_y, 5);
         assert_eq!(sec.pal.len(), 2);
         let mut reg = SnapRegion::new(0, 0, 0, 24);
-        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(sec);
+        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(SecSlot { stamp: 0, sec: std::sync::Arc::new(sec) });
         // air at multiples of 7 (v=1 -> palette entry 1 = air)
         let (n, f) = reg.block(1, 5 * 16 + 0, 0).unwrap();
         assert_eq!(n, "minecraft:stone");
@@ -3045,7 +3152,7 @@ mod tests {
         let sec = parse_section(&build_payload()).expect("parse v1");
         assert!(sec.full.is_empty());
         let mut reg = SnapRegion::new(0, 0, 0, 24);
-        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(sec);
+        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(SecSlot { stamp: 0, sec: std::sync::Arc::new(sec) });
         assert!(reg.state_full_ref(0, 5 * 16, 0).is_none());
 
         // v2 payload = v1 + [i32 cnt][u16 len + utf8] per palette entry
@@ -3063,7 +3170,7 @@ mod tests {
         assert_eq!(sec.full.len(), 2);
         assert_eq!(sec.full[0].as_ref(), "minecraft:stone");
         let mut reg = SnapRegion::new(0, 0, 0, 24);
-        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(sec);
+        reg.secs[(1 * 3 + 1) * 24 + 5] = Some(SecSlot { stamp: 0, sec: std::sync::Arc::new(sec) });
         // cell v=1 iff idx%7==0: (0,80,0)→idx 0→v=1→air-full; (1,80,0)→idx 1→v=0→stone
         assert_eq!(reg.state_full_ref(0, 5 * 16, 0).unwrap(), "minecraft:oak_leaves[distance=7,persistent=true]");
         assert_eq!(reg.state_full_ref(1, 5 * 16, 0).unwrap(), "minecraft:stone");

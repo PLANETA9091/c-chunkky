@@ -1497,12 +1497,12 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
     let snap_range = *SNAP_RANGE_ON.get_or_init(|| {
         std::env::var("CRUS_SNAP_RANGE").as_deref() == Ok("1")
     });
-    let loader = |cx: i32, cz: i32, sec_y: i32| -> Option<crate::features_snap::SnapSection> {
+    let loader = |cx: i32, cz: i32, sec_y: i32| -> Option<std::sync::Arc<crate::features_snap::SnapSection>> {
         let t0 = prof_now();
         PROF_LOADER_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let r = if snap_range {
             let range = level_ref.snap_section_range(cx, cz, sec_y - 1, 3);
-            let mut target: Option<crate::features_snap::SnapSection> = None;
+            let mut target: Option<std::sync::Arc<crate::features_snap::SnapSection>> = None;
             if let Some(bytes) = range {
                 let mut s = snap.borrow_mut();
                 let epoch = s.epoch.get();
@@ -1523,11 +1523,12 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
                         let sy = sec.sec_y;
                         if let Some(slot) = s.slot(cx, cz, sy) {
                             if sy == sec_y {
-                                target = Some(sec);
+                                target = Some(std::sync::Arc::new(sec));
                             } else if s.secs[slot].is_none() {
-                                let mut sec2 = sec;
-                                sec2.epoch = epoch;
-                                s.secs[slot] = Some(sec2);
+                                s.secs[slot] = Some(crate::features_snap::SecSlot {
+                                    stamp: epoch,
+                                    sec: std::sync::Arc::new(sec),
+                                });
                             }
                         }
                     }
@@ -1539,7 +1540,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
             let p0 = prof_now();
             let parsed = level_ref.snap_section(cx, cz, sec_y);
             PROF_PARSE_NS.fetch_add(prof_now() - p0, std::sync::atomic::Ordering::Relaxed);
-            parsed
+            parsed.map(std::sync::Arc::new)
         };
         run_loader.set(run_loader.get() + (prof_now() - t0));
         r
@@ -1709,6 +1710,19 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // this is the JNI lane every deco run (ore included) rides. DEFAULT OFF
     // (CRUS_PROF=1); idempotent; zero parity surface.
     crate::prof::maybe_install();
+    // cont-214c self-heal: a leftover pending drop (the Java lane crashed
+    // between decoRunBatch return and decoSnapTakeTouched) means the applies
+    // may have already landed — drop the staged keys so no stale pool entry
+    // survives the divergence.
+    if crate::features_snap::snap_pool_enabled() {
+        if let Some(d0) = sessions_lock().as_ref().and_then(|m| m.get(&(ctx as i64))) {
+            if let Some(c0) = d0.deco.as_ref() {
+                if let Some((ns, keys)) = c0.pending_snap_drop.borrow_mut().take() {
+                    crate::features_snap::snap_pool_drop_keys(ns, &keys);
+                }
+            }
+        }
+    }
     // cont-203: the S1 batch lane never called decoChunkBegin (the per-run
     // path's prof tick), so the OT=1 [ore-prof] diag never printed on batched
     // legs. Tick here (prof-gated, one fetch_add per batch call).
@@ -1799,14 +1813,36 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     let zoom_seed = d.chunk_zoom_seed.get();
     let level_ref = &level;
     let run_loader: std::cell::Cell<u64> = std::cell::Cell::new(0);
-    let loader = |cx: i32, cz: i32, sec_y: i32| -> Option<crate::features_snap::SnapSection> {
+    // cont-214c: cross-batch SNAP_POOL reuse (CRUS_SNAP_POOL=1): the pool
+    // serves the parsed section when no op-apply has touched it since the
+    // last fetch (the decoSnapTakeTouched-before-apply protocol keeps pool
+    // entries from outliving the Java state they mirror).
+    let pool_on = crate::features_snap::snap_pool_enabled();
+    let pool_ns = zoom_seed as u64;
+    let loader = |cx: i32, cz: i32, sec_y: i32| -> Option<std::sync::Arc<crate::features_snap::SnapSection>> {
         let t0 = prof_now();
         PROF_LOADER_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p0 = prof_now();
-        let parsed = level_ref.snap_section(cx, cz, sec_y);
-        PROF_PARSE_NS.fetch_add(prof_now() - p0, std::sync::atomic::Ordering::Relaxed);
+        let r = if pool_on {
+            if let Some(hit) = crate::features_snap::snap_pool_get(pool_ns, cx, cz, sec_y) {
+                Some(hit)
+            } else {
+                let p0 = prof_now();
+                let parsed = level_ref.snap_section(cx, cz, sec_y);
+                PROF_PARSE_NS.fetch_add(prof_now() - p0, std::sync::atomic::Ordering::Relaxed);
+                parsed.map(|s| {
+                    let a = std::sync::Arc::new(s);
+                    crate::features_snap::snap_pool_put(pool_ns, cx, cz, sec_y, std::sync::Arc::clone(&a));
+                    a
+                })
+            }
+        } else {
+            let p0 = prof_now();
+            let parsed = level_ref.snap_section(cx, cz, sec_y);
+            PROF_PARSE_NS.fetch_add(prof_now() - p0, std::sync::atomic::Ordering::Relaxed);
+            parsed.map(std::sync::Arc::new)
+        };
         run_loader.set(run_loader.get() + (prof_now() - t0));
-        parsed
+        r
     };
     let hm_loader = |cx: i32, cz: i32| -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>> {
         if let Some(cached) = hms.borrow().get(&(cx, cz)) {
@@ -1991,6 +2027,21 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     let b_cpu1 = crate::features_master::thread_cpu_ns();
     b_tick(b_t1 - b_t0, b_t2 - b_t1, b_t3 - b_t2, b_t3 - b_t0, flush_ns, coreclock, sumdt, anom_ns,
            b_cpu1.saturating_sub(b_cpu0), res.run_cpu_ns);
+    // cont-214c: stage the batch's written sections (the ov keys — the exact
+    // sections the Java apply is about to mutate). decoSnapTakeTouched drains
+    // this BEFORE the Java apply and drops them from the SNAP_POOL, so a pool
+    // entry can never outlive the Java state it mirrors.
+    if pool_on {
+        let ns = d.chunk_zoom_seed.get() as u64;
+        let mut keys: Vec<(i32, i32, i32)> = Vec::new();
+        for &(x, y, z) in d.chunk_ov.borrow().keys() {
+            let k = (x >> 4, y >> 4, z >> 4);
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        *d.pending_snap_drop.borrow_mut() = Some((ns, keys));
+    }
     res.ops_written as jint
 }
 
@@ -2186,14 +2237,14 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
     let zoom_seed = d.chunk_zoom_seed.get();
     let level_ref = &level;
     let run_loader = std::cell::Cell::new(0u64);
-    let loader = |cx: i32, cz: i32, sec_y: i32| -> Option<crate::features_snap::SnapSection> {
+    let loader = |cx: i32, cz: i32, sec_y: i32| -> Option<std::sync::Arc<crate::features_snap::SnapSection>> {
         let t0 = prof_now();
         PROF_LOADER_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let p0 = prof_now();
         let parsed = level_ref.snap_section(cx, cz, sec_y);
         PROF_PARSE_NS.fetch_add(prof_now() - p0, std::sync::atomic::Ordering::Relaxed);
         run_loader.set(run_loader.get() + (prof_now() - t0));
-        parsed
+        parsed.map(std::sync::Arc::new)
     };
     let hm_loader = |cx: i32, cz: i32| -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>> {
         if let Some(cached) = hms.borrow().get(&(cx, cz)) {
@@ -2431,7 +2482,66 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoDelega
         d.chunk_ov_cols.borrow_mut().clear();
         d.chunk_snap.borrow().bump_epoch();
         d.chunk_hms.borrow_mut().clear();
+        // cont-214c: the delegate wrote sections through the region directly —
+        // flush the whole pool namespace (rare: 1 batch/window).
+        if crate::features_snap::snap_pool_enabled() {
+            crate::features_snap::snap_pool_clear_ns(d.chunk_zoom_seed.get() as u64);
+        }
     }
+}
+
+/// decoSnapTakeTouched(ctx) -> int — the Java op-apply path drains the
+/// pending written-section set (staged by decoRunBatch) and drops those
+/// entries from the SNAP_POOL. MUST be called BEFORE applying the batch's
+/// ops: the pool entry for a section must never outlive the Java state it
+/// mirrors. Returns the dropped-key count, -1 on unknown ctx.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSnapTakeTouched(
+    _env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    ctx: jlong,
+) -> jint {
+    if !crate::features_snap::snap_pool_enabled() {
+        return 0;
+    }
+    let guard = sessions_lock();
+    let Some(d) = guard
+        .as_ref()
+        .and_then(|m| m.get(&(ctx as i64)))
+        .and_then(|c| c.deco.as_ref())
+    else {
+        return -1;
+    };
+    let Some((ns, keys)) = d.pending_snap_drop.borrow_mut().take() else {
+        return 0;
+    };
+    let n = keys.len() as jint;
+    crate::features_snap::snap_pool_drop_keys(ns, &keys);
+    n
+}
+
+/// decoSnapPoolClear(ctx) — flush the whole SNAP_POOL namespace (world) —
+/// the safety hammer for paths whose region writes the pool cannot track
+/// (vanilla delegate features). Cheap: the next fetches re-serialize.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSnapPoolClear(
+    _env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+    ctx: jlong,
+) -> jint {
+    if !crate::features_snap::snap_pool_enabled() {
+        return 0;
+    }
+    let guard = sessions_lock();
+    let Some(d) = guard
+        .as_ref()
+        .and_then(|m| m.get(&(ctx as i64)))
+        .and_then(|c| c.deco.as_ref())
+    else {
+        return -1;
+    };
+    crate::features_snap::snap_pool_clear_ns(d.chunk_zoom_seed.get() as u64);
+    0
 }
 
 /// decoSetFlags(ctx, byte[] flags) — the decoStates handshake tail: one flag

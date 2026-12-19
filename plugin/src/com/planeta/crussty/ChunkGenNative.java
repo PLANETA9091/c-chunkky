@@ -102,6 +102,13 @@ public final class ChunkGenNative {
 
    public static native void decoDelegateMark(long var0);
 
+   // cont-214c: SNAP_POOL (CRUS_SNAP_POOL=1) — drain the batch's written
+   // sections from the pool (MUST run before the op apply) / flush the whole
+   // namespace (delegate or fallback safety hammer).
+   public static native int decoSnapTakeTouched(long var0);
+
+   public static native int decoSnapPoolClear(long var0);
+
    public static native void decoSetFlags(long var0, byte[] var2);
 
    public static native void decoBiomeFeaturesFull(long var0, String[] var2, String[] var3);

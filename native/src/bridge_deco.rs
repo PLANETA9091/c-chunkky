@@ -1405,7 +1405,7 @@ impl BridgeDeco {
         let min_sec = min_y >> 4;
         let loader_keys: std::cell::RefCell<std::collections::HashSet<(i32, i32, i32)>> =
             Default::default();
-        let loader = |lx: i32, lz: i32, sec_y: i32| -> Option<SnapSection> {
+        let loader = |lx: i32, lz: i32, sec_y: i32| -> Option<std::sync::Arc<SnapSection>> {
             let t_load = std::time::Instant::now();
             loader_keys.borrow_mut().insert((lx, lz, sec_y));
             self.diag_loader_calls
@@ -1439,7 +1439,7 @@ impl BridgeDeco {
                 t_load.elapsed().as_micros() as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            Some(sec)
+            Some(std::sync::Arc::new(sec))
         };
         let st_flags = |name: &str| -> Option<u8> {
             block_flags(name).map(|f| (f & F::IS_AIR != 0) as u8 | (((f & F::BLOCKS_MOTION != 0) as u8) << 1))
@@ -1994,7 +1994,6 @@ pub fn build_snap_section(
     };
     SnapSection {
         sec_y,
-        epoch: 0,
         bits,
         names,
         pal,
@@ -2004,7 +2003,7 @@ pub fn build_snap_section(
         bio_names: biome_names.iter().map(|s| s.as_str().into()).collect(),
         bio_pal,
         bio_raw,
-        air_state: std::cell::Cell::new(0),
+        air_state: std::sync::atomic::AtomicU8::new(0),
         cell_flags: std::sync::OnceLock::new(),
     }
 }

@@ -5327,7 +5327,6 @@ mod tests {
         }
         crate::features_snap::SnapSection {
             sec_y,
-            epoch: 0,
             bits,
             names,
             pal,
@@ -5337,7 +5336,7 @@ mod tests {
             bio_names: vec!["minecraft:plains".into()],
             bio_pal: vec![0],
             bio_raw: vec![],
-            air_state: std::cell::Cell::new(0),
+            air_state: std::sync::atomic::AtomicU8::new(0),
             cell_flags: std::sync::OnceLock::new(),
         }
     }
@@ -5367,11 +5366,15 @@ mod tests {
         inner: &'a SnapMock,
         env: &'a H7Env,
     ) -> crate::features_snap::ChunkLevel<'a> {
-        fn loader(cx: i32, cz: i32, sec_y: i32) -> Option<crate::features_snap::SnapSection> {
+        fn loader(
+            cx: i32,
+            cz: i32,
+            sec_y: i32,
+        ) -> Option<std::sync::Arc<crate::features_snap::SnapSection>> {
             if !(-1..=1).contains(&cx) || !(-1..=1).contains(&cz) {
                 return None;
             }
-            Some(h7_section(sec_y))
+            Some(std::sync::Arc::new(h7_section(sec_y)))
         }
         fn hm_loader(
             _: i32,

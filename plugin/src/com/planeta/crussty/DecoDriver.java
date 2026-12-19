@@ -103,6 +103,10 @@ public final class DecoDriver extends BlockPopulator {
    };
    private static final Direction[] DIRS = new Direction[6];
    private static final Axis[] AXES = new Axis[]{Axis.X, Axis.Y, Axis.Z};
+   // cont-214c: native SNAP_POOL gate (CRUS_SNAP_POOL=1) — the cross-batch
+   // parsed-section reuse. The take/clear hooks below are no-ops unless the
+   // gate is on (the native side re-checks; this flag just skips the JNI).
+   private static final boolean SNAP_POOL_ON = "1".equals(System.getenv("CRUS_SNAP_POOL"));
    private static final Logger LOG;
    private static final ThreadLocal<int[]> OPS_BUF;
    private static final ThreadLocal<int[]> DROP_BUF;
@@ -1119,6 +1123,13 @@ public final class DecoDriver extends BlockPopulator {
          int var29 = var21[1];
          int var30 = var21[2];
          if (var25 != -1 && var28 >= 0 && var28 <= var10 - var22 && var30 >= 0) {
+            // cont-214c: drop the batch's written sections from the native
+            // SNAP_POOL BEFORE the ops apply (the pool entry for a section
+            // must never outlive the Java state it mirrors). No-op unless
+            // CRUS_SNAP_POOL=1 (the native side double-checks the gate).
+            if (SNAP_POOL_ON) {
+               ChunkGenNative.decoSnapTakeTouched(var1);
+            }
             var16 += var26;
             DecoStats.S1_BATCHES.incrementAndGet();
             DecoStats.S1_BATCH_RUNS.addAndGet(var28);
@@ -1187,6 +1198,11 @@ public final class DecoDriver extends BlockPopulator {
             var22 += var28;
             if (var29 == 1) {
                long var44 = System.nanoTime();
+               if (SNAP_POOL_ON) {
+                  // cont-214c: the delegate writes sections through the region
+                  // directly — flush the whole pool namespace.
+                  ChunkGenNative.decoSnapPoolClear(var1);
+               }
                int var45 = var9[var22 * 2];
                int var46 = var9[var22 * 2 + 1];
                recordDeleg(var14, PLAN[var45][var46], var45, var46);
@@ -1205,6 +1221,13 @@ public final class DecoDriver extends BlockPopulator {
                continue;
             }
 
+            if (SNAP_POOL_ON) {
+               // cont-214c: the per-feature fallback re-runs fetches against
+               // its own loader — drop the staged keys and flush the pool so
+               // no batch-path entry can go stale under the fallback applies.
+               ChunkGenNative.decoSnapTakeTouched(var1);
+               ChunkGenNative.decoSnapPoolClear(var1);
+            }
             LOG.warning("deco: S1 batch stall (done=" + var28 + " kind=" + var29 + ") — per-feature fallback at run " + var22);
             break;
          }

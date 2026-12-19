@@ -1,0 +1,58 @@
+=== bench leg cont214_pump2 (2026-12-19T19:43:36Z) ===
+--- SAVE=1: in-leg chunk saves deferred to the post-stats flush (armed post-boot) ---
+--- boot Done=1 after 18s ---
+--- drained after 6 polls (count=1017 stable=6) ---
+--- prewarm rect +ring1 (direct driver, idle span) ---
+
+--- prewarm queue drained STABLE after 12 polls ---
+--- prewarm cache=676 >= 676 after 1 polls ---
+
+--- JIT settle 10s (C2 backlog drain) ---
+--- early cover-stage for the measured rect ---
+
+--- staging dispatched after 1 polls ---
+--- staging settle after 16 polls (count=1225 stable=14) ---
+--- staging pyramid drain: 120s (chunk_count plateaued at 1225; staged terrain ring has no count signal) ---
+--- pyramid drain done (count=1225) ---
+--- C2 drain: idle=1 after 1 polls (cpu 0.000 -> 0.000) ---
+--- window-6: crussyncwaves2 arm (parallel ticket waves) ---
+window wall: 3.354s = (3.354416608810425)*1000/576 ms/ch over 576 chunks
+--- window arm metric: wall=3250ms per-chunk=5.64ms waves=[TERRAIN 759ms | FEATURES 2928ms | LIGHT 0ms | FULL 3174ms] (wall/144 = FULL-chain e2e) ---
+--- cpu delta over window wall=3.35s ---
+ Server(main): CPU  0.210s (  6.3% of wall)
+   WorkerMain: CPU  0.000s (  0.0% of wall)
+   CompilerC2: CPU  0.000s (  0.0% of wall)
+   CompilerC1: CPU  0.050s (  1.5% of wall)
+ Workers(all): CPU  4.360s (130.0% of wall)
+--- stats (window armed) ---
+--- window-3 syncgen timed pass: wall=3250ms per-chunk=5.64ms waves=[TERRAIN 759ms | FEATURES 2928ms | LIGHT 0ms | FULL 3174ms] (wall/144 = FULL-chain e2e) ---
+[CrusstyGen] [cpu] Intel(R) Xeon(R) Processor cores=2 avx2=true avx512f=true | [carver-phases] n=0 acq=0.00 pack=0.00 carve=0.00 ops=0.00 apply=0.00 (ms/ch) opsApplied=0 declined=0 applyFailed=0 fuse=true | [CrusstyGen] native noise stage: chunks=576  mean=25.6us  min=7.5us  p50=18.3us  p99=92.7us  max=695.0us  [native=0.00ms nat_p50=0.00ms layout=0.01ms beard=0.00ms marks=0.00ms]  [lay setup=0.00 sec=0.01 hmap=0.00 verify=0.00 | uni=0.00/0.0 lin=0.00/0.0 glob=0.00/0.0 pb=0.00/0.00]  [sections filled=0 mixed=4898 air=8926 v1fallback=0 bulk=ok]  swapfail=null  marks_seen=0 marks_landed=0 bridge_no_chunk=0 bridge_err=0 beard_chunks=0 beard_pieces=0 [biome_fill=1.58ms n=1973 cpu=0.40ms] | [CrusstyGen] honest window: window[3000..3023,3000..3023] inside=576 span=721.35ms ramp=449ms e2e=1.25ms/chunk gen=0.03 native=0.00 layout=0.01 beard=0.00 marks=0.00 carver=0.00 busy=0.0ms/chunk cover=2.0% maxconc=2 margin_fills=0 margin_fill_cpu=0.0ms/ch fill_skip=0 deco_inside=576 deco_tail=2110ms e2e_deco=4.91 direct[hit=676 live=1125 served=1801 cache=0] | [CrusstyGen] native deco stage: native deco stage: chunks=676  mean=12569.5us  min=1533.8us  p50=9272.8us  p99=55022.7us  max=102029.5us  [plan=0.48ms struct=0.01ms run=9.57ms apply=1.46ms deleg=0.00ms]  ops=1481657 features=38424 delegate=0 skip=0  upcalls=40249 (h=0 stateis=0 fluidis=0 isair=0 survive=9453 other=30796 bioft=30796) freeze=0.00ms/0 batch=0us acq=0.56ms/676 snap-sec=47263/386.40ms blocks=0 snap-hm=6084 planbio=64.19ms ucw[tag=0.00ms solid=0.04ms surv=14.24ms biome=56.54ms flagq=0.79ms name=0.00ms] batch=676/38424 | [deco-q] exec=0 wait=0.00ms | [struct-split] starts=0.00ms place=0.00ms [gate=3.03ms setup=0.00ms pre=0.00ms/0 catch=0.00ms loop=0.00ms func=0.00ms iters=0 startCalls=0] | [struct-abort] n=0 wall=0.00ms ff=0 mism=0 | [run-top] minecraft:ore_tuff=626.72ms(676) terralith:canyon/cliff/grass_upper=591.37ms(676) minecraft:ore_dirt=457.48ms(676) minecraft:ore_gravel=403.39ms(676) terralith:forest/vanilla/trees=353.86ms(78) terralith:canyon/cliff/grass_lower=294.99ms(676) minecraft:ore_iron_upper=209.41ms(676) minecraft:ore_coal_lower=208.71ms(676) terralith:plains/patch_grass=188.51ms(676) minecraft:monster_room_deep=177.99ms(676) minecraft:spring_water=170.01ms(676) minecraft:ore_diamond_buried=167.60ms(676) | [batch-kind] END=6467.3ms/676/38424/cpu=2468.4ms | [CrusstyGen] fill263 prof: fills=0 interp_cell=0.000ms interp_fill=0.000ms | stage[terrain=0.000 surface=0.000 hood=0.000 hood_compute=0.000 ncomp=0 park=0.000 bio_served=484 bio_serve=2.422 bio_live=65 bio_live_t=0.025] surf_aux=0.000 surf_walk=0.000 terr_sample=0.000 terr_walk=0.000 terr_setup=0.000 terr_prefill=0.000 walk[barrier=0.000ms n=0 full=0 early=0 stone=0 skip=0 lava=0 umh=0] cc[hits=1526369 miss=9504756 box=4495 thin_hit=0 thin_miss=0] nf[2d=0.000ms n=0 3d=0.000ms n=0 fb=0 shift=0.000 n=0 shiftB=0.000 n=0 blend=0.000 n=0 perlin=0.000ms pts=0 lay=0] | [CrusstyGen] jni_prof[fills=0 wall=0.00ms slice=0.00 cellfill=0.00 material=0.00 select=0.00 par_planes=0.00 par_strips=0.00 colh=0 colm=0 lanes=8 row4=0.00ms taken=0/0 fb=0 tskip=0] fbwhy[beard=0 bh=0 unc=0 ns=0 mix=0 wol=0 mm0=0] pack[676ch wall=0.64ms fail=0] | [CrusstyGen] [lightdivert diverted=1352 skipped_status=0 fail=0 first_status=minecraft:terrain] | [CrusstyGen] [cover-stage stage=2 reset]
+
+
+--- bench probe: tps / entities / tick ---
+§6TPS from last 1m, 5m, 15m: §a20.0§r, §a20.0§r, §a20.0
+
+§cUsage: /paper [debug | mobcaps | playermobcaps | version | dumpitem | chunkinfo | fixlight | reload | dumplisteners | syncloadinfo | holderinfo | heap | entity | dumpplugins]
+
+Incorrect argument for command
+tick status<--[HERE]
+§cPlease specify the key of a world
+§cTo do so without a filter, specify '*' as the filter
+§cUsage: /paper entity list [filter] [world]
+
+[CrusstyGen] [cpu] Intel(R) Xeon(R) Processor cores=2 avx2=true avx512f=true | [carver-phases] n=0 acq=0.00 pack=0.00 carve=0.00 ops=0.00 apply=0.00 (ms/ch) opsApplied=0 declined=0 applyFailed=0 fuse=true | [CrusstyGen] native noise stage: chunks=576  mean=25.6us  min=7.5us  p50=18.3us  p99=92.7us  max=695.0us  [native=0.00ms nat_p50=0.00ms layout=0.01ms beard=0.00ms marks=0.00ms]  [lay setup=0.00 sec=0.01 hmap=0.00 verify=0.00 | uni=0.00/0.0 lin=0.00/0.0 glob=0.00/0.0 pb=0.00/0.00]  [sections filled=0 mixed=4898 air=8926 v1fallback=0 bulk=ok]  swapfail=null  marks_seen=0 marks_landed=0 bridge_no_chunk=0 bridge_err=0 beard_chunks=0 beard_pieces=0 [biome_fill=1.58ms n=1973 cpu=0.40ms] | [CrusstyGen] honest window: window[3000..3023,3000..3023] inside=576 span=721.35ms ramp=449ms e2e=1.25ms/chunk gen=0.03 native=0.00 layout=0.01 beard=0.00 marks=0.00 carver=0.00 busy=0.0ms/chunk cover=2.0% maxconc=2 margin_fills=0 margin_fill_cpu=0.0ms/ch fill_skip=0 deco_inside=576 deco_tail=2110ms e2e_deco=4.91 direct[hit=676 live=1125 served=1801 cache=0] | [CrusstyGen] native deco stage: native deco stage: chunks=676  mean=12569.5us  min=1533.8us  p50=9272.8us  p99=55022.7us  max=102029.5us  [plan=0.48ms struct=0.01ms run=9.57ms apply=1.46ms deleg=0.00ms]  ops=1481657 features=38424 delegate=0 skip=0  upcalls=40249 (h=0 stateis=0 fluidis=0 isair=0 survive=9453 other=30796 bioft=30796) freeze=0.00ms/0 batch=0us acq=0.56ms/676 snap-sec=47263/386.40ms blocks=0 snap-hm=6084 planbio=64.19ms ucw[tag=0.00ms solid=0.04ms surv=14.24ms biome=56.54ms flagq=0.79ms name=0.00ms] batch=676/38424 | [deco-q] exec=0 wait=0.00ms | [struct-split] starts=0.00ms place=0.00ms [gate=3.03ms setup=0.00ms pre=0.00ms/0 catch=0.00ms loop=0.00ms func=0.00ms iters=0 startCalls=0] | [struct-abort] n=0 wall=0.00ms ff=0 mism=0 | [run-top] minecraft:ore_tuff=626.72ms(676) terralith:canyon/cliff/grass_upper=591.37ms(676) minecraft:ore_dirt=457.48ms(676) minecraft:ore_gravel=403.39ms(676) terralith:forest/vanilla/trees=353.86ms(78) terralith:canyon/cliff/grass_lower=294.99ms(676) minecraft:ore_iron_upper=209.41ms(676) minecraft:ore_coal_lower=208.71ms(676) terralith:plains/patch_grass=188.51ms(676) minecraft:monster_room_deep=177.99ms(676) minecraft:spring_water=170.01ms(676) minecraft:ore_diamond_buried=167.60ms(676) | [batch-kind] END=6467.3ms/676/38424/cpu=2468.4ms | [CrusstyGen] fill263 prof: fills=0 interp_cell=0.000ms interp_fill=0.000ms | stage[terrain=0.000 surface=0.000 hood=0.000 hood_compute=0.000 ncomp=0 park=0.000 bio_served=484 bio_serve=2.422 bio_live=65 bio_live_t=0.025] surf_aux=0.000 surf_walk=0.000 terr_sample=0.000 terr_walk=0.000 terr_setup=0.000 terr_prefill=0.000 walk[barrier=0.000ms n=0 full=0 early=0 stone=0 skip=0 lava=0 umh=0] cc[hits=1526369 miss=9504756 box=4495 thin_hit=0 thin_miss=0] nf[2d=0.000ms n=0 3d=0.000ms n=0 fb=0 shift=0.000 n=0 shiftB=0.000 n=0 blend=0.000 n=0 perlin=0.000ms pts=0 lay=0] | [CrusstyGen] jni_prof[fills=0 wall=0.00ms slice=0.00 cellfill=0.00 material=0.00 select=0.00 par_planes=0.00 par_strips=0.00 colh=0 colm=0 lanes=8 row4=0.00ms taken=0/0 fb=0 tskip=0] fbwhy[beard=0 bh=0 unc=0 ns=0 mix=0 wol=0 mm0=0] pack[676ch wall=0.64ms fail=0] | [CrusstyGen] [lightdivert diverted=1352 skipped_status=0 fail=0 first_status=minecraft:terrain] | [CrusstyGen] [cover-stage stage=2 reset]
+
+--- post-stats save-all flush: 1.57s ---
+--- AOT create-child never appeared (no training leg or single-phase) ---
+--- cycle complete ---
+=== headline cont214_pump2 ===
+--- window-6: crussyncwaves2 arm (parallel ticket waves) ---
+window wall: 3.354s = (3.354416608810425)*1000/576 ms/ch over 576 chunks
+--- cpu delta over window wall=3.35s ---
+ Server(main): CPU  0.210s (  6.3% of wall)
+   CompilerC2: CPU  0.000s (  0.0% of wall)
+ Workers(all): CPU  4.360s (130.0% of wall)
+--- bench probe: tps / entities / tick ---
+§cUsage: /paper [debug | mobcaps | playermobcaps | version | dumpitem | chunkinfo | fixlight | reload | dumplisteners | syncloadinfo | holderinfo | heap | entity | dumpplugins]
+tick status<--[HERE]
+§cUsage: /paper entity list [filter] [world]

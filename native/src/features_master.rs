@@ -75,6 +75,13 @@ pub struct DecoCtx {
     /// decoRunBatch call drains them first. Empty outside a batch sequence;
     /// cleared by decoChunkBegin (a carry never outlives its chunk).
     pub batch_carry: std::cell::RefCell<Vec<DecoOp>>,
+    /// cont-214c: the sections this batch's ops are about to mutate (the ov
+    /// keys at batch end), staged for decoSnapTakeTouched — the Java apply
+    /// path drains it BEFORE applying so the SNAP_POOL entries drop strictly
+    /// before the Java sections diverge from them. (ns = zoom seed, keys =
+    /// (cx, sec_y, cz) in the loader's argument order.)
+    pub pending_snap_drop:
+        std::cell::RefCell<Option<(u64, Vec<(i32, i32, i32)>)>>,
 }
 
 impl DecoCtx {
@@ -329,6 +336,7 @@ pub fn build_deco_ctx_src(
         chunk_hms: std::cell::RefCell::new(Default::default()),
         chunk_zoom_seed: std::cell::Cell::new(0),
         batch_carry: std::cell::RefCell::new(Vec::new()),
+        pending_snap_drop: std::cell::RefCell::new(None),
     })
 }
 
