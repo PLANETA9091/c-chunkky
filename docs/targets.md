@@ -843,3 +843,8 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   bench/wchan_window.txt; scripts/{schedstat_probe.sh,wchan_sampler.sh,
   wchan_probe.sh,parity_pair_217.sh}; AB-артефакты /home/z/my-project/so217_{base,cut}/
   (НЕ в /tmp — урок cont-210); pair-снапшоты /home/z/my-project/pair217/.
+
+- **DL=1 diag — inconclusive/aborted**: CRUS_DECO_LANES=1 не капнул maxconc
+  (=2, ctx-pool XPOOL=4 остался доминирующим); лег 3.282 = канон-полоса —
+  одновременно контроль, что DL-override-патч bench_targets.sh не сместил
+  канон (DL="${DL:-4}", дефолт 4 нетронут).
