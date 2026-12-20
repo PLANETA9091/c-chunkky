@@ -3774,7 +3774,7 @@ mod s1_batch_parity {
             let mut h = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
             // deterministic digest: count + order-independent hash of entries
             let mut hasher = h.build_hasher();
-            let mut entries: Vec<(&(i32, i32, i32), &String)> = ov.iter().collect();
+            let mut entries: Vec<(&(i32, i32, i32), &std::sync::Arc<str>)> = ov.iter().collect();
             entries.sort_by_cached_key(|(k, _)| **k);
             for (k, v) in &entries {
                 k.hash(&mut hasher);
