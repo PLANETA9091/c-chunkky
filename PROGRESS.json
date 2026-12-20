@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "cont-214 (2026-12-19, sandbox #37): phase attribution probes (PHC phase-cpu: P0 0.93/P1 3.09/P2 0.40 CPU-s, packing 68%) + AP phase legs + fillBiomes grid-serve LANDED (BIO_GRIDS global legacy cache, fillBiomes had NO lookup and computed 2026 grids live = 1.16 CPU-s of the TERRAIN wave; ABAB mean -0.32s = 6.34 -> 5.78-6.38 band; TERRAIN wave 881->430ms; kill-switch CRUS_BIO_SERVE=0) + SNAP_POOL cross-batch section reuse built+verified (CRUS_SNAP_POOL_VERIFY: match=23885 mism=0 drops=34510 after the key-order bugfix the verify mode caught) but WALL-NEUTRAL (ABAB off 3.512 vs on 3.504 = noise; snap-sec -23%, snap wall -150ms) -> kept gated-off + WR=1 op-stream parity instrument PROVEN INVALID (two pool-off boots diverge 7908504 vs 7927831 bytes = boot chunk-order nondeterminism; the authoritative online equivalence gate = the verify mode) + PUMP=2 re-test neutral on cache-serve canon. Position: canon WT=4+AOT+grid-serve = 5.78-6.38 ms/ch (day -16% from 7.04); floor 3.6-3.8 at 100% packing; 3.0 needs CPU <=3.46 AND packing >=97% - no safe surface (ore at measured floor 1.23 CPU-s, native profile flat, drain desched-bound 68% packing, all handoff levers refuted cont-207..214).",
+ "updated": "cont-215 (2026-12-20, sandbox #38): RECOVERY #38 (re-clone a92e1dca, paper.jar f649771a via fill v3, gen5.aot persistent) + fresh canon base 3.370s=5.85 ms/ch (cont-214 band confirmed) + AP P1 phase profile (ore 18.8/veg 18.7/starlight 12.1/scheduler 10.0/jni 6.0/biomes 5.4 - FLAT, no whale; Workers+Server 4.54 CPU-s -> CPU/2 = 3.94 ms/ch ceiling at 100% packing) + snap_flag uniform/air-proof fast paths LANDED (pal.len()==1 -> one word; IS_AIR&&air_none -> false without the 4096-cell build; OnceLock cluster 5.3%->0% in re-profile; goldens 432 OK + decoab 2c9a19c31e4506b5 both legs) + overlay value interning LANDED (OvVal=Arc<str>, OV_INTERN RwLock pool, write=refcount bump, chunk-begin clear=refcount drops; read API unchanged; features_deco OverlayLevel moved to the same OvMap) + ABAB pairs: cont215_ab (base 3.518 vs cut 3.469 mean = -0.085 ms/ch noise, CPU -0.145 CPU-s) + cont215_s2 (base 3.376 vs cut 3.3615 = tie, CPU -0.075 CPU-s 2/2 pairs) -> stack -0.15-0.22 CPU-s, WALL-NEUTRAL (desched drain absorbs CPU cuts - third repetition of the cont-214 lesson). Position: canon 5.80-5.89 ms/ch (day band 3.34-3.39); 3.0 ms/ch is BELOW the physics floor (CPU <=3.46 AND packing >=97%; CPU/2 = 3.77-3.94 ms/ch at 100% packing, measured packing 67-69%); reachable bound ~4.9-5.2 at CPU ~3.9-4.1 with no safe surface deeper (ore/veg = algorithmic floor; starlight/scheduler = Paper surgery negative EV). Rejected: SIMD ore boxw (f64 rounding parity risk), overlay sid API refactor, freeze hasher (0.03 CPU-s sub-noise), chunk-clear semantics change.",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -669,6 +669,32 @@
     "burst_A9_wt2": 14.38,
     "final": 15.54,
     "range": "14.38-15.54"
+   }
+  },
+  {
+   "cont": "215",
+   "date": "2026-12-20",
+   "directive": "постарайся к 3мс на чанк (user; earlier: native wave overlap + ore-CPU cut + per-run wait)",
+   "headline": "RECOVERY #38 + fresh-canon phase attribution + snap_flag fast paths + overlay interning LANDED: -0.15-0.22 CPU-s, wall-neutral; 3.0 proven below CPU/2 physics floor (3.94 at 100% packing)",
+   "honesty": "ABAB pairs raw in bench/bench_cont215_ab_*.txt + bench_cont215_s2_*.txt; gates goldens 432 OK + decoab 2c9a19c31e4506b5 on every leg; wall pairs 1:1 = noise, CPU direction consistent 3/4 legs",
+   "changes": [
+    "features_snap.rs snap_flag: pal.len()==1 uniform fast path + mask==IS_AIR && air_none() proof path (cell_flags 4096-unpack build skipped for air/single-palette sections; 8926 air sections/window)",
+    "features_snap.rs + features_deco.rs: OvVal=Arc<str> interned via OV_INTERN (RwLock pool, bounded by the finite registry state set); write path = refcount bump, chunk-begin clear = refcount drops; read API returns String at the boundary",
+    "OverlayLevel (legacy/tests) moved onto the same OvMap (SipHash -> OvHasher)",
+    "protocol: targets.md cont-215 + cont-215b, STATUS.md, worklog"
+   ],
+   "rejected": [
+    "SIMD ore boxw (f64 rounding parity risk on the exact dz test)",
+    "overlay String->sid API refactor (read-path blast radius)",
+    "freeze verdict hasher (0.03 CPU-s sub-noise)",
+    "chunk-ov clear semantics (mandatory freshness per-run)"
+   ],
+   "position": {
+    "canon_ms_ch": "5.80-5.89",
+    "cpu_s": "4.31-4.39",
+    "packing_pct": 68,
+    "floor_100pct_ms_ch": "3.77-3.94",
+    "target_3_0": "unreachable: needs CPU<=3.46 AND packing>=97%; reachable bound ~4.9-5.2 at CPU ~3.9-4.1"
    }
   }
  ],

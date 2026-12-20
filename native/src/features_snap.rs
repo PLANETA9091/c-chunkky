@@ -745,8 +745,46 @@ pub type CoordMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasher
 /// state-flags memo (String-keyed SipHash + shared Mutex per query killed).
 pub type StrMap<V> = std::collections::HashMap<Box<str>, V, std::hash::BuildHasherDefault<StrHasher>>;
 
-/// cont-116: OvMap with the fast coordinate hasher.
-pub type OvMap = std::collections::HashMap<(i32, i32, i32), String, std::hash::BuildHasherDefault<OvHasher>>;
+/// cont-215: process-wide state-string intern pool for overlay values.
+/// The deco op stream writes ~1.5M overlay entries/window; every value
+/// string comes from the finite registry/cfg state set, so the pool is
+/// bounded (hundreds of unique states). The overlay map stores Rc<str>
+/// clones (refcount bump — no alloc/free per write, and the chunk-begin
+/// clear() drops refcounts only; the string mass lives once in the pool).
+/// Same string contents by construction — read-only semantics untouched.
+static OV_INTERN: std::sync::RwLock<
+    Option<std::collections::HashMap<Box<str>, std::sync::Arc<str>, std::hash::BuildHasherDefault<OvHasher>>>,
+> = std::sync::RwLock::new(None);
+
+/// intern a state string -> shared Arc (allocs only on the first sight of
+/// the exact string; races may briefly produce duplicate Arc instances with
+/// identical contents — read-side equivalence is by content, so no diverge).
+/// Arc (not Rc): the overlay/ctx travels across deco lanes — values must be
+/// Send+Sync (same discipline as the cont-214c AtomicU8 air_state).
+#[inline]
+pub(crate) fn ov_intern(state: &str) -> std::sync::Arc<str> {
+    if let Ok(g) = OV_INTERN.read() {
+        if let Some(m) = g.as_ref() {
+            if let Some(rc) = m.get(state) {
+                return rc.clone();
+            }
+        }
+    }
+    let rc: std::sync::Arc<str> = std::sync::Arc::from(state);
+    if let Ok(mut g) = OV_INTERN.write() {
+        let m = g.get_or_insert_with(Default::default);
+        if let Some(win) = m.get(state) {
+            return win.clone();
+        }
+        m.insert(Box::from(state), rc.clone());
+    }
+    rc
+}
+
+/// cont-116: OvMap with the fast coordinate hasher (cont-215: interned
+/// Arc<str> values — see OV_INTERN).
+pub type OvVal = std::sync::Arc<str>;
+pub type OvMap = std::collections::HashMap<(i32, i32, i32), OvVal, std::hash::BuildHasherDefault<OvHasher>>;
 
 /// Wrapper: the per-chunk overlay over the region snapshot over the JNI
 /// bridge. Replaces the per-feature OverlayLevel in the deco path.
@@ -1497,6 +1535,28 @@ impl<'a> ChunkLevel<'a> {
     #[inline]
     fn snap_flag(&self, x: i32, y: i32, z: i32, mask: u16) -> Option<bool> {
         self.with_snap_idx(x, y, z, |sec, idx| {
+            // cont-215 uniform-section fast path: a 1-entry palette means
+            // EVERY cell decodes to the same entry (vanilla PalettedContainer
+            // serializes one entry only when all cells share the state; bits
+            // = 0 unpacks to v=0 for every idx, and any wider bits payload
+            // still carries v < pal.len() = 1 by construction). The whole
+            // 4096-cell build collapses to ONE flag word — the air sections
+            // (8926/window) and single-state stone sections never pay the
+            // unpack pass. Exact: the built array would hold this word in
+            // every cell with the valid half set (unpack OK + pal[0] exists).
+            if sec.pal.len() == 1 {
+                let w = (sec.pal[0].1 as u32) | 0xFFFF_0000;
+                return Some((w as u16) & mask != 0);
+            }
+            // cont-215 air-proof fast path: NO palette entry carries IS_AIR
+            // => no cell can answer true for the IS_AIR mask (the built
+            // array would hold IS_AIR=0 in every valid cell). Skips the
+            // 4096-cell build for multi-palette sections receiving only
+            // air queries (vegetation patch scans). The flag word and the
+            // air_state proof read the same pal[].1 bit — verdict identical.
+            if mask == flags::IS_AIR && sec.air_none() {
+                return Some(false);
+            }
             let fl = sec.cell_flags.get_or_init(|| {
                 let mut a = std::boxed::Box::new([0u32; 4096]);
                 for i in 0..4096usize {
@@ -2060,7 +2120,7 @@ impl DecoLevelExt for ChunkLevel<'_> {
     /// snow-verdict columns).
     fn state_full(&self, pos: BlockPos) -> String {
         if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
-            return st.clone();
+            return String::from(&**st);
         }
         // cont-176: the snap palette carries the exact Java stateFull string
         // per palette entry (per-STATE — the vanilla palette has one entry
@@ -2130,7 +2190,7 @@ impl DecoLevelExt for ChunkLevel<'_> {
         let first = self
             .ov
             .borrow_mut()
-            .insert((pos.x, pos.y, pos.z), state.to_string())
+            .insert((pos.x, pos.y, pos.z), ov_intern(state))
             .is_none();
         if first {
             self.ov_cols
@@ -2145,11 +2205,14 @@ impl DecoLevelExt for ChunkLevel<'_> {
     }
 
     fn read_overlay(&self, pos: BlockPos) -> Option<String> {
-        self.ov.borrow().get(&(pos.x, pos.y, pos.z)).cloned()
+        self.ov
+            .borrow()
+            .get(&(pos.x, pos.y, pos.z))
+            .map(|rc| String::from(&**rc))
     }
     fn state_name(&self, pos: BlockPos) -> String {
         if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
-            return st.clone();
+            return String::from(&**st);
         }
         // cont-176: the snap names[] entry of the cell's own palette slot is
         // the exact bare key the stateName upcall builds (same staleness

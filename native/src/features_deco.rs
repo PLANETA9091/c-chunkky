@@ -737,12 +737,12 @@ pub fn state_block_name(state: &str) -> &str {
 /// re-tested by later tries).
 pub struct OverlayLevel<'a> {
     inner: &'a dyn DecoLevelExt,
-    ov: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), String>>,
+    ov: std::cell::RefCell<crate::features_snap::OvMap>,
 }
 
 impl<'a> OverlayLevel<'a> {
     pub fn new(inner: &'a dyn DecoLevelExt) -> Self {
-        OverlayLevel { inner, ov: std::cell::RefCell::new(std::collections::HashMap::new()) }
+        OverlayLevel { inner, ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default())) }
     }
 }
 
@@ -905,14 +905,19 @@ impl DecoLevelExt for OverlayLevel<'_> {
     }
     fn name_is_solid(&self, name: &str) -> bool { self.inner.name_is_solid(name) }
     fn write_overlay(&self, pos: BlockPos, state: &str) {
-        self.ov.borrow_mut().insert((pos.x, pos.y, pos.z), state.to_string());
+        self.ov
+            .borrow_mut()
+            .insert((pos.x, pos.y, pos.z), crate::features_snap::ov_intern(state));
     }
     fn read_overlay(&self, pos: BlockPos) -> Option<String> {
-        self.ov.borrow().get(&(pos.x, pos.y, pos.z)).cloned()
+        self.ov
+            .borrow()
+            .get(&(pos.x, pos.y, pos.z))
+            .map(|rc| String::from(&**rc))
     }
     fn state_name(&self, pos: BlockPos) -> String {
         if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
-            return st.clone();
+            return String::from(&**st);
         }
         self.inner.state_name(pos)
     }

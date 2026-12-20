@@ -11535,3 +11535,63 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - Lane pool v1 реализован полностью (decoRunBatchOffload: submit+wait один JNI-переход, global refs, PushLocalFrame, laneBind/laneUnbind REG-биндинг, 2 attached лейна, ticket-очередь). Парити-механика чистая (upcalls 40297, END cpu 2444 = base, 118/118). Чистый канон ABAB: base 7.60 vs lane2 8.21 = РЕГРЕСС. Разбор: десчед воркеров work-conserving; handoff (парк+wake+очередь) дороже; lanes 201 b/s ≈ воркеры 234 b/s. Отброшено, код gated-off. Спека async-deco (следующий структурный шаг) записана в targets.md.
 - Ore-профиль до пола (decoab OT=1): box 50%, cverd 23%, hm 6%, gq/build 11% — безопасных срезов 0.1-0.3 CPU-s = sub-noise. Не лендились.
 - Пуш: см. git log main.
+
+## cont-215 (2026-12-20, sandbox #38) — «постарайся к 3мс на чанк»: фазовая атрибуция фреш-канона + два CPU-среза лендированы (wall-нейтрал); 3.0 = ниже пола CPU/2
+
+### RECOVERY #38
+- Рецикл снёс c-faster/, JDK, paper.jar, world/. Восстановление: re-clone a92e1dca
+  (cont-214 финал) с токеном в URL (одноразовая сборка), JDK 25.0.5.1+2 из
+  tools/jdk25.tar.gz, paper.jar **f649771a** (fill.papermc.io v3 builds/222,
+  sha256 совпал бит-в-бит), gen5.aot уцелел в tools/ (персистентный путь),
+  async-profiler 4.6 из tools/ap46.tar.gz (скрипт ждёт /tmp-путь — cp -r в той же
+  команде, /tmp вычищается между командами), relfast 1m10s, plugin md5 2258b327.
+- Офлайн-гейты на HEAD: goldens 432 points OK; decoab 2c9a19c31e4506b5 (A/B обе
+  ноги). Первый server-boot ок (восстановленный paperclip-bootstrap).
+
+### Атрибутация (фреш-канон)
+- база **3.370s = 5.85 ms/ch** (полоса cont-214 cut-бенда подтверждена на новом
+  хосте). Workers 4.320 CPU-s + Server 0.220 = 4.54 → **CPU/2 = 2.27s = 3.94
+  ms/ch — потолок при 100% упаковке**. Упаковка дня 67-69%.
+- AP P1 itimer (reference/ap_cont215_p1.txt, agg-скрипт в сессии): **ore 18.8% |
+  trees/veg 18.7% | starlight 12.1% | chunk-scheduler 10.0% | jni-refs 6.0% |
+  biomes-search 5.4% | freeze 3.5% | batch begin/end 2.7%** — профиль плоский,
+  топ-leaf 3.9%. ore-prof diag leg (OT=1): orebody 68ms wall/окно, boxw 31.87ms,
+  itern=24.27M iz-итераций/окно (алгоритмический пол после DISC-RANGE/ROWSKIP).
+- Всё остальное из директивы «три рычага» уже закрыто прошлыми конт-ами: lane
+  pool (cont-212, регресс), FIFO-очередь (cont-213, регресс), per-run acq (мёртв,
+  0.49ms/676 при WT=4), A16-флаги (два отказa по парити в cont-210).
+
+### Лендировано (оба KEPT по прецеденту ore-hoists: парити-безопасно + CPU-направление стабильно)
+1. **snap_flag uniform/air-proof fast paths** (features_snap.rs): pal.len()==1 →
+   одно flag-слово на все 4096 клеток; mask==IS_AIR && air_none() → Some(false)
+   без билда. Re-profile P1: OnceLock-кластер 5.3% → **0%**. ABAB cont215_ab:
+   CPU −0.145 CPU-s, wall mean −0.085 ms/ch (пары 1:1, шум).
+2. **overlay value interning** (features_snap.rs + features_deco.rs): OvVal =
+   Arc<str> из OV_INTERN (RwLock<Option<HashMap<Box<str>,Arc<str>,OvHasher>>>);
+   write = refcount bump (было alloc+memcpy на каждый из 1.49M ops/окно),
+   chunk-begin clear = refcount decrements; read API неизменен. Arc а не Rc —
+   overlay/ctx передаётся между deco-лейнами (Send+Sync, дисциплина cont-214c).
+   ABAB cont215_s2: CPU −0.075 CPU-s (2/2 пары), wall тай (−0.0145s).
+
+### Гейты
+- Каждая правка: goldens 432 OK + decoab 2c9a19c31e4506b5 (до ABAB).
+- ABAB leg'и: bench/bench_cont215_ab_{b1,c1,c2,b2}.txt + bench_cont215_s2_{c1,b1,c2,b2}.txt.
+
+### Вердикт по 3.0
+- Пол дня: CPU 4.31-4.39 → CPU/2 = 3.77-3.94 ms/ch при 100% упаковке. 3.0 требует
+  CPU ≤3.46 (−0.85-0.95 к факту — ниже алгоритмического пола плоского профиля) AND
+  упаковку ≥97% (все handoff-схемы cont-207..214 нейтральны/регресс). **3.0
+  недостижимы на 2-ядерной коробке с этим workload'ом**; достижимая граница
+  ~4.9-5.2 при CPU ~3.9-4.1 — и то требует поверхностей, которых в профиле нет.
+- Урок повторён третий раз: срез CPU не конвертируется в wall на desched-дрене
+  (SNAP_POOL cont-214, ore-hoists cont-211, snap_flag+interning cont-215).
+
+### Отброшено с причинами
+- SIMD-векторизация ore boxw iz-ряда: f64 div/mul в exact-тесте — векторные
+  fl-результаты совпадают бит-в-бит, но перестройка цикла (диапазоны, ±1
+  экспансии) несёт парити-риск при призе ~0.05 CPU-s.
+- Overlay String→sid API-refactor: read-path россыпь (state_name/state_full/
+  rescan/veg) — риск дороже приза 0.1-0.15.
+- freeze verdict hasher (0.03 CPU-s), chunk-ov clear (обязательная семантика
+  свежести per-run), starlight/scheduler surgery (Paper-машинерия, отрицательная
+  EV cont-213).

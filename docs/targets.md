@@ -605,3 +605,89 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
 - Ленд: **fillBiomes grid-serve** (BIO_GRIDS глобальный legacy-кэш; ABAB mean −0.32s = −0.56 ms/ch; TERRAIN волна 881/930 → 430/809; 118/118 + decoab 2c9a19 ✓). Фазовая атрибуция: P0 0.93 (после serve) / P1 3.09 / P2 0.40 CPU-s → всего ~4.4 CPU-s, упаковка 68%, пол при 100% = 3.8 ms/ch.
 - Отброшено/нейтрально: PUMP=2 ре-тест (5.82, нейтрал), SNAP_POOL (wall-нейтрал, gated-off), WR-parity (инструмент невалиден).
 - **Позиция к 3.0 ms/ch**: нужно CPU ≤3.46 AND упаковка ≥97%. Фактический CPU ~4.3-4.4 (ore 1.23 = измеренный алгоритмический пол ×2; deco-машинерия ~0.9 после пула; TERRAIN-машинерия ~0.5; P2 FULL 0.40; Server 0.22; GC+C1 0.16). Упаковка 68% = desched-дрен (4 воркера × 71-78% runnable на 2 ядрах); все handoff-эксперименты (lane pool cont-212, FIFO cont-213, PUMP=2/3, pool-extra, SNAP_POOL cont-214) — нейтральны/регресс. Пол 3.6-3.8 при идеальной упаковке — 3.0 требует среза ~1.0 CPU-s без известной безопасной поверхности (плоский натив-профиль, ore на полу, Paper status-flow = surgery территория).- **GC young-gen свип (G1NewSizePercent=30/MaxNewSizePercent=60 + UnlockExperimental) — НЕЙТРАЛЕН**: gcn1 4.076 / gcn2 3.342 vs канон-полоса дня 3.346-3.677 (pool-off legs) — дрейф глотает эффект; deco_tail 2663/2024 — без сдвига. Не лендился (JVM_FLAGS_EXTRA passthrough добавлен в bench_targets.sh).
+
+## cont-215 (2026-12-20, sandbox #38): RECOVERY #38 + фазовая атрибуция на фреш-каноне + snap_flag uniform/air-proof fast paths ЛЕНДИРОВАНЫ (CPU −0.15 CPU-s, wall в шуме дня) + физика 3.0 подтверждена числами дня
+
+- **RECOVERY #38**: рецикл снёс c-faster/JDK/paper.jar/world. Восстановление: re-clone
+  a92e1dca (cont-214 финал), JDK 25.0.5.1+2 из tools tar, tc11001 dist-тулчейн жив,
+  paper.jar **f649771a** через fill.papermc.io v3 (builds/222, бит-в-бит), gen5.aot
+  персистентен в tools/ (172MB), async-profiler 4.6 из tools/ap46.tar.gz → /tmp
+  (скрипт ждёт /tmp-путь — cp в той же команде), relfast 1m10s + plugin
+  (md5 2258b327). Офлайн-гейты на HEAD: **goldens 432 points OK** +
+  **decoab 2c9a19c31e4506b5** ✓ (A/B обе ноги).
+- **Фреш-база канона (сырое: bench/bench_cont215_base1.txt)**: window wall
+  **3.370s = 5.85 ms/ch (576, canon WT=4+AOT gen5+grid-serve)** — в полосе cont-214
+  cut-бенда (3.33-3.69). Workers 4.320 CPU-s (128.2%), Server 0.220, C2=0.
+  upcalls=40296 (survive=9494, bioft=30802), acq=0.49ms/676 (WT=4 мёртв),
+  run=9.11ms, deco_tail=2012ms, maxconc=2, ops=1488781, fill_skip=95,
+  bio_served=484/bio_live=1121 (grid-serve жив), snap-sec=47280/331.70ms.
+- **AP P1 (itimer, reference/ap_cont215_p1.txt, agg скриптом в сессии)**:
+  **native ore 18.8% | native trees/vegetation 18.7% | park/idle 15.5% |
+  java starlight 12.1% | java chunk-scheduler 10.0% | jni ref machinery 6.0% |
+  native biomes-search 5.4% | freeze 3.5% | batch begin/end 2.7%** — профиль
+  ПЛОСКИЙ (топ leaf 3.9% = place_ore), кита нет; P1 CPU ≈ 3.0-3.3 CPU-s.
+  Физика дня: Workers+Server = 4.54 CPU-s → **CPU/2 = 2.27s = 3.94 ms/ch — потолок
+  при 100% упаковке; 3.0 требует CPU ≤3.46 AND упаковку ≥97%** (подтверждает
+  cont-214 вердикт свежими числами).
+- **A-B1' snap_flag uniform/air-proof fast paths (features_snap.rs)**: в
+  snap_flag-замыкании (1) pal.len()==1 → ВСЕ 4096 клеток = одно flag-слово
+  (vanilla сериализует 1 запись палитры только для однородной секции; bits=0 →
+  unpack всегда v=0; биты не важны) — билд массива схлопывается в одно слово,
+  (2) mask==IS_AIR && air_none() → Some(false) без билда (air_state — тот же
+  pal[].1 бит, вердикт идентичен). Цель = OnceLock-билды cell_flags
+  (Box<[u32;4096]> × 4096 unpack) в air-секциях (8926/окно) и is_air-штормах
+  вегетации на mixed-секциях. Парити по построению (те же слова/ответы).
+  Гейты: **goldens 432 OK + decoab 2c9a19c31e4506b5 ✓ (A/B)**.
+- **ABAB cont215_ab (so215_base = HEAD a92e1dca vs so215_cut, сырые:
+  bench/bench_cont215_ab_{b1,c1,c2,b2}.txt)**: b1 3.380 / c1 3.599; c2 3.339 /
+  b2 3.656 → mean base 3.518 vs cut 3.469 = **−0.049s (−0.085 ms/ch), пары
+  1:1 — в шуме дня**; CPU mean base 4.485 vs cut 4.340 = **−0.145 CPU-s
+  (−3.2%, направление стабильно в обе пары)**. Вердикт: wall-нейтрал
+  (desched-дрен конверсию съедает — урок cont-214 повторён), CPU-срез реален.
+  KEPT по прецеденту ore-hoists (парити-безопасно, механика верифицирована).
+- **Отброшено/не тронуто**: ore boxw (itern=24.27M/окно = алгоритмический пол,
+  SIMD-векторизация iz-ряда = −0.05 CPU-s при парити-риске f64-округлений —
+  SKIP), per-feature JNI (decoRunBatch УЖЕ нативный батч-цикл, per-feature
+  fallback мёртв в каноне), overlay String→sid (API-россыпь read_overlay по
+  всем уровням — риск дороже 0.1-0.15 CPU-s), freeze Equivalent (0.03 CPU-s —
+  sub-noise), chunk-ov clear (обязательная семантика свежести per-run).
+- **Позиция cont-215**: канон 5.85 (полоса дня 3.34-3.66 = 5.80-6.35 ms/ch),
+  CPU 4.34-4.49. **3.0 ms/ch = 1.728s физически ниже пола CPU/2 = 2.17-2.27s
+  (3.77-3.94 ms/ch) при 100% упаковке** — даже идеальный конвейер не дотягивает;
+  при фактической упаковке 67-69% (desched-дрен, все handoff-схемы
+  cont-207..214 нейтральны/регресс) достижимая граница = ~4.9-5.2 ms/ch при
+  CPU ~3.9-4.1 (глубже срезов в плоском профиле нет безопасной поверхности).
+  Следующие шаги: до-упаковка drain (нет поверхности) или срез mandatory-Java
+  (starlight/scheduler = Paper surgery, отрицательная EV cont-213).
+
+## cont-215b: overlay value interning ЛЕНДИРОВАН (Arc<str> pool) — CPU −0.075 CPU-s (2/2 пары), wall-нейтрал; полный стэк дня = snap_flag + interning
+
+- **A-B2' overlay interning (features_snap.rs + features_deco.rs)**: OvMap value
+  String → **Arc<str>** из process-wide пула OV_INTERN (RwLock<Option<HashMap
+  <Box<str>,Arc<str>,OvHasher>>>; state-строки — конечный набор реестра/cfg,
+  пул ограничен сотнями записей; Arc а не Rc — overlay/ctx ходит по deco-лейнам,
+  Send+Sync как cont-214c AtomicU8). write path = refcount bump вместо
+  alloc+memcpy на каждый из 1.49M ops/окно; chunk-begin clear() = refcount
+  decrements (строки живут в пуле). Read API неизменен (read_overlay/
+  state_name/state_full → String::from(&**rc) на границе — reads редки).
+  features_deco OverlayLevel (легаси-путь/тесты) переведён на тот же OvMap
+  (заодно SipHash→OvHasher). Парити по построению (контент строк идентичен).
+  Гейты: **goldens 432 OK + decoab 2c9a19c31e4506b5 ✓**.
+- **ABAB cont215_s2 (so215_base = HEAD vs so215_cut2 = snap_flag+interning,
+  сырые: bench/bench_cont215_s2_{c1,b1,c2,b2}.txt)**: c1 3.376 / b1 3.363; c2
+  3.347 / b2 3.389 → mean base 3.376 vs cut 3.3615 = **−0.0145s (−0.025 ms/ch)
+  = тай в шуме**; CPU mean base 4.385 vs cut 4.310 = **−0.075 CPU-s,
+  направление 2/2 пар**. Стэк дня суммарно: **−0.15-0.22 CPU-s** (snap_flag
+  −0.145 в утренней эре + interning −0.075), wall-нейтрал.
+- **Урок повторён третий раз**: срез CPU не конвертируется в wall на
+  desched-дрене (SNAP_POOL cont-214, ore-hoists cont-211, snap_flag+interning
+  cont-215). Wall = фазовые бюджеты при ≤2 ядрах; CPU-срезы двигают пол
+  (CPU/2), но не стену, пока упаковка ~68%.
+- **Финальная позиция cont-215**: канон **5.80-5.89 ms/ch** (полоса дня
+  3.34-3.39, 4 пары), CPU 4.31-4.39. Потолок физики при 100% упаковке =
+  3.77-3.94 ms/ch; **3.0 ms/ch недостижимы на этой коробке** (нужно CPU ≤3.46
+  AND упаковка ≥97% — первая цель ниже алгоритмического пола плоского
+  профиля, вторая — закрыта handoff-экспериментами cont-207..214).
+  Достижимая граница на сегодня ≈ 4.9-5.2 при CPU ~3.9-4.1 (безопасных
+  поверхностей глубже нет: ore/veg = алгоритмический пол, starlight/scheduler
+  = Paper-машинерия с отрицательной EV surgery).

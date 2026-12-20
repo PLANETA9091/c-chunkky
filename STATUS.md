@@ -2056,3 +2056,29 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 - PUMP=2 ре-тест нейтрален (5.82 в полосе). SNAP_POOL (кросс-батч переиспользование snap-секций): построен+верифицирован (VERIFY: mism=0 после фикса порядка ключей, который verify поймал) — **wall-нейтрален** (mean off 3.512 vs on 3.504), kept gated-off (CRUS_SNAP_POOL=1).
 - WR=1 op-стрим парити-инструмент НЕВАЛИДЕН (два идентичных pool-off бута расходятся — бут-недетерминизм порядка чанков); авторитетный онлайн-гейт = verify-mode.
 - Позиция: **5.78-6.38 ms/ch** (день −16% от 7.04; конт-213 база 6.34). Пол 3.6-3.8 при 100% упаковке (сейчас 68%, desched-дрен). 3.0 = CPU ≤3.46 + упаковка ≥97% — безопасной поверхности нет (ore 1.23 CPU-s = измеренный пол, натив плоский, все handoff-рычаги конт-207..214 нейтральны/регресс). push cfcb1f08+.
+
+## cont-215 (2026-12-20, sandbox #38) — RECOVERY #38 + фазовый профиль фреш-канона + snap_flag fast paths + overlay interning ЛЕНДИРОВАНЫ (−0.15-0.22 CPU-s, wall-нейтрал); физика 3.0 закрыта числами дня
+
+- RECOVERY #38: рецикл снёс c-faster/JDK/paper/world; re-clone a92e1dca; JDK из
+  tar; paper.jar f649771a через fill v3 (builds/222 бит-в-бит); gen5.aot жив;
+  AP 4.6 из tools tar (скрипт ждёт /tmp — cp в той же команде); relfast+plugin;
+  goldens 432 OK + decoab 2c9a19c31e4506b5 на HEAD.
+- Фреш-база **3.370s = 5.85 ms/ch** (полоса cont-214 cut-бенда). AP P1 (itimer):
+  ore 18.8 / trees-veg 18.7 / starlight 12.1 / scheduler 10.0 / jni-refs 6.0 /
+  biomes 5.4 / freeze 3.5 / batch 2.7 — ПЛОСКИЙ, кита нет; Workers+Server 4.54
+  CPU-s → **CPU/2 = 3.94 ms/ch = потолок при 100% упаковке**.
+- **snap_flag uniform/air-proof fast paths KEPT** (pal.len()==1 → одно слово;
+  mask==IS_AIR && air_none → false без 4096-билда): OnceLock-кластер профиля
+  исчез (5.3% → 0%); ABAB −0.145 CPU-s, wall −0.085 (шум).
+- **overlay interning KEPT** (OvVal = Arc<str>, OV_INTERN RwLock-пул; write =
+  refcount, clear = refcount drop): ABAB −0.075 CPU-s (2/2 пары), wall тай.
+- Стэк дня: **−0.15-0.22 CPU-s, wall-нейтрал** — урок «срез CPU ≠ wall на
+  desched-дрене» подтверждён третий раз. Пары: cont215_ab (b1 3.380/c1 3.599;
+  c2 3.339/b2 3.656), cont215_s2 (c1 3.376/b1 3.363; c2 3.347/b2 3.389).
+- **Позиция: 5.80-5.89 ms/ch; 3.0 недостижимы физически** (CPU ≤3.46 AND
+  упаковка ≥97% — первая ниже пола плоского профиля, вторая закрыта
+  cont-207..214). Достижимая граница ~4.9-5.2 при CPU ~3.9-4.1; безопасных
+  поверхностей глубже нет (ore/veg = алгоритмический пол; starlight/scheduler
+  = Paper surgery, отрицательная EV). Отброшено: SIMD-ore boxw (парити-риски
+  f64), overlay API-refactor на sid, freeze-hasher, chunk-clear (обязательная
+  семантика). push: см. PROGRESS.json.
