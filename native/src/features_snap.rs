@@ -1740,26 +1740,33 @@ pub fn tag_registry_is(
     fetch: impl FnOnce(&str) -> Option<Vec<String>>,
 ) -> Option<bool> {
     use std::collections::{HashMap, HashSet};
+    // cont-218: the member set is stored SHORT-normalized (strip_prefix at
+    // fetch time), so the per-call verdict = one O(1) HashSet probe of the
+    // stripped name — the old path re-stripped EVERY member on EVERY call
+    // (~20 strip+compare per probe) under a Mutex. Exact by construction:
+    // old verdict = exists m: strip(m) == strip(name); new = strip(name) in
+    // {strip(m)} — the same predicate.
     static REG: std::sync::LazyLock<
-        std::sync::Mutex<HashMap<String, HashSet<String>>>,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+        std::sync::RwLock<HashMap<String, HashSet<Box<str>>>>,
+    > = std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
-    let mut reg = REG.lock().ok()?;
-    match reg.get(tag) {
-        Some(set) => Some(
-            set.iter()
-                .any(|m| m.strip_prefix("minecraft:").unwrap_or(m) == short),
-        ),
-        None => {
-            let members = fetch(tag)?;
-            let set: HashSet<String> = members.into_iter().collect();
-            let hit = set
-                .iter()
-                .any(|m| m.strip_prefix("minecraft:").unwrap_or(m) == short);
-            reg.insert(tag.to_string(), set);
-            Some(hit)
-        }
+    let reg = REG.read().ok()?;
+    if let Some(set) = reg.get(tag) {
+        let hit = set.contains(short);
+        drop(reg);
+        return Some(hit);
     }
+    drop(reg);
+    let members = fetch(tag)?;
+    let set: HashSet<Box<str>> = members
+        .into_iter()
+        .map(|m| Box::from(m.strip_prefix("minecraft:").unwrap_or(&m)))
+        .collect();
+    let hit = set.contains(short);
+    if let Ok(mut reg) = REG.write() {
+        reg.entry(tag.to_string()).or_insert(set);
+    }
+    Some(hit)
 }
 
 impl DecoLevel for ChunkLevel<'_> {

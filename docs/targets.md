@@ -933,3 +933,30 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   при восстановлении кредов.
 - **Дальше**: глубокий sid read-path (cell_verdicts/eval_rcls/tag registry на
   sid-битсетах), P0 TERRAIN Java-машина (~0.8 CPU-s), ramp/P2 pacing.
+
+## cont-218d (2026-12-20): Batch D — tag-регистр O(1) + support-memo delegate-гейта; парити 0-diff оба плеча; кумулятивный рез END batch-CPU −9..−12% против базы; день закрыт на 2.90-2.99s чистых = 5.04-5.19 ms/ch
+
+- **LANDED**: (1) **tag_registry_is O(1)** (features_snap.rs): member set хранится
+  SHORT-нормализованным (strip_prefix на fetch), per-call вердикт = один HashSet
+  probe вместо ~20 strip+compare под Mutex; Mutex→RwLock. Бит-точно: старый
+  предикат exists m: strip(m)==strip(name) ≡ strip(name) ∈ {strip(m)}.
+  (2) **support-memo** (DecoState.support_memo, Mutex<HashMap<String,bool>>):
+  placed_fully_supported ходит по placed→configured графу 38k раз/окно — вердикт
+  иммутабелен (реестр заморожен после seal), memo per-DecoState (per-world —
+  без кросс-реестрового отравления).
+- **Парити**: 118/118; decoab **2c9a19c31e4506b5**; region_diff WN=11
+  (pair218d): treatment **0**, noise **0** — идеальный нулевой дифф.
+- **ABAB (c1/b1/c2 back-to-back, bench/bench_cont218d_*)**: c1 3.242 (шумная
+  эра) / b1 3.230 / c2 2.899; **END batch-cpu 2556.7 (база) → 2258.9/2332.8 =
+  −8.8..−11.7%**; run 5.11→4.66/4.75 ms/batch. Полоса дня: база 3.23-3.29
+  (канон 3.28-3.29), кут 2.90-2.99 чистых эр = **5.04-5.19 ms/ch** (−0.53..−0.60
+  от канона, −10%). Wall-нейтралы эр (3.24-3.27 на куте) — дрейф хоста ±10%,
+  CPU-рез постоянен.
+- Артефакты: bench/bench_cont218d_{c1,b1,c2}.txt; pair218d (0/0);
+  /home/z/my-project/so218_d/.
+- **Дневной итог cont-218**: 5.63-5.72 → **5.04-5.19 ms/ch** (−10-11%) тремя
+  батчами (sid-core write-path; staged-ops scratch; tag-registry O(1) +
+  support-memo) при 4 парити-гейтах на каждый (118/118, decoab-бит, region_diff,
+  ABAB CPU). Позиция против цели 3.0: остаётся ~1.4-1.6 CPU-s реза (глубокий
+  sid read-path: cell_verdicts/eval_rcls/ore targets на sid-битсетах; P0
+  TERRAIN Java-машина ~0.8 CPU-s; ramp/P2 pacing) — следующий цикл.

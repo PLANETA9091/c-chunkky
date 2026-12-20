@@ -25,6 +25,13 @@ pub struct DecoState {
     pub state_flags: std::sync::Mutex<Vec<u8>>,
     /// placed name -> uid (vanilla topFeature identity for BiomeFilter)
     pub uid_index: std::collections::HashMap<String, u32>,
+    /// cont-218: placed_fully_supported verdict memo (the registry is frozen
+    /// after seal, so the walk answer per placed name is immutable; the batch
+    /// delegate gate runs it 38k times/window). Mutex (DecoShared is
+    /// Send+Sync — the bridge embeds DecoState); per-DecoState = per-world —
+    /// no cross-registry poisoning. String-keyed (get Borrow<str>).
+    pub support_memo:
+        std::sync::Mutex<std::collections::HashMap<String, bool>>,
 }
 
 /// cont-218: flat open-addressing hash table over the decoStates strings.
@@ -119,7 +126,15 @@ impl DecoState {
         // states; until then the update-on-write is a no-op (unknown state)
         let state_flags = std::sync::Mutex::new(vec![0u8; states.len()]);
         let sid_table = SidTable::build(&idx);
-        DecoState { reg, states, state_index: idx, sid_table, state_flags, uid_index }
+        DecoState {
+            reg,
+            states,
+            state_index: idx,
+            sid_table,
+            state_flags,
+            uid_index,
+            support_memo: Default::default(),
+        }
     }
 }
 

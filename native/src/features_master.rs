@@ -799,8 +799,20 @@ pub fn run_batch_core(
             boundary = BatchBoundary::End;
             break;
         };
-        // delegate gate BEFORE running (same check + order as decoRunFeature)
-        if !crate::features_place::placed_fully_supported(&state.reg, name, 0) {
+        // delegate gate BEFORE running (same check + order as decoRunFeature).
+        // cont-218: the verdict is memoized per DecoState (the registry is
+        // frozen; 38k identical walks per window removed).
+        let gate = {
+            let mut memo = state.support_memo.lock().unwrap();
+            if let Some(&v) = memo.get(name) {
+                v
+            } else {
+                let v = crate::features_place::placed_fully_supported(&state.reg, name, 0);
+                memo.insert(name.to_string(), v);
+                v
+            }
+        };
+        if !gate {
             boundary = BatchBoundary::Delegate;
             break;
         }
