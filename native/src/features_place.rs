@@ -133,7 +133,10 @@ impl<'a> PlaceCtx<'a> {
                 pos.z
             );
         }
-        self.write(pos, state);
+        // cont-219: sid already resolved above — hand it straight to the
+        // overlay write (the old self.write() re-derived it: 2x the SidTable
+        // probe on every emitted op).
+        self.level.write_overlay_sid(pos, sid, state);
     }
 }
 
