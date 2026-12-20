@@ -2,7 +2,7 @@
  "goal": "e2e <= 5 ms/chunk on the noisy 2-core sandbox, Paper 26.3 build 222, vanilla worldgen + native engine (deco=1, carvers=1)",
  "metric": "harness/e2e263.sh: forceload fresh 12x12 window, wall ms/chunk; report 3 windows + crusgenstats (p50/p99, phase split)",
  "platform": "Paper 26.3 build 222 sha256 f649771a..., JDK Temurin 25.0.5+8, seed 3257840388504953787, NO datapacks (26.3 pack restore is a separate task)",
- "updated": "cont-215 (2026-12-20, sandbox #38): RECOVERY #38 (re-clone a92e1dca, paper.jar f649771a via fill v3, gen5.aot persistent) + fresh canon base 3.370s=5.85 ms/ch (cont-214 band confirmed) + AP P1 phase profile (ore 18.8/veg 18.7/starlight 12.1/scheduler 10.0/jni 6.0/biomes 5.4 - FLAT, no whale; Workers+Server 4.54 CPU-s -> CPU/2 = 3.94 ms/ch ceiling at 100% packing) + snap_flag uniform/air-proof fast paths LANDED (pal.len()==1 -> one word; IS_AIR&&air_none -> false without the 4096-cell build; OnceLock cluster 5.3%->0% in re-profile; goldens 432 OK + decoab 2c9a19c31e4506b5 both legs) + overlay value interning LANDED (OvVal=Arc<str>, OV_INTERN RwLock pool, write=refcount bump, chunk-begin clear=refcount drops; read API unchanged; features_deco OverlayLevel moved to the same OvMap) + ABAB pairs: cont215_ab (base 3.518 vs cut 3.469 mean = -0.085 ms/ch noise, CPU -0.145 CPU-s) + cont215_s2 (base 3.376 vs cut 3.3615 = tie, CPU -0.075 CPU-s 2/2 pairs) -> stack -0.15-0.22 CPU-s, WALL-NEUTRAL (desched drain absorbs CPU cuts - third repetition of the cont-214 lesson). Position: canon 5.80-5.89 ms/ch (day band 3.34-3.39); 3.0 ms/ch is BELOW the physics floor (CPU <=3.46 AND packing >=97%; CPU/2 = 3.77-3.94 ms/ch at 100% packing, measured packing 67-69%); reachable bound ~4.9-5.2 at CPU ~3.9-4.1 with no safe surface deeper (ore/veg = algorithmic floor; starlight/scheduler = Paper surgery negative EV). Rejected: SIMD ore boxw (f64 rounding parity risk), overlay sid API refactor, freeze hasher (0.03 CPU-s sub-noise), chunk-clear semantics change.",
+ "updated": "2026-12-20T12:30:00+00:00",
  "baseline": {
   "source": "cont-135 reference/prof_session_deco263_q13.txt (MINE windows; tree 9a4d6272 = cont-134)",
   "e2e_windows_ms": [
@@ -260,6 +260,10 @@
   {
    "t": "2026-12-14T07:32:52+00:00",
    "event": "cont-199: RECOVERY #25 (full env restore, reproducible .so) + base 9.48 re-validation + fresh wall map + STRUCT-ABORT gone + PR=2 deleg-port whitelist REJECT (61 moss diffs -> PR=0 canon, port fix parked) + AOT-gen training leg launched (record gen-cycle with full C2)"
+  },
+  {
+   "t": "2026-12-20T12:30:00+00:00",
+   "event": "cont-216: WT=2 LANDED (threads==cores; ABAB b 3.676/3.682 vs c 3.292/3.290 = -0.673 ms/ch, -10.5%; bracket 2=3.291|3=3.576|4=3.679; duty 41%->74%, CPU constant 2581; upcalls 40290 intact) -> canon 5.69-5.72 ms/ch; SNAP_POOL/PUMP=3 neutral on WT=2 (3rd canon); AOT gen6 skipped (C1 0.06-0.08 covered by gen5); decoab gate 2c9a19c31e4506b5 on HEAD; 3.0 re-confirmed unreachable (needs ramp/P0/tail->0 AND drain-CPU -0.8 CPU-s, both closed)"
   }
  ],
  "ab_protocol": "wipe server263/world* before each config; coords RX1=2000 RZ1=2000, WX=500 WZ=500; NW=2..3; report window means + crusgenstats p50/p99; never compare across different regions",
@@ -291,7 +295,8 @@
   "target_ms": 5.0,
   "tests": "92/92",
   "ci": "SUCCESS 42884625556 + 42999118452 (2072e998: S1 default-ON + cont-140 judge-verified)",
-  "cont146_note": "CI SUCCESS 3aa5dd90+96d68893 with PORT3 native default ON + RAW-op lane (geode layer + lake barrier, bit-exact live-pair + CI); H7 closed ON; surface lane fixed (5 unclassified 26.x materials: CINNABAR/SULFUR*/MOSS_BLOCK/CAVE_AIR/VOID_AIR). Honest anchors: 46.2 @14600 (H7 ON, new defaults; region-var vs 43.75 cont-144), 56.6 @2000/2100; PORT3+RAW paired win -5.0 vs delegate @2000/2100."
+  "cont146_note": "CI SUCCESS 3aa5dd90+96d68893 with PORT3 native default ON + RAW-op lane (geode layer + lake barrier, bit-exact live-pair + CI); H7 closed ON; surface lane fixed (5 unclassified 26.x materials: CINNABAR/SULFUR*/MOSS_BLOCK/CAVE_AIR/VOID_AIR). Honest anchors: 46.2 @14600 (H7 ON, new defaults; region-var vs 43.75 cont-144), 56.6 @2000/2100; PORT3+RAW paired win -5.0 vs delegate @2000/2100.",
+  "last": "cont-216: canon WT=2 = 5.69-5.72 ms/ch (3.280-3.292s); WT=2 landed -0.673; 3.0 = closed (physics + no safe surface)"
  },
  "cont142_attack_wave": {
   "date": "2026-11-11 ~11:50-12:30 +08",

@@ -11,7 +11,7 @@ mkdir -p bench
 
 export SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 \
        XPOOL=4 FT263=1 PUMP=1 DM=1600 DL=4 WARM_ARM=2 CPUPROBE=1 BENCH_PROBE=1 \
-       CRUS_WORKER_THREADS="${CRUS_WORKER_THREADS:-4}" \
+       CRUS_WORKER_THREADS="${CRUS_WORKER_THREADS:-2}" \
        SRV_DIR="$REPO/server263" \
        SO_DIR="${SO_DIR:-$REPO/native/target/relfast}"
 # cont-213c: AOT gen5 cache restored+landed (cont-182 verdict -1.3-1.9 ms/ch;

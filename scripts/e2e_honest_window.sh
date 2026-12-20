@@ -72,20 +72,19 @@ if [ "${SAVE:-0}" = "1" ]; then
   echo "--- SAVE=1: in-leg chunk saves deferred to the post-stats flush (armed post-boot) ---"
 fi
 
-# cont-179 verdict: WT sweep 8/4/2 (ABAB pairs, scripts/ab_wt.sh) — NO robust
-# e2e win on the 2-core box: WT=2 cuts FEATURES -12% and deco mean -26% (acq
-# 12.6->0.03 ms/fill) but lengthens the LIGHT/FULL tail; the headline window
-# wall favors WT=8 (mean 20.95 vs WT2 22.02 ms/ch, box noise +/-1.3). Default
-# stays 8; WT is a documented tradeoff knob, not a lever.
-# cont-213 REVISED verdict (4 legs, deco-dominated profile era): WT=4 is the
-# canon — desched cut lands the win the cont-179 profile could not show:
-#   wt4c 3.653s=6.34 vs base4 4.015s=6.97 (adjacent reverse pair, -0.63 ms/ch)
-#   wt4b 4.008s=6.96 vs base3 4.413s=7.66 (adjacent pair, -0.70 ms/ch)
-# mechanics: acq 2283ms->0.5ms/676 (ctx contention gone), batch run wall
-# 10.49->8.97ms (-15%), END 7088->6066ms, Workers CPU 5.49->4.75 CPU-s (-13%:
-# less scheduler/JIT churn), deco_tail 2391->1854ms. WT=3 6.73 / WT=5 7.05 —
-# 4 is the sweet spot on the 2-core box.
-WT="${CRUS_WORKER_THREADS:-4}"
+# cont-216 REVISED verdict (WT re-bracket on the cont-215 canon = WT4+AOT+
+# grid-serve+snap_flag+interning, 5 legs one day, adjacent-pair currency):
+# WT=2 is the canon — threads==cores removes the residual desched drain:
+#   pair 1: wt4_b1 3.676 / wt4_b2 3.682 (mean 3.679) vs wt2_c1 3.292 /
+#   wt2_c2 3.290 (mean 3.291) = -0.388s = -0.673 ms/ch (-10.5%), cut ahead
+#   in both legs, WT=2 legs stable to +/-2ms.
+#   bracket: WT=2 3.291 | WT=3 3.576 | WT=4 3.679 — monotone; 2 = optimum.
+# mechanics (c1 vs b1): FEATURES 3132->2558ms, deco_tail 2522->1739ms, deco
+# batch mean 11610->6540us (-44%), END wall 5999->3488ms at CPU 2479->2581ms
+# (=unchanged) — batch duty 41%->74%; upcalls 40290 (parity surface intact),
+# maxconc=2 = ctx pool saturated 1:1 by 2 workers. CPU NOT cut — packing is
+# the lever (cont-215 lesson inverted: packing, not CPU, was wall-bound).
+WT="${CRUS_WORKER_THREADS:-2}"
 PGEN_YML=config/paper-global.yml
 [ -f "$PGEN_YML" ] && sed -i -E "s/^([[:space:]]*)worker-threads:.*$/\1worker-threads: ${WT}/" "$PGEN_YML"
 

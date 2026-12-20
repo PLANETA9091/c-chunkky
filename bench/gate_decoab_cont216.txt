@@ -1,0 +1,811 @@
+warning: unused doc comment
+  --> cplug-sdk/src/hooks.rs:41:1
+   |
+41 | / /// Reentrancy guard (DEADLOCK LAW, observed on Paper 1.21.8): a patch
+42 | | /// callback that triggers a class load of its own (ASM ClassWriter resolving
+43 | | /// bootstrap-method constants, helper classes, …) re-enters the JVMTI
+44 | | /// ClassFileLoadHook on the SAME thread. dispatch/dispatch_bytes hold the
+...  |
+47 | | /// thread's hook invocation blocks behind the frozen registry. Nested loads
+48 | | /// are helper/asm-internal classes — they must pass through UNPATCHED.
+   | |_----------------------------------------------------------------------^
+   |   |
+   |   rustdoc does not generate documentation for macro invocations
+   |
+   = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+   = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `cplug-sdk` (lib) generated 1 warning
+warning: unused import: `SrRule`
+  --> src/surface_fill.rs:33:40
+   |
+33 | use super::surface::{noise_at, SrCond, SrRule, SurfaceConfig, TempNoises};
+   |                                        ^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `AtomicI32` and `AtomicI64`
+  --> src/nochunk.rs:13:25
+   |
+13 | use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicUsize, AtomicU64, Ordering};
+   |                         ^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `FlatOp`, `V4Memo`, and `V8Memo`
+  --> src/nochunk.rs:17:101
+   |
+17 | ...emo, CellOp, Compiled, Env, FlatOp, FlatProg, InterpState, MapKind, MemoCtx, Mode, Pt, V4Memo, V8Memo, WKind, YUpperConst};
+   |                                ^^^^^^                                                     ^^^^^^  ^^^^^^
+
+warning: unused import: `std::arch::x86_64::_mm256_setzero_pd`
+  --> src/nochunk.rs:29:5
+   |
+29 | use std::arch::x86_64::_mm256_setzero_pd;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::arch::x86_64::_mm256_setr_pd`
+  --> src/nochunk.rs:31:5
+   |
+31 | use std::arch::x86_64::_mm256_setr_pd;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::BTreeMap`
+    --> src/nochunk.rs:1314:13
+     |
+1314 |         use std::collections::BTreeMap;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `AtomicU64`
+    --> src/nochunk.rs:1681:33
+     |
+1681 |         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+     |                                 ^^^^^^^^^
+
+warning: unused import: `AtomicBool`
+  --> src/pack.rs:34:25
+   |
+34 | use std::sync::atomic::{AtomicBool, Ordering};
+   |                         ^^^^^^^^^^
+
+warning: unused import: `FoliageCfg`
+  --> src/features_tree.rs:15:5
+   |
+15 |     FoliageCfg, FoliageTy, GrowSet, MinSize, RootCfg, TreeCfg, TreeDeco, TrunkCfg, TrunkTy,
+   |     ^^^^^^^^^^
+
+warning: unused import: `decode_registry`
+ --> src/features_place_ffi.rs:8:28
+  |
+8 | use crate::features_json::{decode_registry, FeatureRegistry};
+  |                            ^^^^^^^^^^^^^^^
+
+warning: unused import: `StateSrc as SS`
+  --> src/features_place_ffi.rs:65:50
+   |
+65 |     use crate::features_json::{FeatureCfg as FC, StateSrc as SS};
+   |                                                  ^^^^^^^^^^^^^^
+
+warning: unused doc comment
+   --> src/features_jni.rs:242:1
+    |
+242 | / /// cont-190: per-thread ops/per_run staging buffers for the batch lane's
+243 | | /// SetIntArrayRegion flush (the critical-pin replacement — see the decoRunBatch
+244 | | /// comment). Resized up on demand; the pointers are stable across a call.
+    | |_-------------------------------------------------------------------------^
+    |   |
+    |   rustdoc does not generate documentation for macro invocations
+    |
+    = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+    = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused doc comment
+    --> src/df263.rs:4886:1
+     |
+4886 | / /// Thread-local scratch buffers for blended_col_fill. Each call allocated
+4887 | | /// 3 x vol.size() f32 (>= 393KB at the 98k volume) — past the malloc mmap
+4888 | | /// threshold, so EVERY call paid mmap+munmap and first-touch page faults
+4889 | | /// before the kernel could start. stack263_fill_col fills(0.0) and then
+4890 | | /// accumulates over the full volume, so reused buffers are stateless:
+4891 | | /// values are identical bit-for-bit, only the allocator churn is gone.
+     | |_----------------------------------------------------------------------^
+     |   |
+     |   rustdoc does not generate documentation for macro invocations
+     |
+     = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+
+warning: unnecessary `unsafe` block
+   --> src/noise.rs:700:13
+    |
+700 |             unsafe { return self.noise_col8_mixed_v(st, &yi, &dy) };
+    |             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `max_value` is never read
+    --> src/noise.rs:2118:29
+     |
+2118 |         let mut max_value = 0.0;
+     |                             ^^^ this value is reassigned later and never used
+...
+2129 |             max_value = v;
+     |             ------------- `max_value` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `idx`
+   --> src/density.rs:107:19
+    |
+107 |     fn key(&self, idx: usize, mode: Mode) -> u64 {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_idx`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `from_value`
+    --> src/density.rs:1347:21
+     |
+1347 |                     from_value,
+     |                     ^^^^^^^^^^ help: try ignoring the field: `from_value: _`
+
+warning: unreachable pattern
+    --> src/density.rs:2876:13
+     |
+2876 |             _ => {
+     |             ^ no value can reach this
+     |
+note: multiple earlier patterns match some of the same values
+    --> src/density.rs:2876:13
+     |
+2316 |             WKind::Const(v) => [*v; N],
+     |             --------------- matches some of the same values
+2317 |             WKind::Noise { noise_id, xz_scale, y_scale } => {
+     |             -------------------------------------------- matches some of the same values
+...
+2332 |             WKind::ShiftedNoise { noise_id, xz_scale, y_scale, sx, sy, sz } => {
+     |             --------------------------------------------------------------- matches some of the same values
+...
+2350 |             WKind::ShiftA { noise_id } => {
+     |             -------------------------- matches some of the same values
+...
+2876 |             _ => {
+     |             ^ ...and 17 other patterns collectively make this unreachable
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src/biomes.rs:272:10
+    |
+272 | fn build(mut children: Vec<Node>, entries: &[BiomeEntry]) -> Node {
+    |          ----^^^^^^^^
+    |          |
+    |          help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> src/biomes.rs:1145:9
+     |
+1145 |     let mut memo = crate::density::MemoCtx::new(compiled.arena.len())
+     |         ----^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `ty`
+   --> src/surface_fill.rs:646:34
+    |
+646 |                 if let Some((tx, ty, tz)) = trace_pos() {
+    |                                  ^^ help: if this is intentional, prefix it with an underscore: `_ty`
+
+warning: unused variable: `ty`
+    --> src/surface_fill.rs:1255:46
+     |
+1255 | ...                   if let Some((tx, ty, tz)) = trace_pos() {
+     |                                        ^^ help: if this is intentional, prefix it with an underscore: `_ty`
+
+warning: unused variable: `ty`
+    --> src/surface_fill.rs:1266:49
+     |
+1266 |                         } else if let Some((tx, ty, tz)) = trace_pos() {
+     |                                                 ^^ help: if this is intentional, prefix it with an underscore: `_ty`
+
+warning: value assigned to `fb_grid` is never read
+    --> src/surface_fill.rs:1076:33
+     |
+1076 |     let mut fb_grid: Vec<i32> = Vec::new();
+     |                                 ^^^^^^^^^^ this value is reassigned later and never used
+...
+1080 |             fb_grid = vec![0; sections * 64];
+     |             ------- `fb_grid` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+   --> src/carver.rs:616:37
+    |
+616 | ...                   let mut vertical_rotation = (random.next_f32() - 0.5f32) / 4.0f32;
+    |                           ----^^^^^^^^^^^^^^^^^
+    |                           |
+    |                           help: remove this `mut`
+
+warning: unused variable: `cx`
+    --> src/nochunk.rs:2109:28
+     |
+2109 |     fn thread_clone(&self, cx: i32, cz: i32) -> ChunkGen<'e> {
+     |                            ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: unused variable: `cz`
+    --> src/nochunk.rs:2109:37
+     |
+2109 |     fn thread_clone(&self, cx: i32, cz: i32) -> ChunkGen<'e> {
+     |                                     ^^ help: if this is intentional, prefix it with an underscore: `_cz`
+
+warning: unused variable: `nthr`
+    --> src/nochunk.rs:2234:13
+     |
+2234 |         let nthr = slice_threads_cap;
+     |             ^^^^ help: if this is intentional, prefix it with an underscore: `_nthr`
+
+warning: variable does not need to be mutable
+    --> src/nochunk.rs:2678:21
+     |
+2678 |                 let mut memo = MemoCtx::new(compiled.arena.len());
+     |                     ----^^^^
+     |                     |
+     |                     help: remove this `mut`
+
+warning: unused variable: `lo`
+    --> src/nochunk.rs:2750:35
+     |
+2750 | ...                   Some((lo, hi)) if hi < 0.0 => 1i8, // AllNeg
+     |                             ^^ help: if this is intentional, prefix it with an underscore: `_lo`
+
+warning: unused variable: `dbg`
+    --> src/nochunk.rs:2833:13
+     |
+2833 |         let dbg = self.dbg_slice;
+     |             ^^^ help: if this is intentional, prefix it with an underscore: `_dbg`
+
+warning: unused variable: `lo`
+    --> src/nochunk.rs:3137:43
+     |
+3137 | ...                   Some((lo, hi)) if hi < 0.0 => 1i8, // AllNeg
+     |                             ^^ help: if this is intentional, prefix it with an underscore: `_lo`
+
+warning: unused variable: `hi`
+    --> src/nochunk.rs:3138:47
+     |
+3138 | ...                   Some((lo, hi)) if lo > 0.0 => 2,  // AllPos
+     |                                 ^^ help: if this is intentional, prefix it with an underscore: `_hi`
+
+warning: unused variable: `fds`
+    --> src/nochunk.rs:3324:25
+     |
+3324 |                     let fds = match self.final_density_slot { Some(s) => s, None => 0 };
+     |                         ^^^ help: if this is intentional, prefix it with an underscore: `_fds`
+
+warning: unused variable: `slot_fast`
+    --> src/nochunk.rs:3335:25
+     |
+3335 |                     let slot_fast = self.final_density_slot;
+     |                         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_slot_fast`
+
+warning: variable does not need to be mutable
+    --> src/nochunk.rs:3729:13
+     |
+3729 |         let mut memo = BatchMemo::<G>::new(compiled.arena.len())
+     |             ----^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src/nochunk.rs:3875:13
+     |
+3875 |         let mut memo = crate::density::BatchMemo::<G>::new(self.compiled.arena.len())
+     |             ----^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `lo`
+    --> src/nochunk.rs:3992:44
+     |
+3992 |                 let group_c = if let Some((lo, hi, c)) =
+     |                                            ^^ help: if this is intentional, prefix it with an underscore: `_lo`
+
+warning: variable does not need to be mutable
+    --> src/nochunk.rs:4816:21
+     |
+4816 |                 let mut aq: Option<u16>;
+     |                     ----^^
+     |                     |
+     |                     help: remove this `mut`
+
+warning: unused variable: `lo`
+    --> src/nochunk.rs:6093:48
+     |
+6093 |                     let group_c = if let Some((lo, hi, c)) =
+     |                                                ^^ help: if this is intentional, prefix it with an underscore: `_lo`
+
+warning: value assigned to `heights` is never read
+   --> src/pack.rs:310:23
+    |
+310 |     let mut heights = [0i32; 8];
+    |                       ^^^^^^^^^ this value is reassigned later and never used
+...
+316 |             heights = [0i32; 8];
+    |             ------------------- `heights` is overwritten here before the previous value is read
+
+warning: unused variable: `d`
+  --> src/features_math.rs:85:14
+   |
+85 | fn corrected(d: f64, g: f64, java_lo: u32) -> f64 {
+   |              ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: unused variable: `t`
+    --> src/features_tree.rs:1026:9
+     |
+1026 |         t: &TrunkCfg,
+     |         ^ help: if this is intentional, prefix it with an underscore: `_t`
+
+warning: variable does not need to be mutable
+    --> src/features_tree.rs:1081:13
+     |
+1081 |         let mut max = 0.max(free - 1 + sample_uniform_off(rng, so_lo, so_hi));
+     |             ----^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `cfg`
+    --> src/features_tree.rs:1696:59
+     |
+1696 |     fn place_root(&mut self, rp: &RootCfg, pos: BlockPos, cfg: &TreeCfg, rng: &mut WorldgenRandom) {
+     |                                                           ^^^ help: if this is intentional, prefix it with an underscore: `_cfg`
+
+warning: unused variable: `level`
+    --> src/features_tree.rs:2470:13
+     |
+2470 |         let level = self.ctx.level;
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_level`
+
+warning: unused variable: `placement`
+   --> src/features_place.rs:256:35
+    |
+256 |     let Some(PlacedDef { feature, placement }) = reg.placed.get(name) else {
+    |                                   ^^^^^^^^^ help: try ignoring the field: `placement: _`
+
+warning: unused variable: `st`
+   --> src/features_place.rs:489:17
+    |
+489 |             let st = ctx.level.state(pos);
+    |                 ^^ help: if this is intentional, prefix it with an underscore: `_st`
+
+warning: variable does not need to be mutable
+    --> src/features_place.rs:1142:9
+     |
+1142 |     let mut place_base = |p: BlockPos, ops: &mut Vec<DecoOp>| -> bool {
+     |         ----^^^^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `level`
+    --> src/features_place.rs:1260:5
+     |
+1260 |     level: &dyn DecoLevelExt,
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_level`
+
+warning: unused variable: `level`
+    --> src/features_place.rs:1316:5
+     |
+1316 |     level: &dyn DecoLevelExt,
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_level`
+
+warning: unused variable: `replaceable_tag`
+    --> src/features_place.rs:1796:5
+     |
+1796 |     replaceable_tag: &str,
+     |     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_replaceable_tag`
+
+warning: variable does not need to be mutable
+    --> src/features_place.rs:3700:9
+     |
+3700 |     let mut boundary = |grid: &[bool; 2048], xx: usize, zz: usize, yy: usize| -> bool {
+     |         ----^^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src/features_place.rs:4514:17
+     |
+4514 |             let mut dir_pos = |d: u8| -> BlockPos {
+     |                 ----^^^^^^^
+     |                 |
+     |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> src/features_place_ffi.rs:30:17
+   |
+30 |     pub fn seal(mut reg: FeatureRegistry, uid_order: &[String]) -> Self {
+   |                 ----^^^
+   |                 |
+   |                 help: remove this `mut`
+
+warning: value assigned to `r` is never read
+   --> src/features_master.rs:821:13
+    |
+821 |             r += 1;
+    |             ^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: unused variable: `ctx`
+    --> src/features_jni.rs:1217:5
+     |
+1217 |     ctx: jlong,
+     |     ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
+
+warning: unused variable: `below`
+    --> src/features_snap.rs:2535:9
+     |
+2535 |         below: BlockPos,
+     |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_below`
+
+warning: unused variable: `xz_multiplier`
+   --> src/n263.rs:891:13
+    |
+891 |         let xz_multiplier = 684.412 * xz_scale;
+    |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_xz_multiplier`
+
+warning: unused variable: `fill_done`
+    --> src/df263.rs:3446:9
+     |
+3446 |     let fill_done = std::cell::Cell::new(false);
+     |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fill_done`
+
+warning: unused variable: `s`
+    --> src/df263_router.rs:1255:49
+     |
+1255 |         let edge_term = |top: f32, bottom: f32, s: &mut Self| -> SamRef {
+     |                                                 ^ help: if this is intentional, prefix it with an underscore: `_s`
+
+warning: unused variable: `n`
+   --> src/vecf.rs:915:9
+    |
+915 |     let n = out.len();
+    |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: variable does not need to be mutable
+   --> src/carver263.rs:605:13
+    |
+605 |         let mut horizontal_rotation = rng.next_f32() * (std::f64::consts::PI as f32 * 2.0);
+    |             ----^^^^^^^^^^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> src/carver263.rs:606:13
+    |
+606 |         let mut vertical_rotation = self.vertical_rotation.sample(rng);
+    |             ----^^^^^^^^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `min_grid_y`
+   --> src/aquifer263.rs:302:13
+    |
+302 |         let min_grid_y = grid_y(volume.min_y + 1) + -1;
+    |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_grid_y`
+
+warning: unused variable: `max_grid_y`
+   --> src/aquifer263.rs:303:13
+    |
+303 |         let max_grid_y = grid_y(volume.max_block_y() + 1) + 1;
+    |             ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_max_grid_y`
+
+warning: unused variable: `cx`
+   --> src/fill263.rs:588:9
+    |
+588 |         cx: i32,
+    |         ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: unused variable: `cz`
+   --> src/fill263.rs:589:9
+    |
+589 |         cz: i32,
+    |         ^^ help: if this is intentional, prefix it with an underscore: `_cz`
+
+warning: variable does not need to be mutable
+   --> src/biome263.rs:182:9
+    |
+182 |     let mut prev: Option<[i64; 7]> = None;
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `ty`
+   --> src/surface263.rs:725:26
+    |
+725 |         if let Some((tx, ty, tz)) = trace_target() {
+    |                          ^^ help: if this is intentional, prefix it with an underscore: `_ty`
+
+warning: unused variable: `dist_y`
+   --> src/surface263.rs:762:21
+    |
+762 |                 let dist_y = if y_even { fract_y } else { fract_y - 1.0 };
+    |                     ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dist_y`
+
+warning: unused variable: `ty`
+    --> src/surface263.rs:1132:34
+     |
+1132 |                 if let Some((tx, ty, tz)) = trace_target() {
+     |                                  ^^ help: if this is intentional, prefix it with an underscore: `_ty`
+
+warning: unused variable: `ty`
+    --> src/surface263.rs:1162:34
+     |
+1162 |                 if let Some((tx, ty, tz)) = trace_target() {
+     |                                  ^^ help: if this is intentional, prefix it with an underscore: `_ty`
+
+warning: unused variable: `min_y`
+    --> src/surface263.rs:2264:5
+     |
+2264 |     min_y: i32,
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_min_y`
+
+warning: unused variable: `height`
+    --> src/surface263.rs:2265:5
+     |
+2265 |     height: i32,
+     |     ^^^^^^ help: if this is intentional, prefix it with an underscore: `_height`
+
+warning: unused variable: `chunk_hms`
+    --> src/bridge_deco.rs:1363:13
+     |
+1363 |         let chunk_hms: RefCell<
+     |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_chunk_hms`
+
+warning: variable does not need to be mutable
+    --> src/ffi.rs:1231:9
+     |
+1231 |     let mut memo = crate::density::MemoCtx::new(compiled.arena.len())
+     |         ----^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: function `blend_noprobe` is never used
+    --> src/noise.rs:2663:4
+     |
+2663 | fn blend_noprobe() -> bool {
+     |    ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DF_DIR` is never used
+  --> src/worldgen.rs:39:7
+   |
+39 | const DF_DIR: &str = "worldgen/density_function/";
+   |       ^^^^^^
+
+warning: constant `NOISE_DIR` is never used
+  --> src/worldgen.rs:40:7
+   |
+40 | const NOISE_DIR: &str = "worldgen/noise/";
+   |       ^^^^^^^^^
+
+warning: associated items `new` and `as_const` are never used
+    --> src/density.rs:651:8
+     |
+ 650 | impl<'a> Compiler<'a> {
+     | --------------------- associated items in this implementation
+ 651 |     fn new(wg: &'a WorldGen) -> Compiler<'a> {
+     |        ^^^
+...
+1006 |     fn as_const(&self, idx: u32) -> (bool, f64) {
+     |        ^^^^^^^^
+
+warning: function `seed_unused` is never used
+    --> src/density.rs:1292:4
+     |
+1292 | fn seed_unused() -> i64 {
+     |    ^^^^^^^^^^^
+
+warning: method `slice_set` is never used
+    --> src/density.rs:1636:8
+     |
+1617 | impl InterpState {
+     | ---------------- method in this implementation
+...
+1636 |     fn slice_set(&mut self, s: &mut [f64], slot: u16, z: usize, y: usize, v: f64) {
+     |        ^^^^^^^^^
+
+warning: function `arr4` is never used
+    --> src/density.rs:1884:4
+     |
+1884 | fn arr4(a: &[f64], b: &[f64], c: &[f64]) -> ([f64; 4], [f64; 4], [f64; 4]) {
+     |    ^^^^
+
+warning: function `arr8` is never used
+    --> src/density.rs:1897:4
+     |
+1897 | fn arr8(a: &[f64], b: &[f64], c: &[f64]) -> ([f64; 8], [f64; 8], [f64; 8]) {
+     |    ^^^^
+
+warning: function `arri4` is never used
+    --> src/density.rs:1909:4
+     |
+1909 | fn arri4(a: &[i32], b: &[i32], c: &[i32]) -> ([i32; 4], [i32; 4], [i32; 4]) {
+     |    ^^^^^
+
+warning: function `arri8` is never used
+    --> src/density.rs:1921:4
+     |
+1921 | fn arri8(a: &[i32], b: &[i32], c: &[i32]) -> ([i32; 8], [i32; 8], [i32; 8]) {
+     |    ^^^^^
+
+warning: function `bucketize` is never used
+   --> src/biomes.rs:227:4
+    |
+227 | fn bucketize(nodes: &[Node]) -> Vec<Vec<Node>> {
+    |    ^^^^^^^^^
+
+warning: constant `SEARCH_MEMO_CAP` is never used
+    --> src/biomes.rs:1031:7
+     |
+1031 | const SEARCH_MEMO_CAP: usize = SEARCH_MEMO_BANKS * SEARCH_MEMO_BANK_CAP;
+     |       ^^^^^^^^^^^^^^^
+
+warning: field `cell` is never read
+   --> src/nochunk.rs:178:5
+    |
+174 | struct AqCand {
+    |        ------ field in this struct
+...
+178 |     cell: usize,
+    |     ^^^^
+
+warning: field `cellfill_stack` is never read
+   --> src/nochunk.rs:420:5
+    |
+345 | pub struct ChunkGen<'e> {
+    |            -------- field in this struct
+...
+420 |     cellfill_stack: Vec<f64>,
+    |     ^^^^^^^^^^^^^^
+
+warning: associated items `new` and `get` are never used
+    --> src/nochunk.rs:1649:8
+     |
+1648 | impl PrelimCache {
+     | ---------------- associated items in this implementation
+1649 |     fn new() -> PrelimCache {
+     |        ^^^
+...
+1737 |     fn get(&self, key: u64) -> Option<i32> {
+     |        ^^^
+
+warning: function `optional_distance_at` is never used
+   --> src/features_tree.rs:302:4
+    |
+302 | fn optional_distance_at(s: &str) -> Option<i32> {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `VINE_FACE` is never used
+    --> src/features_tree.rs:1735:7
+     |
+1735 | const VINE_FACE: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+     |       ^^^^^^^^^
+
+warning: function `decode_anchor` is never used
+   --> src/features_json.rs:623:4
+    |
+623 | fn decode_anchor(j: &Json) -> Option<HP> {
+    |    ^^^^^^^^^^^^^
+
+warning: field `cur` is never read
+   --> src/features_snap.rs:805:5
+    |
+800 | struct GateGrid {
+    |        -------- field in this struct
+...
+805 |     cur: Vec<i32>,
+    |     ^^^
+
+warning: field `biof_memo` is never read
+   --> src/features_snap.rs:921:5
+    |
+893 | pub struct ChunkLevel<'a> {
+    |            ---------- field in this struct
+...
+921 |     biof_memo: &'a std::cell::RefCell<CoordMap<(i32, i32, i32, u32), bool>>,
+    |     ^^^^^^^^^
+
+warning: function `field3` is never used
+  --> src/df263_pack.rs:75:4
+   |
+75 | fn field3<'a>(v: &'a Json, k263: &str, k1218: &str, alt: &str, ctx: &str) -> Result<&'a Json, String> {
+   |    ^^^^^^
+
+warning: field `seed` is never read
+  --> src/df263_pack.rs:85:5
+   |
+84 | pub struct PackCompiler<'a> {
+   |            ------------ field in this struct
+85 |     seed: i64,
+   |     ^^^^
+
+warning: method `unary` is never used
+   --> src/df263_pack.rs:843:8
+    |
+122 | impl<'a> PackCompiler<'a> {
+    | ------------------------- method in this implementation
+...
+843 |     fn unary(&mut self, v: &Json, op: UnOp, ctx: &str) -> Result<SamRef, String> {
+    |        ^^^^^
+
+warning: function `similarity_raw` is never used
+  --> src/aquifer263.rs:63:4
+   |
+63 | fn similarity_raw(_d1: f64, _d2: f64) -> f64 {
+   |    ^^^^^^^^^^^^^^
+
+warning: field `grid_size_y` is never read
+   --> src/aquifer263.rs:115:5
+    |
+106 | pub struct Aquifer263 {
+    |            ---------- field in this struct
+...
+115 |     grid_size_y: i32,
+    |     ^^^^^^^^^^^
+
+warning: method `len` is never used
+   --> src/bridge_deco.rs:776:8
+    |
+757 | impl<K: Eq + std::hash::Hash + Copy, V> Lru<K, V> {
+    | ------------------------------------------------- method in this implementation
+...
+776 |     fn len(&self) -> usize {
+    |        ^^^
+
+warning: field `ov_cols` is never read
+    --> src/bridge_deco.rs:1595:5
+     |
+1587 | pub struct BridgeLevel<'a> {
+     |            ----------- field in this struct
+...
+1595 |     ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
+     |     ^^^^^^^
+
+warning: function `TIME_MUT` should have a snake case name
+    --> src/features_place.rs:2888:12
+     |
+2888 |     pub fn TIME_MUT(slot: usize) -> &'static AtomicU64 {
+     |            ^^^^^^^^ help: convert the identifier to snake case: `time_mut`
+     |
+     = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: direct cast of function item into an integer
+   --> src/prof.rs:163:30
+    |
+163 |             handler: on_prof as usize,
+    |                              ^^^^^^^^
+    |
+    = note: `#[warn(function_casts_as_integer)]` on by default
+help: first cast to a pointer `as *const ()`
+    |
+163 |             handler: on_prof as *const () as usize,
+    |                              ++++++++++++
+
+warning: `crussty_chunkgen` (lib) generated 106 warnings (run `cargo fix --lib -p crussty_chunkgen` to apply 70 suggestions)
+    Finished `relfast` profile [optimized + debuginfo] target(s) in 0.03s
+     Running `target/relfast/decoab 40 40 16`
+cores: 2 (window pool width caps at 4)
+[crussty] surface263: native MaterialSystem built
+[crussty] bridge deco ACTIVE (mat3): registry 406 names (base 22 frozen), 379 deco states, zoom seed 3050481926029917891, kill-switch CRUS_DECO_BRIDGE=0
+fill-bytes hash: 2c9a19c31e4506b5
+ore_prof calls (cumulative): tag=84737 nodes=24892 hm=66603 air=25073 cverd=2070587 cells=0 ore=66603 bplan=24892 gq=0 gb=0 wgc=0 cverdb=0 biof=0
+ore_prof stage ns (diag): tag=0 nodes=0 hm=0 air=0 cverd=0 ore=0 bplan=0 gq_t=80847017 build_t=77545289 cverdb_t=0 biof=0 biof_t=0
+CC NODEDIAG --- after pass A (cold, single-fill regime) ---
+fill-bytes hash: 2c9a19c31e4506b5
+ore_prof calls (cumulative): tag=84737 nodes=24892 hm=66603 air=25073 cverd=2070587 cells=0 ore=66603 bplan=24892 gq=0 gb=0 wgc=0 cverdb=0 biof=0
+ore_prof stage ns (diag): tag=0 nodes=0 hm=0 air=0 cverd=0 ore=0 bplan=0 gq_t=81081532 build_t=77910780 cverdb_t=0 biof=0 biof_t=0
+[crussty] surface263: native MaterialSystem built
+fill-bytes hash: b3413b996d4cce56
+ore_prof calls (cumulative): tag=0 nodes=0 hm=0 air=0 cverd=0 cells=0 ore=0 bplan=0 gq=0 gb=0 wgc=0 cverdb=0 biof=0
+A cold deco (whole pipeline): 11246 ms (43.9 ms/ch)
+B hot deco (own terrain + apply): 9580 ms (37.4 ms/ch)
+C terrain-only floor: 2537 ms (9.9 ms/ch)
+=> deco compute (turns + window fills): 6.5 ms/ch
+=> apply + tail overhead: 27.5 ms/ch
