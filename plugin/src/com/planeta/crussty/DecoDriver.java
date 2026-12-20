@@ -1149,6 +1149,12 @@ public final class DecoDriver extends BlockPopulator {
             int var33 = 0;
             boolean var34 = var28 == 0 && var30 > 0;
             int var35 = var34 ? 1 : var28;
+            // cont-217: hoist reg() out of the per-op loop — this.reg() was a
+            // ThreadLocal.get PER OP (1.49M/window); after GC the map probe
+            // misses (getEntryAfterMiss) and expunges stale entries with
+            // Reference.refersTo per slot (~5-6% of P1 worker wall in the AP
+            // profile). One get per batch; the region is immutable per batch.
+            final WorldGenRegion varRegBatch = this.reg();
 
             for (int var36 = 0; var36 < var35; var36++) {
                int var37 = var22 + var36;
@@ -1171,17 +1177,134 @@ public final class DecoDriver extends BlockPopulator {
                }
 
                int var41 = 0;
+               // cont-217 bulk fast-path apply with a section RUN-CACHE.
+               // The per-op applyOpStatic resolved WorldGenRegion.getChunk +
+               // getSectionIndex + getSection for EVERY op (~1.49M/window);
+               // ops arrive in feature order — consecutive ops almost always
+               // land in the same section (ore veins, leaf runs). This loop
+               // replicates the flag&16 section fast path EXACTLY (same
+               // state mutations, same setBlockState(pos..., false)) with
+               // the last (chunk, section) pair cached, and routes every
+               // other op through applyOpStatic unchanged (identical
+               // return/dropped-op semantics).
+               int var41rCx = Integer.MIN_VALUE;
+               int var41rCz = Integer.MIN_VALUE;
+               ChunkAccess var41rChunk = null;
+               int var41rSecIdx = Integer.MIN_VALUE;
+               LevelChunkSection var41rSec = null;
+               // exact-tuple state cache (16 direct slots, full compare — no
+               // bit-packing, so no key-collision risk): (stateId, flag, prop)
+               final int[] var41cS = new int[16];
+               final int[] var41cF = new int[16];
+               final int[] var41cP = new int[16];
+               final BlockState[] var41cV = new BlockState[16];
 
                for (int var42 = 0; var42 < var40; var42++) {
-                  if (!applyOpStatic(this.reg(), var5, var7, var11, (var33 + var42) * 6)) {
-                     if (var41 * 3 + 2 >= var12.length) {
-                        var12 = Arrays.copyOf(var12, var12.length * 2);
+                  int var42o = (var33 + var42) * 6;
+                  int var42f = var11[var42o + 4];
+                  if ((var42f & 32) == 0 && (var42f & 16) != 0) {
+                     int var42st = var11[var42o + 3];
+                     BlockState var42base = null;
+                     if (var42st >= 0 && var42st < STATES.length) {
+                        BlockState[] var42sf = STATE_FAST;
+                        var42base = var42sf != null && var42st < var42sf.length
+                           ? var42sf[var42st]
+                           : state(STATES[var42st]);
+                        if (var42base == null) {
+                           if (!applyOpStatic(varRegBatch, var5, var7, var11, var42o)) {
+                              if (var41 * 3 + 2 >= var12.length) {
+                                 var12 = Arrays.copyOf(var12, var12.length * 2);
+                              }
+                              var12[var41 * 3] = var11[var42o];
+                              var12[var41 * 3 + 1] = var11[var42o + 1];
+                              var12[var41 * 3 + 2] = var11[var42o + 2];
+                              var41++;
+                           }
+                           continue;
+                        }
+                     } else {
+                        if (!applyOpStatic(varRegBatch, var5, var7, var11, var42o)) {
+                           if (var41 * 3 + 2 >= var12.length) {
+                              var12 = Arrays.copyOf(var12, var12.length * 2);
+                           }
+                           var12[var41 * 3] = var11[var42o];
+                           var12[var41 * 3 + 1] = var11[var42o + 1];
+                           var12[var41 * 3 + 2] = var11[var42o + 2];
+                           var41++;
+                        }
+                        continue;
                      }
 
-                     var12[var41 * 3] = var11[(var33 + var42) * 6];
-                     var12[var41 * 3 + 1] = var11[(var33 + var42) * 6 + 1];
-                     var12[var41 * 3 + 2] = var11[(var33 + var42) * 6 + 2];
-                     var41++;
+                     int var42pr = var11[var42o + 5];
+                     int var42slot = (var42st * 31 + var42f * 7 + var42pr) & 15;
+                     BlockState var42s = var41cV[var42slot];
+                     if (var42s == null || var41cS[var42slot] != var42st + 1
+                        || var41cF[var42slot] != var42f || var41cP[var42slot] != var42pr) {
+                        var42s = var42base;
+                        if ((var42f & 2) != 0) {
+                           try {
+                              int var42ax = var42f >> 2 & 3;
+                              var42s = (BlockState)var42s.trySetValue(RotatedPillarBlock.AXIS, AXES[var42ax]);
+                           } catch (Throwable var42t) {
+                           }
+                        }
+                        if ((var42f & 2) == 0 && (var42f & 192) == 0 && var42pr != 0) {
+                           try {
+                              int var42d = var42pr & 15;
+                              if (var42d >= 1 && var42d <= 7) {
+                                 var42s = (BlockState)var42s.trySetValue(BlockStateProperties.DISTANCE, var42d);
+                              }
+                              if ((var42pr & 16) != 0) {
+                                 var42s = (BlockState)var42s.trySetValue(BlockStateProperties.WATERLOGGED, Boolean.TRUE);
+                              }
+                           } catch (Throwable var42t) {
+                           }
+                        }
+                        var41cS[var42slot] = var42st + 1;
+                        var41cF[var42slot] = var42f;
+                        var41cP[var42slot] = var42pr;
+                        var41cV[var42slot] = var42s;
+                     }
+
+                     int var42wx = var5 + var11[var42o];
+                     int var42wy = var11[var42o + 1];
+                     int var42wz = var7 + var11[var42o + 2];
+                     int var42cx = var42wx >> 4;
+                     int var42cz = var42wz >> 4;
+                     if (var42cx != var41rCx || var42cz != var41rCz) {
+                        var41rChunk = varRegBatch.getChunk(var42cx, var42cz);
+                        var41rCx = var42cx;
+                        var41rCz = var42cz;
+                        var41rSecIdx = Integer.MIN_VALUE;
+                     }
+                     int var42si = varRegBatch.getSectionIndex(var42wy);
+                     if (var42si < 0 || var42si >= var41rChunk.getSectionsCount()) {
+                        // mirror applyOpStatic's out-of-section answer: false
+                        // (the op is recorded dropped, same as before)
+                        if (var41 * 3 + 2 >= var12.length) {
+                           var12 = Arrays.copyOf(var12, var12.length * 2);
+                        }
+                        var12[var41 * 3] = var11[var42o];
+                        var12[var41 * 3 + 1] = var11[var42o + 1];
+                        var12[var41 * 3 + 2] = var11[var42o + 2];
+                        var41++;
+                        continue;
+                     }
+                     if (var42si != var41rSecIdx) {
+                        var41rSec = var41rChunk.getSection(var42si);
+                        var41rSecIdx = var42si;
+                     }
+                     var41rSec.setBlockState(var42wx & 15, var42wy & 15, var42wz & 15, var42s, false);
+                  } else {
+                     if (!applyOpStatic(varRegBatch, var5, var7, var11, var42o)) {
+                        if (var41 * 3 + 2 >= var12.length) {
+                           var12 = Arrays.copyOf(var12, var12.length * 2);
+                        }
+                        var12[var41 * 3] = var11[var42o];
+                        var12[var41 * 3 + 1] = var11[var42o + 1];
+                        var12[var41 * 3 + 2] = var11[var42o + 2];
+                        var41++;
+                     }
                   }
                }
 

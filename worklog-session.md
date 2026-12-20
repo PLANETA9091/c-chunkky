@@ -11626,3 +11626,34 @@ CRUS_ORE_TIMING маппится в diag-гейт.
 - Пуш: см. PROGRESS.json (cont-216).
 - Хвост дня: canon-контроль 3.590 (дрейф-эра, FULL-хвост +250-350ms; пин WT=2
   верифицирован in vivo), PUMP=2 @ WT=2 3.609 = нейтрал/регресс. Пуш 0b83e843.
+
+### cont-217 (2026-12-20, sandbox #39): директива «добей максимум» — recovery #40, пере-инструментация (PHC/AP/schedstat/wchan), 3 парити-чистых среза (wall-нейтрал), физика 3.0 закрыта третьим каноном
+
+- RECOVERY #40: re-clone 1cdc2b74; JDK из tools/jdk25.tar.gz; paper.jar build 222
+  (fill.papermc.io v3, sha f649771a) + patchonly-bootstrap; env.sh; relfast+plugin;
+  ffi.rs test-digest Arc<str> фикс; **118/118 goldens + decoab 2c9a19c31e4506b5**;
+  база 3.284s = 5.70 ms/ch ✓ полоса cont-216.
+- PHC WT=2: P0 659ms/0.886 CPU-s (d67%) / P1 1900ms/2.765 (d73%) / P2 566ms/0.855
+  (d76%). AP P1 wall: натив ~42%, Java-мосты ~12% (reg ThreadLocal expunge ~6%),
+  JNI ~5%, malloc ~5%, waits: sessions_lock 1.7% + safepoints 1.4%.
+- schedstat-проба (kernel): duty воркеров 66%, wait_runnable 8.5% → растяжка
+  НЕ desched (урок WT=4 не переносится); ~25% blocked = task-delivery idle.
+  wchan ненадёжен (kptr-restrict); post-window парки pollTasks подтверждены.
+- Ленд: sessions sharding (16 шардов по ctx id, все id-aware пути →
+  sessions_lock_id); reg()-hoist (1.49M ThreadLocal.get → 676); bulk apply
+  section run-cache (точный 16-слотовый state-кэш БЕЗ бит-пакинга — коллизия
+  ключа ловилась на ревью; apply 0.70→0.23ms/batch). Парити: goldens 118/118,
+  decoab 2c9a19, region_diff treatment 6 ≪ cut-noise 62 → PASS.
+- Wall: НЕЙТРАЛ (b 3.253 mean / c 3.421 с выбросом c1; b3 3.291 = c3 3.293;
+  эра 3.244-3.246) — apply был перекрыт, drain = throughput батчей (урок
+  cont-208/211 повторён). ZGC generational нейтрал (3.245/3.246 vs G1 3.244).
+- Позиция: канон 3.24-3.29s = **5.63-5.72 ms/ch**; пол CPU/2 = 3.65-3.90 при
+  100% упаковке (факт 66-73%). 3.0 = CPU ≤3.46 AND упаковка ≥97% — закрыто
+  (плоский профиль, handoff-пространство cont-207..216). Физика подтверждена
+  kernel-счётчиками независимо от ThreadMXBean/AP.
+
+### Отброшено с причинами
+- ZGC/AlwaysPreTouch: паузы young-G1 = 100-160ms/окно — не биндер стены.
+- wchan-сэмплер как вердикт-инструмент: /proc wchan за kptr-restrict.
+- Бит-пакинг state-ключа bulk-apply: (stateId<<12)|(flag<<4)|prop — перекрытие
+  битов = возможный неверный state (парити-риск) → точный full-compare кэш.

@@ -1192,7 +1192,7 @@ impl<'a> DecoLevelExt for JniLevel<'a> {
 // JNI exports
 // ---------------------------------------------------------------------------
 
-use crate::ffi::sessions_lock;
+use crate::ffi::sessions_lock_id;
 
 /// Best-effort panic payload to string (String / &'static str / opaque).
 fn panic_msg(p: &Box<dyn std::any::Any + Send>) -> String {
@@ -1276,7 +1276,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoStates
     ctx: jlong,
 ) -> jobjectArray {
     let tbl = *env;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
         .and_then(|c| c.deco.as_ref()) else {
         return std::ptr::null_mut();
@@ -1310,7 +1310,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoPlan(
     ctx: jlong,
 ) -> jobjectArray {
     let tbl = *env;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
         .and_then(|c| c.deco.as_ref()) else {
         return std::ptr::null_mut();
@@ -1359,7 +1359,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoChunkP
     out: jni_sys::jintArray,
 ) -> jint {
     let tbl = *env;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
         .and_then(|c| c.deco.as_ref()) else {
         return -1;
@@ -1438,7 +1438,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         return -1;
     }
     let tbl = *env;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
         .and_then(|c| c.deco.as_ref()) else {
         return -1;
@@ -1715,7 +1715,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // may have already landed — drop the staged keys so no stale pool entry
     // survives the divergence.
     if crate::features_snap::snap_pool_enabled() {
-        if let Some(d0) = sessions_lock().as_ref().and_then(|m| m.get(&(ctx as i64))) {
+        if let Some(d0) = sessions_lock_id(ctx as i64).as_ref().and_then(|m| m.get(&(ctx as i64))) {
             if let Some(c0) = d0.deco.as_ref() {
                 if let Some((ns, keys)) = c0.pending_snap_drop.borrow_mut().take() {
                     crate::features_snap::snap_pool_drop_keys(ns, &keys);
@@ -1743,7 +1743,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // happen inside a batch (delegates/freezes are boundaries; the level
     // upcalls resolve to pure Java).
     let d_ptr: *const crate::features_master::DecoCtx = {
-        let guard = sessions_lock();
+        let guard = sessions_lock_id(ctx as i64);
         let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
             .and_then(|c| c.deco.as_ref()) else {
             return -1;
@@ -2141,7 +2141,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoChunkB
     zoom_seed: jlong,
 ) {
     prof_chunk_tick();
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     if let Some(d) = guard
         .as_ref()
         .and_then(|m| m.get(&(ctx as i64)))
@@ -2206,7 +2206,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         return -1;
     }
     let tbl = *env;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard.as_ref().and_then(|m| m.get(&(ctx as i64)))
         .and_then(|c| c.deco.as_ref()) else {
         return -1;
@@ -2410,7 +2410,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoOpsDro
             return;
         }
         let slice = std::slice::from_raw_parts(p as *const i32, len);
-        let guard = sessions_lock();
+        let guard = sessions_lock_id(ctx as i64);
         if let Some(d) = guard
             .as_ref()
             .and_then(|m| m.get(&(ctx as i64)))
@@ -2500,7 +2500,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoDelega
     _class: jni_sys::jclass,
     ctx: jlong,
 ) {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     if let Some(d) = guard
         .as_ref()
         .and_then(|m| m.get(&(ctx as i64)))
@@ -2532,7 +2532,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSnapTa
     if !crate::features_snap::snap_pool_enabled() {
         return 0;
     }
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard
         .as_ref()
         .and_then(|m| m.get(&(ctx as i64)))
@@ -2560,7 +2560,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSnapPo
     if !crate::features_snap::snap_pool_enabled() {
         return 0;
     }
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let Some(d) = guard
         .as_ref()
         .and_then(|m| m.get(&(ctx as i64)))
@@ -2596,7 +2596,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSetFla
 ) {
     let tbl = *env;
     let len = ((*tbl).v1_1.GetArrayLength)(env, flags as jni_sys::jarray) as usize;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     // addressed-ctx length check first (pre-existing warn keyed on the caller's ctx)
     if let Some(d) = guard
         .as_ref()

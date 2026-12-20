@@ -249,6 +249,47 @@ fn build_biome_state(
 pub(crate) static SESSIONS: Mutex<Option<HashMap<i64, Box<Ctx>>>> = Mutex::new(None);
 static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
 
+// ---------------------------------------------------------------------------
+// cont-217 SHARDED sessions registry. The single global Mutex<Option<HashMap>>
+// serialized every JNI entry (fill / decoChunkBegin / decoRunBatch / fillBiomes
+// / base_height / carve) on ONE futex — the AP P1 wall profile of the WT=2
+// canon caught real lock_contended waits on decoChunkBegin (13 samples) and
+// fillBiomes (11) as workers + the prewarm lanes cross-stepped. Sharding by
+// ctx id removes the cross-ctx contention entirely: ids are sequential
+// (NEXT_ID), so ids 0..15 land in distinct shards and the whole hot window
+// (2 workers, <=8 ctxs) never shares a lock. COLD/rare paths (bench probes,
+// write_short_array, log_warn, tests) keep the plain sessions_lock() — same
+// map semantics, different lock instance is FINE because every ctx lives in
+// exactly ONE shard for its whole lifetime (insert and lookup shard by the
+// same id) — but every path must read through the SAME shard the insert used,
+// so ALL id-aware paths go through sessions_lock_id. The plain sessions_lock()
+// remains only for paths with NO id at hand (never touching a ctx).
+// ---------------------------------------------------------------------------
+type SessionsMap = Option<HashMap<i64, Box<Ctx>>>;
+const SESS_SHARDS: usize = 16;
+static SESSIONS_SHARDS: std::sync::LazyLock<Vec<Mutex<SessionsMap>>> =
+    std::sync::LazyLock::new(|| {
+        (0..SESS_SHARDS)
+            .map(|_| Mutex::new(None))
+            .collect::<Vec<_>>()
+    });
+
+#[inline]
+fn sessions_shard(id: i64) -> &'static Mutex<SessionsMap> {
+    // ids are sequential from NEXT_ID (0,1,2,...) — id & 15 gives distinct
+    // shards for up to 16 live ctxs; wrap-safety beyond that is hash-quality
+    // only (correctness never depends on the distribution).
+    &SESSIONS_SHARDS[(id as usize) & (SESS_SHARDS - 1)]
+}
+
+/// Panic-tolerant shard lock for a concrete ctx id (see SESSIONS doc above).
+#[inline]
+pub(crate) fn sessions_lock_id(
+    id: i64,
+) -> std::sync::MutexGuard<'static, SessionsMap> {
+    sessions_shard(id).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Panic-tolerant SESSIONS lock. The deco JNI entries catch placement panics
 /// (cont-93: a panic unwinding across the extern "system" boundary ABORTS the
 /// JVM — run 41324500487 deco lanes died exactly that way, silently) — a
@@ -257,7 +298,7 @@ static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new
 /// The map itself stays consistent: the guarded calls (chunk_plan /
 /// run_feature_master) mutate no cross-run invariants, and every deco panic
 /// is logged at its catch site.
-pub(crate) fn sessions_lock() -> std::sync::MutexGuard<'static, Option<HashMap<i64, Box<Ctx>>>> {
+pub(crate) fn sessions_lock() -> std::sync::MutexGuard<'static, SessionsMap> {
     SESSIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -455,7 +496,7 @@ pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
     env.wg.sea_level = sea_level as i64;
     let env: &'static DEnv = Box::leak(env);
     let gen = ChunkGen::new(env);
-    let mut map = sessions_lock();
+    let mut map = sessions_lock_id(id);
     map.get_or_insert_with(HashMap::new).insert(
         id,
         Box::new(Ctx {
@@ -602,7 +643,7 @@ pub fn ctx_new_assets(
     } else {
         None
     };
-    let mut map = sessions_lock();
+    let mut map = sessions_lock_id(id);
     map.get_or_insert_with(HashMap::new).insert(
         id,
         Box::new(Ctx {
@@ -623,7 +664,7 @@ pub fn ctx_new_assets(
 }
 
 pub fn ctx_free(id: i64) {
-    if let Some(map) = sessions_lock().as_mut() {
+    if let Some(map) = sessions_lock_id(id).as_mut() {
         map.remove(&id);
     }
 }
@@ -865,7 +906,7 @@ pub fn v263_fill_tail(
 
 /// Diagnostic: geometry dump of a ctx's pack engine (CRUS_GEOM in dpperf).
 pub fn geom_dump_of(id: i64) -> Option<String> {
-    let map_guard = sessions_lock();
+    let map_guard = sessions_lock_id(id);
     let map = map_guard.as_ref().expect("sessions map");
     map.get(&id).map(|ctx| ctx.gen.geom_dump())
 }
@@ -883,7 +924,7 @@ pub fn fill(id: i64, cx: i32, cz: i32, out: &mut [u16; OUT_LEN]) {
     // Holding the lock across the whole fill serialized ALL noise fills AND
     // the biome fills against each other (~13ms exclusive each).
     let ctx_ptr: *mut Ctx = {
-        let mut map_guard = sessions_lock();
+        let mut map_guard = sessions_lock_id(id);
         let map = map_guard.as_mut().expect("sessions map");
         // Box<Ctx>: the heap value is STABLE across map rehash — the
         // raw-borrow invariant (b) is structural now, not protocol.
@@ -1109,7 +1150,7 @@ pub fn fill_terrain_into(
 /// Test helper: (registry snapshot, terrain-part length = base + surface ids;
 /// the deco ids start at the terrain length).
 pub fn registry_parts(id: i64) -> (Vec<String>, usize) {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(id);
     let Some(c) = guard.as_ref().and_then(|m| m.get(&id)) else {
         return (Vec::new(), 0);
     };
@@ -1263,7 +1304,7 @@ fn legacy_biome_name(bs: &BiomeState, sx: i32, sz: i32) -> Option<String> {
 /// the caller falls back to the NMS delegate (vanilla) path.
 pub fn base_height(id: i64, x: i32, z: i32, mode: i32) -> i32 {
     const FAIL: i32 = i32::MIN;
-    let mut map_guard = match SESSIONS.lock() {
+    let mut map_guard = match sessions_shard(id).lock() {
         Ok(g) => g,
         Err(_) => return FAIL,
     };
@@ -1303,7 +1344,7 @@ pub fn carve(
     io: &mut [u16; OUT_LEN],
 ) -> i32 {
     const FAIL: i32 = i32::MIN;
-    let mut map_guard = match SESSIONS.lock() {
+    let mut map_guard = match sessions_shard(id).lock() {
         Ok(g) => g,
         Err(_) => return FAIL,
     };
@@ -1354,7 +1395,7 @@ pub fn carve_fetch(
     allow_uniform: bool,
 ) -> (i32, i32) {
     const FAIL: i32 = i32::MIN;
-    let mut map_guard = match SESSIONS.lock() {
+    let mut map_guard = match sessions_shard(id).lock() {
         Ok(g) => g,
         Err(_) => return (FAIL, FAIL),
     };
@@ -1458,7 +1499,7 @@ pub(crate) fn embedded_biome_temps(names: &[String]) -> (Vec<f32>, Vec<bool>) {
 /// be overwritten (and worse, it would arm the native surface tail with a
 /// foreign id space); that is why the bridge is a SEPARATE constructor.
 fn bridge_arm_material(id: i64) {
-    let mut guard = sessions_lock();
+    let mut guard = sessions_lock_id(id);
     let Some(c) = guard.as_mut().and_then(|m| m.get_mut(&id)) else {
         return;
     };
@@ -1623,7 +1664,7 @@ pub extern "C" fn crussty_chunkgen_ctx_new(seed: i64, min_y: i32, height: i32) -
 /// surface states in first-appearance order.
 #[no_mangle]
 pub extern "C" fn crussty_chunkgen_registry_len(ctx: i64) -> i32 {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx);
     guard
         .as_ref()
         .and_then(|m| m.get(&ctx))
@@ -1636,7 +1677,7 @@ pub extern "C" fn crussty_chunkgen_registry_len(ctx: i64) -> i32 {
 /// (the Vec<CString> is built once at ctx creation and never mutated).
 #[no_mangle]
 pub extern "C" fn crussty_chunkgen_registry_name(ctx: i64, idx: i32) -> *const c_char {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx);
     guard
         .as_ref()
         .and_then(|m| m.get(&ctx))
@@ -1650,7 +1691,7 @@ pub extern "C" fn crussty_chunkgen_registry_name(ctx: i64, idx: i32) -> *const c
 /// plains-stub Biomes of the v2 payload).
 #[no_mangle]
 pub extern "C" fn crussty_chunkgen_biome_count(ctx: i64) -> i32 {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx);
     guard
         .as_ref()
         .and_then(|m| m.get(&ctx))
@@ -1661,7 +1702,7 @@ pub extern "C" fn crussty_chunkgen_biome_count(ctx: i64) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn crussty_chunkgen_biome_name(ctx: i64, idx: i32) -> *const c_char {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx);
     guard
         .as_ref()
         .and_then(|m| m.get(&ctx))
@@ -1689,7 +1730,7 @@ pub unsafe extern "C" fn crussty_chunkgen_fill_biomes(
         return -1;
     }
     let (b, min_y, height) = {
-        let guard = sessions_lock();
+        let guard = sessions_lock_id(ctx);
         let Some(c) = guard.as_ref().and_then(|m| m.get(&ctx)) else {
             return -3;
         };
@@ -1912,7 +1953,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBeard(
                     0,
                 );
                 {
-                    let mut map = sessions_lock();
+                    let mut map = sessions_lock_id(ctx as i64);
                     let map = map.as_mut().expect("sessions map");
                     if let Some(c) = map.get_mut(&ctx as &i64) {
                         if let Some(st) = c.v263.as_mut() {
@@ -1933,7 +1974,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBeard(
 /// batch). The Java CtxPool lock serializes all JNI work per ctx, so the
 /// override cannot race a demand fill on the SAME ctx.
 fn batch_set_threads(id: i64, threads: usize) -> usize {
-    let mut guard = sessions_lock();
+    let mut guard = sessions_lock_id(id);
     let map = guard.as_mut().expect("sessions map");
     let c = map.get_mut(&id).expect("ctx id");
     let saved = c.gen.slice_threads();
@@ -2028,7 +2069,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBatch(
         // legacy gen marks, appended to marksFlat at the cursor.
         if !mptr.is_null() {
             let mvec: Vec<i64> = {
-                let map = sessions_lock();
+                let map = sessions_lock_id(ctx as i64);
                 let map = map.as_ref().expect("sessions map");
                 match map.get(&(ctx as i64)) {
                     Some(c) => {
@@ -2086,7 +2127,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_carverSetE
         CARVE_IN_FILL_GLOBAL.store(on, std::sync::atomic::Ordering::Relaxed);
         return;
     }
-    let mut map = sessions_lock();
+    let mut map = sessions_lock_id(ctx as i64);
     if let Some(c) = map.as_mut().and_then(|m| m.get_mut(&(ctx as i64))) {
         if let Some(cv) = c.carver.as_mut() {
             cv.enabled = on;
@@ -2388,7 +2429,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBeardP
                     0,
                 );
                 {
-                    let mut map = sessions_lock();
+                    let mut map = sessions_lock_id(ctx as i64);
                     let map = map.as_mut().expect("sessions map");
                     if let Some(c) = map.get_mut(&ctx as &i64) {
                         if let Some(st) = c.v263.as_mut() {
@@ -2498,7 +2539,7 @@ unsafe fn fill_jni(
     }
     let mlen = ((*tbl).v1_1.GetArrayLength)(env, marks as jni_sys::jarray) as usize;
     let count = {
-        let map = sessions_lock();
+        let map = sessions_lock_id(ctx as i64);
         let map = map.as_ref().expect("sessions map");
         let c = map.get(&ctx as &i64).expect("ctx id");
         let m: &[i64] = if let Some(st) = c.v263.as_ref() {
@@ -2542,7 +2583,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_ctxBiomeNa
     ctx: jni_sys::jlong,
 ) -> jni_sys::jobjectArray {
     let tbl = *env;
-    let bs_guard = sessions_lock();
+    let bs_guard = sessions_lock_id(ctx as i64);
     // v263 ctxs carry the 26.3 preset biome source inside the Gen263 slot;
     // legacy ctxs use the pack-assets slot.
     let bs = bs_guard
@@ -2606,7 +2647,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_fillBiomes
     out: jni_sys::jintArray,
 ) -> jni_sys::jint {
     let tbl = *env;
-    let state_guard = sessions_lock();
+    let state_guard = sessions_lock_id(ctx as i64);
     let Some(c) = state_guard.as_ref().and_then(|m| m.get(&(ctx as i64))) else {
         return -1;
     };
@@ -2976,7 +3017,7 @@ fn hood263(
 /// Bench helper: the v263 biome grid + global store (no JNI).
 pub fn bench_fill_biomes263(id: i64, cx: i32, cz: i32, out: &mut [i32]) -> i32 {
     let (b, min_y, height) = {
-        let guard = sessions_lock();
+        let guard = sessions_lock_id(id);
         let Some((b, mn, h)) = guard
             .as_ref()
             .and_then(|m| m.get(&id))
@@ -3047,7 +3088,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_biome263Pr
     out: jni_sys::jlongArray,
 ) -> jni_sys::jint {
     let tbl = *env;
-    let state_guard = sessions_lock();
+    let state_guard = sessions_lock_id(ctx as i64);
     let Some(c) = state_guard.as_ref().and_then(|m| m.get(&(ctx as i64))) else {
         return -1;
     };
@@ -3084,7 +3125,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_biome263Pr
 /// Bench/plugin-test helper: compute + store the biome grid for one chunk
 /// (the native half of the plugin's fillBiomes, without JNI).
 pub fn bench_fill_biomes(id: i64, cx: i32, cz: i32, out: &mut [i32]) -> i32 {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(id);
     let map = guard.as_ref().expect("sessions map");
     let c = map.get(&id).expect("ctx id");
     let Some(state) = &c.biomes else { return -1 };
@@ -3121,7 +3162,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_surfaceSta
     ctx: jni_sys::jlong,
 ) -> jni_sys::jobjectArray {
     let tbl = *env;
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(ctx as i64);
     let states: &[String] = match guard
         .as_ref()
         .and_then(|m| m.get(&(ctx as i64)))
@@ -3189,7 +3230,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_surfaceSet
 
 /// Rust-side helper shared by JNI + bins: assign material ids + bands.
 pub fn surface_assign_ids(id: i64, ids: &[u16]) -> Result<(), String> {
-    let mut guard = sessions_lock();
+    let mut guard = sessions_lock_id(id);
     let c = guard
         .as_mut()
         .and_then(|m| m.get_mut(&id))
@@ -3273,7 +3314,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_surfaceSet
 
 /// Rust-side helper shared by JNI + bins.
 pub fn surface_assign_temps(id: i64, temps: &[f32], frozen: &[bool]) -> Result<(), String> {
-    let mut guard = sessions_lock();
+    let mut guard = sessions_lock_id(id);
     let c = guard
         .as_mut()
         .and_then(|m| m.get_mut(&id))
@@ -3294,7 +3335,7 @@ pub fn surface_assign_temps(id: i64, temps: &[f32], frozen: &[bool]) -> Result<(
 
 /// Rust-side helper: native biome name table of a ctx.
 pub fn ctx_biome_names_of(id: i64) -> Option<Vec<String>> {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(id);
     guard.as_ref().and_then(|m| m.get(&id)).and_then(|c| {
         c.biomes
             .as_ref()
@@ -3310,7 +3351,7 @@ pub fn ctx_biome_names_of(id: i64) -> Option<Vec<String>> {
 
 /// Rust-side helper: surface state strings of a ctx.
 pub fn surface_states_of(id: i64) -> Option<Vec<String>> {
-    let guard = sessions_lock();
+    let guard = sessions_lock_id(id);
     guard
         .as_ref()
         .and_then(|m| m.get(&id))
@@ -3384,7 +3425,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_carveOps(
 ) -> jni_sys::jint {
     let tbl = *env;
     let len = ((*tbl).v1_1.GetArrayLength)(env, ops as jni_sys::jarray) as usize;
-    let map = sessions_lock();
+    let map = sessions_lock_id(ctx as i64);
     let Some(n) = map.as_ref().and_then(|m| m.get(&(ctx as i64))).and_then(|c| c.v263.as_ref()) else {
         return 0;
     };
@@ -3408,7 +3449,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_carveMarks
 ) -> jni_sys::jint {
     let tbl = *env;
     let len = ((*tbl).v1_1.GetArrayLength)(env, marks as jni_sys::jarray) as usize;
-    let map = sessions_lock();
+    let map = sessions_lock_id(ctx as i64);
     let Some(n) = map.as_ref().and_then(|m| m.get(&(ctx as i64))).and_then(|c| c.v263.as_ref()) else {
         return 0;
     };
@@ -4180,7 +4221,7 @@ mod material_phase_tests {
     fn jni_ctx_new_stays_plain() {
         let id = ctx_new(SEED, -64, 384, 63);
         assert!(id > 0);
-        let guard = sessions_lock();
+        let guard = sessions_lock_id(id);
         let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
         assert!(c.registry.is_none(), "JNI ctx must carry no bridge registry");
     }
@@ -4194,7 +4235,7 @@ mod material_phase_tests {
         // NO helper-under-lock: sessions_lock is not reentrant, the accessors
         // (surface_states_of) take it themselves.
         let (reg, reg_c_len) = {
-            let guard = sessions_lock();
+            let guard = sessions_lock_id(id);
             let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
             (
                 c.registry.as_ref().expect("bridge registry").clone(),
@@ -4227,7 +4268,7 @@ mod material_phase_tests {
         let id = ctx_new_bridge(SEED, -64, 384, 63);
         assert!(id > 0);
         let reg_len = {
-            let guard = sessions_lock();
+            let guard = sessions_lock_id(id);
             let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
             c.registry.as_ref().unwrap().len()
         };
@@ -4244,7 +4285,7 @@ mod material_phase_tests {
             }
         }
         let reg = {
-            let guard = sessions_lock();
+            let guard = sessions_lock_id(id);
             let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
             c.registry.as_ref().unwrap().clone()
         };
@@ -4272,7 +4313,7 @@ mod material_phase_tests {
         assert!(names.iter().all(|n| n.starts_with("minecraft:")));
         let (cx, cz) = (17i32, -5i32);
         let (b, min_y, height) = {
-            let guard = sessions_lock();
+            let guard = sessions_lock_id(id);
             let c = guard.as_ref().and_then(|m| m.get(&id)).expect("ctx");
             let v = c.v263.as_ref().expect("v263");
             (

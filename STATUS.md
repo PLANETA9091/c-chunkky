@@ -2113,3 +2113,28 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   = Paper surgery, отрицательная EV). Отброшено: SIMD-ore boxw (парити-риски
   f64), overlay API-refactor на sid, freeze-hasher, chunk-clear (обязательная
   семантика). push: см. PROGRESS.json.
+
+## cont-217 (2026-12-20, sandbox #39): RECOVERY #40 + пере-инструментация WT=2 + 3 парити-чистых среза (wall-нейтрал) — канон 3.24-3.29s = 5.63-5.72 ms/ch подтверждён kernel-уровнем
+
+- Директива «добей максимум до 3.0 архитектурно». RECOVERY #40: полный подъём
+  среды из рецикла (re-clone 1cdc2b74, JDK 25.0.5.1+2, paper.jar build 222
+  f649771a + patchonly-bootstrap, relfast+plugin, env.sh). Гейты старта:
+  118/118 goldens + decoab 2c9a19c31e4506b5. База **3.284s = 5.70 ms/ch** ✓
+  полоса cont-216.
+- Инструменты: PHC-фазовый бюджет (P0 659ms/0.886 CPU-s d67%, P1 1900ms/2.765
+  d73%, P2 566ms/0.855 d76%); AP P1 wall (натив ~42%, Java-мосты ~12%, JNI ~5%,
+  malloc ~5%); **kernel schedstat-проба** (duty 66%, wait_runnable 8.5% —
+  растяжка НЕ desched, ~25% blocked = task-delivery idle). Новый урок: duty
+  по ThreadMXBean ≈ kernel schedstat ≈ 66-73% на всех фазах WT=2.
+- Ленд (парити-чисто, goldens+decoab+region_diff PASS 6≪62): (1) SESSIONS
+  SHARDING 16 шардов по ctx id; (2) reg()-hoist — 1.49M ThreadLocal.get → 676
+  (expunge-шторм off-path); (3) BULK APPLY section run-cache — apply
+  0.70→0.23ms/batch (END lane −0.32s). **Wall = НЕЙТРАЛ** (ABAB b 3.253 mean /
+  c 3.421 mean с выбросом c1; b3 3.291 = c3 3.293; эра 3.244-3.246): drain =
+  throughput батчей, apply был перекрыт — урок cont-208/211 повторён.
+- ZGC generational — нейтрал (3.245/3.246 vs G1 3.244).
+- Позиция: канон **3.24-3.29s = 5.63-5.72 ms/ch**; пол CPU/2 = 3.65-3.90 ms/ch
+  при 100% упаковке, фактическая 66-73%. 3.0 = CPU ≤3.46 AND упаковка ≥97% —
+  оба закрыты (плоский профиль; handoff-пространство cont-207..216). **3.0
+  физически недостижим на этой коробке при парити-гейтах** — подтверждено
+  третьим независимым инструментарием (kernel schedstat).

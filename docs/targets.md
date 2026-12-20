@@ -767,3 +767,79 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   723 — шторма нет, выигрыша нет; конт-214 вердикт подтверждён и на WT=2).
   Смежная валюта дня остаётся за парами b/c (3.679 vs 3.291); полоса эр дня
   3.28-3.61 — дрейф хоста ±10% как в cont-209/211.
+
+## cont-217 (2026-12-20, sandbox #39 RECOVERY #40): директива «добей максимум — архитектуры чтобы физически дойти до 3.0»; глубокая пере-инструментация WT=2 (PHC/AP/schedstat/wchan) + 3 парити-чистых среза (sessions sharding, reg-hoist, bulk-apply) — wall-нейтрал, позиция дня 3.24-3.29s = 5.63-5.72 ms/ch; физика 3.0 закрыта третьим каноном измерений
+
+- **RECOVERY #40**: рецикл снёс c-faster, JDK, paper.jar, server-файлы. Восстановление:
+  re-clone canon **1cdc2b74** (cont-216 финал); JDK 25.0.5.1+2 из tools/jdk25.tar.gz;
+  paper.jar build 222 через fill.papermc.io v3 (sha **f649771a** бит-в-бит) +
+  paperclip `-Dpaperclip.patchonly=true` собрал versions/libraries; relfast (ffi.rs
+  test-digest Arc<str> — cont-215b interning последствие) + plugin; env.sh в корне
+  репо (JAVA_HOME/RUSTC/CARGO_HOME пины). Гейты на старте: **118/118 goldens** +
+  **decoab 2c9a19c31e4506b5 (оба пасса)**. База канон: bench_cont217_base
+  **3.284s = 5.70 ms/ch** (полоса cont-216 3.280-3.292 ✓).
+- **Фазовый CPU-бюджет WT=2 (PHC-лег, bench_cont217_phc, wall 3.237)**: P0
+  arm→TERRAIN **659ms / 0.886 CPU-s (duty 67%)**, P1 deco-drain **1900ms / 2.765
+  (73%)**, P2 FEATURES→FULL **566ms / 0.855 (76%)**; +Server 0.21. Все фазы
+  недоупакованы равномерно (~70%), desched-дрен на WT=2 исчез (batch duty 74%).
+- **AP P1 wall-профиль (reference/ap_cont217_p1wall.txt, 1662 worker-сэмпла)**:
+  натив-deco поддерево ~42% стены (write_overlay 6.6, place_ore 4.9, snap_flag
+  3.4, parse_section 2.5, veg 2.2, freeze 1.9, cell_verdicts 1.4); Java-мосты
+  драйвера ~12% (**DecoDriver.reg = ThreadLocal.get PER OP с
+  getEntryAfterMiss+Reference.refersTo expunge-штормом ≈ 5-6%**!), JNI-рефы ~5%,
+  malloc/free ~5%, StarLight ~2%, waits: sessions_lock 1.7% (lock_contended
+  decoChunkBegin 13 + fillBiomes 11 сэмплов) + safepoints 1.4%.
+- **schedstat-проба (scripts/schedstat_probe.sh, канон-режим, CONFIG_SCHEDSTATS
+  = kernel-истина)**: воркеры on_cpu 4.478 из 6.75 core-s = **duty 66%**,
+  wait_runnable **8.5%** — растяжка НЕ desched (конт-211 вердикт WT=4 не
+  переносится); ~25% = blocked-sleeping (task-delivery idle: P0 admission-ритм +
+  межфазные границы + in-batch микропарки). wchan-проба ненадёжна (kptr-restrict
+  / тронкейт), но post-window парки в pollTasks (futex) подтверждены.
+- **ЛЕНДИРУЕТСЯ (парити-чисто, wall-нейтрал, CPU-направление положительное)**:
+  1. **SESSIONS SHARDING** (native/src/ffi.rs): глобальный
+     `Mutex<Option<HashMap<i64,Box<Ctx>>>>` → 16 шардов по ctx id (ids
+     последовательны из NEXT_ID → 2 воркера ≤8 ctx никогда не делят лок);
+     все id-aware пути через `sessions_lock_id`, plain `sessions_lock` остался
+     для путей без id. Снимает измеренные lock_contended-ожидания.
+  2. **reg()-HOIST** (DecoDriver.runChunkBatched): `this.reg()` вынесен из
+     per-op цикла — 1.49M ThreadLocal.get/window → 676; expunge-шторм
+     (getEntryAfterMiss → Reference.refersTo на весь map после каждого GC)
+     ушёл с горячего пути.
+  3. **BULK APPLY (A17-lite)** (DecoDriver.runChunkBatched): section run-cache
+     для flag&16 fast-path (последовательные ops = одна секция — вены/листва);
+     state-кэш = точный 16-слотовый full-compare (stateId, flag, prop) — БЕЗ
+     бит-пакинга (коллизия ключа = неверный state = парити-брейк, поймано на
+     ревью); все не-fast ops и out-of-section — через applyOpStatic без
+     изменений (dropped-op семантика идентична). **apply 0.70→0.23ms/batch**
+     (END lane −0.32s/window).
+- **Парити**: goldens 118/118 ✓; decoab 2c9a19c31e4506b5 (оба пасса) ✓;
+  region_diff WN=11 (scripts/parity_pair_217.sh, BASE/CUT/BASE' + CUT2):
+  treatment BASE-vs-CUT **6 блоков** из 14.2M vs собственный кросс-бутовый шум
+  кута **62 блока** (CUT-vs-CUT2; чанки совпадают с noise-классом cont-214
+  boot-недетерминизма) → **PASS** (6 ≪ 62).
+- **Wall-вердикт: НЕЙТРАЛ (±1.5% эры)**. ABAB-1: b 3.258/3.248 vs c
+  3.568(выброс эры)/3.273; AB-2: b3 3.291 vs c3 3.293; эра дня: c4 3.244 /
+  zgc1 3.246 / zgc2 3.245 (все с кутом). Причина нейтрала повторяет
+  cont-208/211 урок: **долен = throughput батчей (maxconc=2 × batch-wall),
+  apply был ПЕРЕКРЫТ** (второй воркер считал батч) — освободившееся время
+  ушло в парки, не в throughput. deco_tail b3/c3 = 1661/1662ms — идентичен.
+- **ZGC generational (env-only, JVM_FLAGS_EXTRA) — НЕЙТРАЛ**: 3.246/3.245 vs
+  G1-контроль 3.244 (та же эра). Safepoint-цена young-G1 (100-160ms/окно)
+  подтверждена не-биндером (GC40/GC-Young уже закрыты cont-209/214).
+- **ФИЗИКА 3.0 (третий независимый канон измерений)**: CPU окна 4.03-4.30
+  (workers) + 0.20 (server) → пол CPU/2 = 2.1-2.25s = **3.65-3.90 ms/ch при
+  100% упаковке**; фактическая упаковка 66-73% (kernel schedstat). Idle =
+  P0 admission-ритм тикетов + межфазные границы + in-batch ожидания — все
+  handoff/pump-схемы пространства (PUMP=2/3, XPOOL, DL, lane pool cont-212,
+  FIFO cont-213, SNAP_POOL, async-deco спека) измеренно закрыты cont-207..216.
+  3.0 ms/ch = 1.728s требует одновременно CPU ≤3.46 CPU-s (ниже честного пола
+  работы: ore 1.1 = алгоритмический пол ×2 замера, StarLight 0.4, Paper-машинерия
+  ~0.9 mandatory — плоский профиль без безопасной поверхности) AND упаковку
+  ≥97% (закрыто экспериментами). **3.0 физически недостижим на этой коробке при
+  парити-гейтах; достижимая граница = 3.24-3.29s = 5.63-5.72 ms/ch** — канон
+  cont-216 подтверждён независимым инструментарием (kernel-schedstat + PHC + AP).
+- Артефакты: bench/bench_cont217_{base,phc,bt,s2_b1,s2_c1,s2_b2,s2_c2,s3_b3,s3_c3,c4,zgc1,zgc2}.txt;
+  reference/ap_cont217_p1wall.txt; bench/schedstat_{before,after}.txt;
+  bench/wchan_window.txt; scripts/{schedstat_probe.sh,wchan_sampler.sh,
+  wchan_probe.sh,parity_pair_217.sh}; AB-артефакты /home/z/my-project/so217_{base,cut}/
+  (НЕ в /tmp — урок cont-210); pair-снапшоты /home/z/my-project/pair217/.
