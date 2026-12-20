@@ -264,6 +264,10 @@
   {
    "t": "2026-12-20T12:30:00+00:00",
    "event": "cont-216: WT=2 LANDED (threads==cores; ABAB b 3.676/3.682 vs c 3.292/3.290 = -0.673 ms/ch, -10.5%; bracket 2=3.291|3=3.576|4=3.679; duty 41%->74%, CPU constant 2581; upcalls 40290 intact) -> canon 5.69-5.72 ms/ch; SNAP_POOL/PUMP=3 neutral on WT=2 (3rd canon); AOT gen6 skipped (C1 0.06-0.08 covered by gen5); decoab gate 2c9a19c31e4506b5 on HEAD; 3.0 re-confirmed unreachable (needs ramp/P0/tail->0 AND drain-CPU -0.8 CPU-s, both closed)"
+  },
+  {
+   "t": "2026-12-20T11:10:00+00:00",
+   "event": "cont-216 tail: canon control leg 3.590 (drift era, FULL-tail ballooned; WT=2 pin verified in vivo) + PUMP=2 @ WT=2 3.609 = neutral/regress (no storm, no win; cont-214 verdict holds on WT=2). Day closed: canon WT=2 = 5.69-5.72 (pair currency), 3.0 closed"
   }
  ],
  "ab_protocol": "wipe server263/world* before each config; coords RX1=2000 RZ1=2000, WX=500 WZ=500; NW=2..3; report window means + crusgenstats p50/p99; never compare across different regions",
