@@ -907,3 +907,29 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   на sid вместо строковых сравнений), cell_verdicts классификация по sid,
   snap-fetch Java-side alloc reuse (47.3k byte[]/ArrayLists/HashMap/окно), staged-ops
   scratch reuse; цель — резать оставшийся run 4.6-4.9 ms/batch.
+
+## cont-218c (2026-12-20): Batch C частично — native staged-ops scratch LANDED, Java snap-collection reuse ОТБРОШЕНО (парити-брейк 8246 diffs, найдено region_diff бисекцией); позиция дня без изменений 2.92-2.99s = 5.07-5.19 ms/ch
+
+- **LANDED: staged-ops scratch** (features_master.rs): run_feature_staged_into —
+  батч-кор гоняет 38k запусков/окно на thread-local Vec (clear per run, capacity
+  живёт; mem::take = 3-словный своп, буфер возвращается после сериализации).
+  Парити: **118/118**, decoab **2c9a19c31e4506b5** (бит-в-бит), region_diff
+  treatment **1 diff ≪ noise 70** (cont-217 класс 6≪62; дифф = tall/short_grass
+  y=63 — известный boot-недетерминизм). CPU-эффект виден в паре cont218c:
+  END cpu 2479.5→2311.9/2357.0 (−5..−6.8% кумулятивно с sid-core), run
+  4.97→4.77 ms/batch; wall 3.240/3.266 — в эту эру нейтрал (дрейф хоста ±10%).
+- **ОТБРОШЕНО: Java snap-collection reuse** (ThreadLocal ArrayList/HashMap +
+  глобальный byte[]-кэш имён в decoSnapSection0): content-идентичность
+  предполагалась по конструкции, но region_diff поймал **8246 diffs**
+  (cut1.so + новый jar vs base+старый jar; мох-диск класс moss_block vs
+  deepslate) — механизм не доанализирован, код откачен целиком
+  (DecoDriver.java = HEAD, jar пересобран 7dfe0b99 из того же источника).
+  Урок: Java-side правки трансфера снапшотов требуют своей бисекции ДО
+  ABAB — region_diff WN=11 ловит за ~15 мин.
+- Артефакты: bench/bench_cont218c_{c1,b1,c2}.txt; pair218sX (treatment 1≪noise 70);
+  pair218cJ (8246 — Java-виновность); /home/z/my-project/so218_{sX,cJ,cut2}/.
+- **STATUS push**: коммит a36c37f2 (cont-218 sid-core) + этот — push отложен:
+  токен GitHub потерян при рецикле (fatal: could not read Username) — пуш
+  при восстановлении кредов.
+- **Дальше**: глубокий sid read-path (cell_verdicts/eval_rcls/tag registry на
+  sid-битсетах), P0 TERRAIN Java-машина (~0.8 CPU-s), ramp/P2 pacing.

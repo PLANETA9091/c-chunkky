@@ -550,6 +550,28 @@ pub fn run_feature_staged(
     step: usize,
     index: usize,
 ) -> Vec<DecoOp> {
+    let mut scratch = Vec::new();
+    run_feature_staged_into(
+        state, level, deco_seed, paper_seed, origin, name, step, index, &mut scratch,
+    );
+    scratch
+}
+
+/// cont-218: scratch-reusing variant — the batch core runs this 38k
+/// times/window on a thread-local Vec (cleared per run; capacity = the
+/// largest feature seen on the thread). Identical body/semantics.
+pub fn run_feature_staged_into(
+    state: &crate::features_place_ffi::DecoState,
+    level: &dyn crate::features_deco::DecoLevelExt,
+    deco_seed: i64,
+    paper_seed: Option<i64>,
+    origin: BlockPos,
+    name: &str,
+    step: usize,
+    index: usize,
+    scratch: &mut Vec<DecoOp>,
+) -> usize {
+    scratch.clear();
     let mut rng = WorldgenRandom::new();
     let pop_seed = match paper_seed {
         Some(cfg) => rng.set_decoration_seed(cfg, origin.x, origin.z),
@@ -565,9 +587,8 @@ pub fn run_feature_staged(
         uid_index: &state.uid_index,
         sid_table: &state.sid_table,
         };
-    let mut ops: Vec<DecoOp> = Vec::new();
-    place_placed(&ctx, name, &mut rng, origin, &mut ops, 0);
-    ops
+    place_placed(&ctx, name, &mut rng, origin, scratch, 0);
+    scratch.len()
 }
 
 /// Serialize staged ops into `out` starting at op slot `base` with the exact
@@ -709,6 +730,14 @@ pub fn thread_cpu_ns() -> u64 {
     }
 }
 
+thread_local! {
+    /// cont-218: per-thread staged-ops scratch (see run_batch_core) — the
+    /// buffer moves out per run (mem::take = 3-word swap) and back after
+    /// serialization; the heap capacity is never freed across 38k runs.
+    static SCRATCH_OPS: std::cell::RefCell<Vec<DecoOp>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
 pub fn run_batch_core(
     state: &crate::features_place_ffi::DecoState,
     level: &dyn crate::features_deco::DecoLevelExt,
@@ -804,10 +833,23 @@ pub fn run_batch_core(
         let c0 = thread_cpu_ns();
         // cont-208 A11 DIAG gate (default OFF = zero surface): skip the run
         // body, keep the batch slot (empty staged vec -> serialize_ops 0).
-        let staged = match crate::features_master::a11_off_pattern() {
-            Some(pat) if name.contains(pat) => Vec::new(),
-            _ => run_feature_staged(state, level, deco_seed, paper_seed, origin, name, step, gid),
-        };
+        // cont-218: staged ops ride a thread-local scratch (clear per run,
+        // capacity persists = zero steady-state allocs; mem::take hands the
+        // buffer to `staged` for serialization and returns it afterwards).
+        let mut staged = SCRATCH_OPS.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.clear();
+            if crate::features_master::a11_off_pattern()
+                .map(|pat| name.contains(pat))
+                .unwrap_or(false)
+            {
+                return std::mem::take(&mut *sc);
+            }
+            run_feature_staged_into(
+                state, level, deco_seed, paper_seed, origin, name, step, gid, &mut sc,
+            );
+            std::mem::take(&mut *sc)
+        });
         let dt = clock().saturating_sub(t0);
         run_cpu = run_cpu.saturating_add(thread_cpu_ns().saturating_sub(c0));
         // serialize with the exact run_feature_master bounds guard; a partial
@@ -836,8 +878,20 @@ pub fn run_batch_core(
             r += 1;
             progress.set((completed, written));
             boundary = BatchBoundary::Full;
+            SCRATCH_OPS.with(|sc| {
+                let mut sc = sc.borrow_mut();
+                if sc.is_empty() {
+                    *sc = std::mem::take(&mut staged);
+                }
+            });
             break;
         }
+        SCRATCH_OPS.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            if sc.is_empty() {
+                *sc = std::mem::take(&mut staged);
+            }
+        });
         written += n;
         let k = completed;
         if k * 2 + 1 < per_run_out.len() {
