@@ -40,8 +40,14 @@ pub struct DecoCtx {
     pub uid_names: Vec<String>,
     /// chunk-scoped feature-write overlay (ALL of this chunk's feature
     /// writes; the ops flush to the region after each feature, but the
-    /// snapshot + later features must see them live)
-    pub chunk_ov: std::cell::RefCell<crate::features_snap::OvMap>,
+    /// snapshot + later features must see them live). cont-218: sid-valued
+    /// (OvSid) — the op stream's own state space; read-back maps sid ->
+    /// state string via DecoState.states.
+    pub chunk_ov: std::cell::RefCell<crate::features_snap::OvSid>,
+    /// cont-218: native-only names for states absent from the decoStates
+    /// handshake table (see features_snap::LocalNames) — cleared with the
+    /// chunk overlay.
+    pub chunk_ov_names: std::cell::RefCell<crate::features_snap::LocalNames>,
     /// cont-197: shared (quart x,y,z, uid) -> BiomeFilter verdict memo for
     /// the whole ctx lifetime (capped in features_snap). Keys are absolute
     /// quart coords; the verdict is a pure function of (quart, uid, zoom
@@ -51,6 +57,12 @@ pub struct DecoCtx {
     /// cost, mostly misses paying the ensure/loader).
     pub biof_memo:
         std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>>,
+    /// cont-218: the decoSetFlags handshake snapshot (Arc<Vec<u8>>) — built
+    /// once at the first ChunkLevel construction (the handshake precedes it),
+    /// cloned per batch into ChunkLevel.flags_snap; kills the per-op Mutex
+    /// lock on the heightmap-update path.
+    pub flags_cache:
+        std::cell::RefCell<Option<std::sync::Arc<Vec<u8>>>>,
     /// (x, z) -> ys of the chunk overlay entries in that column — the EnvScan
     /// column fastpath's window probe (maintained by write_overlay / the
     /// ops-dropped removal; cleared with chunk_ov)
@@ -328,9 +340,11 @@ pub fn build_deco_ctx_src(
         biome_features,
         uid_names,
         biof_memo: Default::default(),
-        chunk_ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
+        flags_cache: std::cell::RefCell::new(None),
+        chunk_ov: std::cell::RefCell::new(crate::features_snap::OvSid::with_hasher(
             std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
         )),
+        chunk_ov_names: std::cell::RefCell::new(Default::default()),
         chunk_ov_cols: std::cell::RefCell::new(Default::default()),
         chunk_snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -1024, 26)),
         chunk_hms: std::cell::RefCell::new(Default::default()),
@@ -549,7 +563,8 @@ pub fn run_feature_staged(
         center_z: origin.z,
         state_index: &state.state_index,
         uid_index: &state.uid_index,
-    };
+        sid_table: &state.sid_table,
+        };
     let mut ops: Vec<DecoOp> = Vec::new();
     place_placed(&ctx, name, &mut rng, origin, &mut ops, 0);
     ops

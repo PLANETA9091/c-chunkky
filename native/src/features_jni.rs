@@ -1476,7 +1476,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
     // is gone: later features must see earlier features' writes (vanilla
     // setBlock is live) AND the point queries must not upcall per query —
     // the snapshot serves them natively (flags computed in Java).
-    let ov: &std::cell::RefCell<crate::features_snap::OvMap> = &d.chunk_ov;
+    let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
     let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
@@ -1570,6 +1570,13 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         let idx = *d.state.state_index.get(name)?;
         d.state.state_flags.lock().unwrap().get(idx as usize).copied()
     };
+    let flags_snap = d
+        .flags_cache
+        .borrow_mut()
+        .get_or_insert_with(|| {
+            std::sync::Arc::new(d.state.state_flags.lock().unwrap().clone())
+        })
+        .clone();
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -1578,6 +1585,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         &loader,
         &hm_loader,
         &d.uid_names,
+        &d.state.states,
+        flags_snap,
+        &d.chunk_ov_names,
         zoom_seed,
         &st_flags,
         // cont-186: the JNI loader reads the LIVE region — staleness is
@@ -1800,7 +1810,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // keys stay valid across features of one batch (no epoch bumps and no
     // section reloads can happen inside a batch: delegates/freezes are
     // boundaries and the live region is frozen while ops are pending).
-    let ov: &std::cell::RefCell<crate::features_snap::OvMap> = &d.chunk_ov;
+    let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
     let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
@@ -1892,6 +1902,13 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         let idx = *d.state.state_index.get(name)?;
         d.state.state_flags.lock().unwrap().get(idx as usize).copied()
     };
+    let flags_snap = d
+        .flags_cache
+        .borrow_mut()
+        .get_or_insert_with(|| {
+            std::sync::Arc::new(d.state.state_flags.lock().unwrap().clone())
+        })
+        .clone();
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -1900,6 +1917,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         &loader,
         &hm_loader,
         &d.uid_names,
+        &d.state.states,
+        flags_snap,
+        &d.chunk_ov_names,
         zoom_seed,
         &st_flags,
         // cont-186: the JNI loader reads the LIVE region — staleness is
@@ -2148,6 +2168,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoChunkB
         .and_then(|c| c.deco.as_ref())
     {
         d.chunk_ov.borrow_mut().clear();
+        d.chunk_ov_names.borrow_mut().clear();
         d.chunk_ov_cols.borrow_mut().clear();
         d.chunk_snap.borrow_mut().reset(cx, cz, min_sec_y);
         d.chunk_hms.borrow_mut().clear();
@@ -2246,13 +2267,14 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
     // fresh heightmaps every run. Idempotent with the Java-side
     // decoChunkBegin retarget (chunk change = same clears + snap.reset).
     d.chunk_ov.borrow_mut().clear();
+    d.chunk_ov_names.borrow_mut().clear();
     d.chunk_ov_cols.borrow_mut().clear();
     d.chunk_snap.borrow().bump_epoch();
     d.chunk_hms.borrow_mut().clear();
     let Some(level) = JniLevel::new(env, bridge, &d.uid_names, origin_y, max_y) else {
         return -1;
     };
-    let ov: &std::cell::RefCell<crate::features_snap::OvMap> = &d.chunk_ov;
+    let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
     let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
@@ -2288,6 +2310,13 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         let idx = *d.state.state_index.get(name)?;
         d.state.state_flags.lock().unwrap().get(idx as usize).copied()
     };
+    let flags_snap = d
+        .flags_cache
+        .borrow_mut()
+        .get_or_insert_with(|| {
+            std::sync::Arc::new(d.state.state_flags.lock().unwrap().clone())
+        })
+        .clone();
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -2296,6 +2325,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         &loader,
         &hm_loader,
         &d.uid_names,
+        &d.state.states,
+        flags_snap,
+        &d.chunk_ov_names,
         zoom_seed,
         &st_flags,
         // cont-186: the JNI loader reads the LIVE region — staleness is
@@ -2327,7 +2359,8 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
             center_z: corner_z as i32,
             state_index: &d.state.state_index,
             uid_index: &d.state.uid_index,
-        };
+            sid_table: &d.state.sid_table,
+            };
         let mut ops: Vec<crate::features_place::DecoOp> = Vec::new();
         let placed = crate::features_place::place_configured(
             &pctx,
@@ -2440,8 +2473,18 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoOpsDro
                 d.state.state_flags.lock().unwrap().get(idx as usize).copied()
             };
             let probe = |x: i32, y: i32, z: i32, mask: u8| -> Option<bool> {
-                if let Some(st) = d.chunk_ov.borrow().get(&(x, y, z)) {
-                    return st_flags(st).map(|f| f & mask != 0);
+                if let Some(&st) = d.chunk_ov.borrow().get(&(x, y, z)) {
+                    // cont-218: the overlay stores the decoStates sid — the
+                    // flag byte is the handshake entry at that index (the old
+                    // st_flags-closure resolved the same index from the name)
+                    return d
+                        .state
+                        .state_flags
+                        .lock()
+                        .unwrap()
+                        .get(st as usize)
+                        .copied()
+                        .map(|f| f & mask != 0);
                 }
                 d.chunk_snap.borrow().flag(x, y, z, mask as u16)
             };
@@ -2507,6 +2550,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoDelega
         .and_then(|c| c.deco.as_ref())
     {
         d.chunk_ov.borrow_mut().clear();
+        d.chunk_ov_names.borrow_mut().clear();
         d.chunk_ov_cols.borrow_mut().clear();
         d.chunk_snap.borrow().bump_epoch();
         d.chunk_hms.borrow_mut().clear();
@@ -2630,6 +2674,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSetFla
             continue;
         }
         d.state.state_flags.lock().unwrap().copy_from_slice(bytes);
+        // cont-218: invalidate the ChunkLevel flags snapshot — a re-sent
+        // table (second world / re-handshake) must not be shadowed by the
+        // per-ctx Arc clone.
+        d.flags_cache.borrow_mut().take();
     }
     ((*tbl).v1_1.ReleaseByteArrayElements)(
         env,

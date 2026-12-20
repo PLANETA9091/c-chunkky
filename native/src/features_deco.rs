@@ -604,6 +604,15 @@ pub trait DecoLevelExt: DecoLevel {
     fn write_overlay(&self, pos: BlockPos, state: &str) {
         let _ = (pos, state);
     }
+    /// cont-218: sid fast path for the deco batch write lane. sid = the
+    /// decoStates index (the op's own sid — identical resolution), name = the
+    /// same state string. Default: the legacy string overlay (OverlayLevel and
+    /// raw levels — the sid is meaningless to them). ChunkLevel overrides to
+    /// store the u16 sid directly (no string hashing on the 1.5M-op path).
+    fn write_overlay_sid(&self, pos: BlockPos, sid: Option<u16>, name: &str) {
+        let _ = sid;
+        self.write_overlay(pos, name);
+    }
     /// pending written state at pos, if any
     fn read_overlay(&self, pos: BlockPos) -> Option<String> {
         let _ = pos;

@@ -15,12 +15,87 @@ pub struct DecoState {
     /// distinct state strings, first-appearance order (decoStates/decoSetIds handshake)
     pub states: Vec<String>,
     pub state_index: std::collections::HashMap<String, u16>,
+    /// cont-218: content-addressed sid probe (FxHash -> verify -> sid). Built
+    /// once at seal(); serves PlaceCtx.sid_of on the 1.5M-op write path
+    /// (~15ns/op vs the ~40ns SipHash map probe).
+    pub sid_table: SidTable,
     /// per-state flag byte (bit0=isAir, bit1=blocksMotion) — decoSetFlags
     /// handshake, filled by Java from the resolved BlockStates at boot; feeds
     /// the WG heightmap update-on-write (vanilla Heightmap.update semantics)
     pub state_flags: std::sync::Mutex<Vec<u8>>,
     /// placed name -> uid (vanilla topFeature identity for BiomeFilter)
     pub uid_index: std::collections::HashMap<String, u32>,
+}
+
+/// cont-218: flat open-addressing hash table over the decoStates strings.
+/// Slots hold (hash, ptr, len, sid); the probe verifies len + bytes against
+/// the registry string (stable storage — the strings live in DecoState.states
+/// for the process lifetime), so the answer is EXACT even on hash collisions.
+/// An empty table answers None (the PlaceCtx falls back to state_index —
+/// identical results, mocks/tests keep the old behavior).
+pub struct SidTable {
+    mask: u32,
+    slots: Vec<(u64, usize, u32, u16)>,
+}
+
+impl SidTable {
+    pub fn build(idx: &std::collections::HashMap<String, u16>) -> Self {
+        let n = idx.len();
+        if n == 0 {
+            return SidTable { mask: 0, slots: Vec::new() };
+        }
+        let cap = (n * 2).next_power_of_two();
+        let mut slots = vec![(0u64, 0usize, 0u32, 0u16); cap];
+        let mask = (cap - 1) as u32;
+        for (s, &sid) in idx {
+            let h = sid_fx(s);
+            let mut i = (h as u32) & mask;
+            while slots[i as usize].0 != 0 {
+                i = (i + 1) & mask;
+            }
+            slots[i as usize] = (h ^ 0x9E37_79B9_7F4A_7C15, s.as_ptr() as usize, s.len() as u32, sid);
+        }
+        SidTable { mask, slots }
+    }
+
+    #[inline]
+    pub fn get(&self, s: &str) -> Option<u16> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let h = sid_fx(s) ^ 0x9E37_79B9_7F4A_7C15;
+        let mut i = (h as u32) & self.mask;
+        loop {
+            let slot = &self.slots[i as usize];
+            if slot.0 == 0 {
+                return None;
+            }
+            if slot.0 == h && slot.2 as usize == s.len() {
+                let stored = unsafe {
+                    std::slice::from_raw_parts(slot.1 as *const u8, slot.2 as usize)
+                };
+                if stored == s.as_bytes() {
+                    return Some(slot.3);
+                }
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+}
+
+/// process-wide empty table (mocks/tests: state_index fallback answers, the
+/// legacy semantics verbatim)
+pub static EMPTY_SID: SidTable = SidTable { mask: 0, slots: Vec::new() };
+
+/// FxHash-64 over bytes (the same multiplier family as OvHasher — no SipHash).
+#[inline]
+fn sid_fx(s: &str) -> u64 {
+    const M: u64 = 0x517C_C1B7_2722_0A95;
+    let mut h = 0u64;
+    for b in s.as_bytes() {
+        h = (h.rotate_left(5) ^ (*b as u64)).wrapping_mul(M);
+    }
+    h
 }
 
 impl DecoState {
@@ -43,7 +118,8 @@ impl DecoState {
         // flags arrive via decoSetFlags after the Java side resolves the
         // states; until then the update-on-write is a no-op (unknown state)
         let state_flags = std::sync::Mutex::new(vec![0u8; states.len()]);
-        DecoState { reg, states, state_index: idx, state_flags, uid_index }
+        let sid_table = SidTable::build(&idx);
+        DecoState { reg, states, state_index: idx, sid_table, state_flags, uid_index }
     }
 }
 
@@ -401,7 +477,8 @@ pub fn run_feature(
         center_z: chunk_block_z,
         state_index: &state.state_index,
         uid_index: &state.uid_index,
-    };
+        sid_table: &state.sid_table,
+        };
     let mut ops: Vec<DecoOp> = Vec::new();
     place_placed(&ctx, name, &mut rng, BlockPos::new(chunk_block_x, level.min_y(), chunk_block_z), &mut ops, 0);
     // resolve state strings -> table indices

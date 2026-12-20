@@ -46,6 +46,32 @@ pub struct PlaceCtx<'a> {
     pub state_index: &'a std::collections::HashMap<String, u16>,
     /// placed name -> uid (vanilla topFeature identity for BiomeFilter)
     pub uid_index: &'a std::collections::HashMap<String, u32>,
+    /// cont-218: the content-addressed sid table (DecoState.sid_table) — the
+    /// FxHash->sid flat probe replaces the per-op SipHash state_index lookup.
+    /// The (ptr,len,sid) idea was dropped: ptr-keyed caching is only sound for
+    /// registry-stable pointers, and threading that proof through every emit
+    /// call site costs more than the 15ns content probe.
+    pub sid_table: &'a crate::features_place_ffi::SidTable,
+}
+
+/// cont-218: a sampled state value. B = borrowed straight from the registry
+/// (StateSrc storage — zero alloc, stable ptr); O = a built string (RandomizedInt
+/// prop-set — per-sample alloc, the rare leaf). Deref<str> keeps every emit
+/// call site source-compatible with the old String returns.
+pub(crate) enum SVal<'a> {
+    B(&'a str),
+    O(String),
+}
+
+impl std::ops::Deref for SVal<'_> {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        match self {
+            SVal::B(s) => s,
+            SVal::O(s) => s,
+        }
+    }
 }
 
 impl<'a> PlaceCtx<'a> {
@@ -53,11 +79,26 @@ impl<'a> PlaceCtx<'a> {
     fn rel(&self, pos: BlockPos) -> (i16, i16) {
         ((pos.x - self.center_x) as i16, (pos.z - self.center_z) as i16)
     }
+    /// cont-218: sid resolution via the flat content table (see SidTable).
+    /// None = the state is NOT in the decoStates handshake table — the op
+    /// still carries sid 0 (bit-identical stream), but the overlay must
+    /// answer reads with the RAW string (the old OvMap stored it verbatim;
+    /// sea_pickle/twisting_vines randomized_int variants are un-indexed in
+    /// the handshake table by design — index_randint_variants covers
+    /// BlockColumn only). ChunkLevel keeps a native-only local name registry
+    /// for those (LocalNames, senior-bit marker).
+    #[inline]
+    fn sid_of(&self, state: &str) -> Option<u16> {
+        self.sid_table
+            .get(state)
+            .or_else(|| self.state_index.get(state).copied())
+    }
     /// record an upcoming write so later reads in the same feature see it
     /// (vanilla setBlock is live; ops flush after the feature)
     #[inline]
     fn write(&self, pos: BlockPos, state: &str) {
-        self.level.write_overlay(pos, state);
+        let sid = self.sid_of(state);
+        self.level.write_overlay_sid(pos, sid, state);
     }
     /// emit a block write op + overlay bookkeeping
     fn emit(&self, ops: &mut Vec<DecoOp>, pos: BlockPos, state: &str, flags: u8) {
@@ -74,8 +115,15 @@ impl<'a> PlaceCtx<'a> {
         aux: u16,
     ) {
         let (rx, rz) = self.rel(pos);
-        let sid = self.state_index.get(state).copied().unwrap_or(0);
-        ops.push(DecoOp { x: rx, y: pos.y as i16, z: rz, state: sid, flags, aux });
+        let sid = self.sid_of(state);
+        ops.push(DecoOp {
+            x: rx,
+            y: pos.y as i16,
+            z: rz,
+            state: sid.unwrap_or(0),
+            flags,
+            aux,
+        });
         if sel_trace_on(self.center_x >> 4, self.center_z >> 4) {
             eprintln!(
                 "[op@{}] w ({},{},{}) {state} flags={flags:#x}",
@@ -89,36 +137,53 @@ impl<'a> PlaceCtx<'a> {
     }
 }
 
-pub(crate) fn sample_state(
-    src: &StateSrc,
+/// cont-218: the rotated-provider tail on a borrowed raw (&str — the
+/// "ROTATED\0" prefix lives inside the registry string, so `inner` borrows it).
+#[inline]
+fn rotated_s<'a>(raw: &'a str, rng: &mut WorldgenRandom, flags: &mut u8) -> SVal<'a> {
+    match raw.strip_prefix("ROTATED\0") {
+        // RotatedBlockProvider.getState: Axis.getRandom(random) = VALUES[nextInt(3)]
+        // (X, Y, Z order) — consumes RNG on EVERY draw, then trySetValue(AXIS, pick).
+        Some(inner) => {
+            let axis = rng.next_int_bound(3) as u8;
+            *flags |= FLAG_ROTATED | (axis << AXIS_SHIFT);
+            SVal::B(inner)
+        }
+        None => SVal::B(raw),
+    }
+}
+
+pub(crate) fn sample_state<'a>(
+    src: &'a StateSrc,
     level: &dyn DecoLevelExt,
     pos: BlockPos,
     rng: &mut WorldgenRandom,
     flags: &mut u8,
-) -> Option<String> {
-    let raw = match src {
-        StateSrc::Simple(s) => s.clone(),
+) -> Option<SVal<'a>> {
+    match src {
+        StateSrc::Simple(s) => Some(rotated_s(s, rng, flags)),
         StateSrc::Weighted(list) => {
             let total: u32 = list.iter().map(|(w, _)| w).sum();
             if total == 0 {
                 return None;
             }
             let mut pick = rng.next_int_bound(total as i32) as i32;
-            let mut hit = None;
+            let mut hit: Option<&'a str> = None;
             for (w, s) in list {
                 pick -= *w as i32;
                 if pick < 0 {
-                    hit = Some(s.clone());
+                    hit = Some(s.as_str());
                     break;
                 }
             }
-            hit.or_else(|| list.last().map(|(_, s)| s.clone()))?
+            let picked = hit.or_else(|| list.last().map(|(_, s)| s.as_str()))?;
+            Some(rotated_s(picked, rng, flags))
         }
         StateSrc::RuleBased { fallback, rules } => {
             // RuleBasedBlockStateProvider.getState: first matching rule's
             // then-provider, else the fallback. Rule predicates draw no RNG;
             // only the PICKED provider may draw (weighted/rotated leaves).
-            let mut picked: Option<&StateSrc> = None;
+            let mut picked: Option<&'a StateSrc> = None;
             for (pred, then) in rules {
                 let st = level.state(pos);
                 if crate::features_deco::pred_matches(pred, level, pos, st) == Some(true) {
@@ -130,24 +195,18 @@ pub(crate) fn sample_state(
                 Some(p) => p,
                 None => fallback,
             };
-            return sample_state(leaf, level, pos, rng, flags);
+            sample_state(leaf, level, pos, rng, flags)
         }
         StateSrc::RandomizedInt { source, property, values } => {
             let raw = sample_state(source, level, pos, rng, flags)?;
             let v = values.sample(rng);
-            return Some(crate::features_json::state_set_prop(&raw, property, &v.to_string()));
+            Some(SVal::O(crate::features_json::state_set_prop(
+                &raw,
+                property,
+                &v.to_string(),
+            )))
         }
         StateSrc::Unsupported(_) => return None,
-    };
-    // RotatedBlockProvider.getState: Axis.getRandom(random) = VALUES[nextInt(3)]
-    // (X, Y, Z order) — consumes RNG on EVERY draw, then trySetValue(AXIS, pick).
-    match raw.strip_prefix("ROTATED\0") {
-        Some(inner) => {
-            let axis = rng.next_int_bound(3) as u8;
-            *flags |= FLAG_ROTATED | (axis << AXIS_SHIFT);
-            Some(inner.to_string())
-        }
-        None => Some(raw),
     }
 }
 
@@ -4064,14 +4123,14 @@ fn place_geode(
     let raw_ok = *PORT3_RAW_ENV.get_or_init(|| {
         std::env::var("CRUS_PORT3_RAW").ok().as_deref() != Some("0")
     });
-    let safe_set = |pos: BlockPos, state: Option<String>, ops: &mut Vec<DecoOp>| -> bool {
+    let safe_set = |pos: BlockPos, state: Option<crate::features_place::SVal>, ops: &mut Vec<DecoOp>| -> bool {
         if !can_replace(pos) {
             return false;
         }
         if let Some(s) = state {
             let fl = if raw_ok
                 && matches!(
-                    s.as_str(),
+                    &*s,
                     "minecraft:amethyst_block"
                         | "minecraft:calcite"
                         | "minecraft:smooth_basalt"
@@ -4743,7 +4802,7 @@ mod tests {
         let placed = r#"{"feature":"test:cfg","placement":[{"type":"minecraft:count","count":3},{"type":"minecraft:in_square"}]}"#;
         let reg = build_reg(cfg, placed);
         let level = Mock { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 16, center_z: -16, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 16, center_z: -16, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(777, 16, -16);
         rng.set_feature_seed(deco, 0, 5);
@@ -4791,7 +4850,7 @@ mod tests {
         let placed = r#"{"feature":"test:cfg","placement":[]}"#;
         let reg = build_reg(cfg, placed);
         let level = No { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(1, 0, 0);
         rng.set_feature_seed(deco, 0, 0);
@@ -4815,7 +4874,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Mock { h: 64 };
         // center (0,0): writable rel = [-16..31]. x=32 is one PAST the edge.
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         rng.set_seed(4242);
         let mut ops = Vec::new();
@@ -4862,7 +4921,7 @@ mod tests {
         ];
         let reg = decode_registry(cfgs.into_iter(), pls.into_iter());
         let level = Mock { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut counts = [0usize; 2];
         for s in 0..500 {
             let mut rng = WorldgenRandom::new();
@@ -4921,7 +4980,7 @@ mod tests {
         let mut uids: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         uids.insert("test:pf".to_string(), 42);
         let level = UidProbe(std::sync::Mutex::new(Vec::new()));
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &uids };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &uids, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(7, 0, 0);
         rng.set_feature_seed(deco, 0, 9);
@@ -4975,7 +5034,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(555, 0, 0);
         rng.set_feature_seed(deco, 3, 10);
@@ -5004,7 +5063,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 100, center_z: -100, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 100, center_z: -100, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(31, 100, -100);
         rng.set_feature_seed(deco, 0, 10);
@@ -5031,7 +5090,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(9, 0, 0);
         rng.set_feature_seed(deco, 1, 10);
@@ -5079,7 +5138,7 @@ mod tests {
             fn is_outside_build_height(&self, _: i32) -> bool { false }
         }
         let level = Stone;
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(4, 0, 0);
         rng.set_feature_seed(deco, 0, 6);
@@ -5150,7 +5209,7 @@ mod tests {
         sidx.insert("minecraft:sandstone".to_string(), 1);
         let level = AirBelow;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &sidx, uid_index: &EMPTY_U32 };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &sidx, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(8, 0, 0);
         rng.set_feature_seed(deco, 0, 6);
@@ -5343,21 +5402,25 @@ mod tests {
 
     /// Synthetic snapshot env: 3x3 region around chunk (0,0), y -64..320.
     struct H7Env {
-        ov: std::cell::RefCell<crate::features_snap::OvMap>,
+        ov: std::cell::RefCell<crate::features_snap::OvSid>,
         ov_cols: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         uid: Vec<String>,
+        states: Vec<String>,
+        ov_names: std::cell::RefCell<crate::features_snap::LocalNames>,
         biof: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>>,
     }
 
     fn h7_env() -> H7Env {
         H7Env {
-            ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
+            ov: std::cell::RefCell::new(crate::features_snap::OvSid::with_hasher(
                 std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
             )),
             ov_cols: std::cell::RefCell::new(Default::default()),
             snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -4, 24)),
             uid: Vec::new(),
+            states: Vec::new(),
+            ov_names: Default::default(),
             biof: Default::default(),
         }
     }
@@ -5393,6 +5456,9 @@ mod tests {
             &loader,
             &hm_loader,
             &env.uid,
+            &env.states,
+            std::sync::Arc::new(Vec::new()),
+            &env.ov_names,
             0,
             &st_flags,
             true, // the mock loader serves a static world (frozen)
@@ -5461,6 +5527,7 @@ mod tests {
             center_z: 0,
             state_index: &sidx,
             uid_index: &EMPTY_U32,
+            sid_table: &crate::features_place_ffi::EMPTY_SID,
         };
         let targets = h7_iron_targets();
         let mut ops: Vec<DecoOp> = Vec::new();
@@ -5613,6 +5680,7 @@ mod tests {
             center_z: 0,
             state_index: &sidx,
             uid_index: &EMPTY_U32,
+            sid_table: &crate::features_place_ffi::EMPTY_SID,
         };
         let mut ops: Vec<DecoOp> = Vec::new();
         let mut rng = WorldgenRandom::new();

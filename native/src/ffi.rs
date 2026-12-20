@@ -3782,7 +3782,7 @@ mod s1_batch_parity {
     /// BOTH protocols; a vanilla delegate mark clears them (Java:
     /// decoDelegateMark).
     struct ChunkScope {
-        ov: std::cell::RefCell<crate::features_snap::OvMap>,
+        ov: std::cell::RefCell<crate::features_snap::OvSid>,
         ov_cols: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         hms: std::cell::RefCell<
@@ -3793,7 +3793,7 @@ mod s1_batch_parity {
     impl ChunkScope {
         fn new() -> Self {
             ChunkScope {
-                ov: std::cell::RefCell::new(crate::features_snap::OvMap::with_hasher(
+                ov: std::cell::RefCell::new(crate::features_snap::OvSid::with_hasher(
                     std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
                 )),
                 ov_cols: std::cell::RefCell::new(Default::default()),
@@ -3815,7 +3815,7 @@ mod s1_batch_parity {
             let mut h = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
             // deterministic digest: count + order-independent hash of entries
             let mut hasher = h.build_hasher();
-            let mut entries: Vec<(&(i32, i32, i32), &std::sync::Arc<str>)> = ov.iter().collect();
+            let mut entries: Vec<(&(i32, i32, i32), &u16)> = ov.iter().collect();
             entries.sort_by_cached_key(|(k, _)| **k);
             for (k, v) in &entries {
                 k.hash(&mut hasher);
@@ -3876,9 +3876,10 @@ mod s1_batch_parity {
                 continue;
             }
             // fresh ChunkLevel per feature (the old decoRunFeature shape)
+            let ov_names: std::cell::RefCell<crate::features_snap::LocalNames> = Default::default();
             let level = crate::features_snap::ChunkLevel::new(
                 mock, &scope.ov, &scope.ov_cols, &scope.snap,
-                &loader, &hml, &[], 0, &stf,
+                &loader, &hml, &[], &state.states, std::sync::Arc::new(Vec::new()), &ov_names, 0, &stf,
                 true, // the mock loader serves a static world (frozen)
             &biof_memo_local);
             let n = crate::features_master::run_feature_master(
@@ -3911,9 +3912,10 @@ mod s1_batch_parity {
         let biof_memo_local: std::cell::RefCell<
             crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>,
         > = Default::default();
+        let ov_names: std::cell::RefCell<crate::features_snap::LocalNames> = Default::default();
         let level = crate::features_snap::ChunkLevel::new(
             mock, &scope.ov, &scope.ov_cols, &scope.snap,
-            &loader, &hml, &[], 0, &stf,
+            &loader, &hml, &[], &state.states, std::sync::Arc::new(Vec::new()), &ov_names, 0, &stf,
             true, // the mock loader serves a static world (frozen)
             &biof_memo_local);
         let progress = std::cell::Cell::new((0usize, 0usize));

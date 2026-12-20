@@ -786,6 +786,68 @@ pub(crate) fn ov_intern(state: &str) -> std::sync::Arc<str> {
 pub type OvVal = std::sync::Arc<str>;
 pub type OvMap = std::collections::HashMap<(i32, i32, i32), OvVal, std::hash::BuildHasherDefault<OvHasher>>;
 
+/// cont-218: the deco-batch chunk overlay stores the decoStates SID (u16)
+/// instead of the state string. The sid space IS the op stream's state space
+/// (DecoOp.state — the same state_index resolution), so:
+///  - the write path drops the per-op Arc<str> clone + OV_INTERN RwLock probe
+///    + string hash (the value is a plain u16 store);
+///  - reads map sid -> name via the DecoState.states table (identical
+///    contents by construction — the sid was resolved from the very string
+///    the old map would have stored);
+///  - SET semantics (last write wins), unconditional remove (ops-dropped),
+///    first-write column tracking — all bit-compatible with the old map.
+pub type OvSid = std::collections::HashMap<(i32, i32, i32), u16, std::hash::BuildHasherDefault<OvHasher>>;
+
+/// cont-218: an overlay cell's resolved state string — Reg borrows the
+/// decoStates table ('a), Local clones the Arc out of the ctx-level
+/// unknown-state registry. Deref<str> keeps the read call sites unchanged.
+pub enum OvName<'a> {
+    Reg(&'a str),
+    Local(std::sync::Arc<str>),
+}
+
+impl std::ops::Deref for OvName<'_> {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        match self {
+            OvName::Reg(s) => s,
+            OvName::Local(s) => s,
+        }
+    }
+}
+
+/// cont-218: native-only name registry for states ABSENT from the decoStates
+/// handshake table (sea_pickle/twisting_vines randomized_int variants — the
+/// index_randint_variants coverage is BlockColumn-only by design). The overlay
+/// stores sid | 0x8000 for those; reads map back through this table. Cleared
+/// with the chunk overlay (decoChunkBegin / decoDelegateMark).
+#[derive(Default)]
+pub struct LocalNames {
+    pub names: Vec<std::sync::Arc<str>>,
+    pub index: std::collections::HashMap<std::sync::Arc<str>, u16>,
+}
+
+impl LocalNames {
+    /// chunk-begin clear
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.index.clear();
+    }
+
+    /// intern `name` -> a senior-bit sid (0x8000 | slot)
+    pub fn intern(&mut self, name: &str) -> u16 {
+        if let Some(&sid) = self.index.get(name) {
+            return sid;
+        }
+        let sid = 0x8000u16 | (self.names.len() as u16).min(0x7FFF);
+        let arc: std::sync::Arc<str> = std::sync::Arc::from(name);
+        self.names.push(arc.clone());
+        self.index.insert(arc, sid);
+        sid
+    }
+}
+
 /// Wrapper: the per-chunk overlay over the region snapshot over the JNI
 /// bridge. Replaces the per-feature OverlayLevel in the deco path.
 /// cont-184: per-fill OCEAN_FLOOR_WG height grid + square-window sparse max
@@ -892,7 +954,18 @@ pub fn biome_intern_name(id: u32) -> String {
 
 pub struct ChunkLevel<'a> {
     inner: &'a dyn DecoLevelExt,
-    ov: &'a std::cell::RefCell<OvMap>,
+    ov: &'a std::cell::RefCell<crate::features_snap::OvSid>,
+    /// cont-218: decoStates names by sid (DecoState.states) — the overlay
+    /// read-back (read_overlay/state_name/flag probes) maps sid -> name
+    /// exactly like the old Arc<str> values did.
+    state_names: &'a [String],
+    /// cont-218: the decoSetFlags handshake bytes snapshot (Arc clone of the
+    /// DecoCtx-cached vector — the handshake fires once per process BEFORE the
+    /// first ChunkLevel is built, so the snapshot is complete; empty vector =
+    /// handshake failed = the old st_flags-closure None semantics).
+    flags_snap: std::sync::Arc<Vec<u8>>,
+    /// cont-218: the local unknown-state name registry (DecoCtx.chunk_ov_names)
+    ov_names: &'a std::cell::RefCell<LocalNames>,
     /// (x, z) -> ys of the chunk overlay entries in that column (the
     /// EnvScan column fastpath's window probe — maintained by write_overlay,
     /// pruned by the ops-dropped removal, cleared with the overlay)
@@ -1046,12 +1119,15 @@ impl<'a> ChunkLevel<'a> {
     }
     pub fn new(
         inner: &'a dyn DecoLevelExt,
-        ov: &'a std::cell::RefCell<OvMap>,
+        ov: &'a std::cell::RefCell<crate::features_snap::OvSid>,
         ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
         snap: &'a std::cell::RefCell<SnapRegion>,
         loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
         hm_loader: &'a dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
         uid_names: &'a [String],
+        state_names: &'a [String],
+        flags_snap: std::sync::Arc<Vec<u8>>,
+        ov_names: &'a std::cell::RefCell<LocalNames>,
         zoom_seed: i64,
         st_flags: &'a dyn Fn(&str) -> Option<u8>,
         frozen_loader: bool,
@@ -1064,7 +1140,28 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default() }
+        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default() }
+    }
+
+    /// cont-218: overlay sid -> the exact state string the old OvMap stored.
+    /// Senior-bit sids resolve through the local unknown-state registry (the
+    /// Arc clones out of the ctx-level table — refcount bump only).
+    #[inline]
+    fn ov_name(&self, sid: u16) -> Option<OvName<'a>> {
+        if sid & 0x8000 == 0 {
+            self.state_names.get(sid as usize).map(|s| OvName::Reg(s.as_str()))
+        } else {
+            let idx = (sid & 0x7FFF) as usize;
+            self.ov_names.borrow().names.get(idx).map(|s| OvName::Local(std::sync::Arc::clone(s)))
+        }
+    }
+
+    /// cont-218: the handshake flag byte by sid (bit0 isAir, bit1 blocksMotion,
+    /// bit2 collision-full). None when the sid is out of the snapshot (the old
+    /// st_flags-closure None semantics for unknown states).
+    #[inline]
+    fn flags_by_sid(&self, sid: u16) -> Option<u8> {
+        self.flags_snap.get(sid as usize).copied()
     }
 
     /// cont-115: fused snapshot decode + memo probe for the tag test.
@@ -1158,8 +1255,8 @@ impl<'a> ChunkLevel<'a> {
     /// None = neither the overlay nor the snapshot knows this pos (abort the
     /// caller's rescan — keeping the frozen value beats a wrong answer).
     fn col_flags_at(&self, x: i32, y: i32, z: i32) -> Option<u8> {
-        if let Some(st) = self.ov.borrow().get(&(x, y, z)) {
-            return self.st_flags_cached(st);
+        if let Some(&st) = self.ov.borrow().get(&(x, y, z)) {
+            return self.flags_by_sid(st);
         }
         // one fused decode serves both flags (was: two full block() lookups)
         self.with_snap(x, y, z, |sec, v| {
@@ -1830,10 +1927,12 @@ impl DecoLevel for ChunkLevel<'_> {
         // query for nothing
         let ov = self.ov.borrow();
         if !ov.is_empty() {
-            if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
-                let name = crate::features_deco::state_block_name(st);
-                return name == "minecraft:air" || name == "minecraft:cave_air"
-                    || name == "minecraft:void_air";
+            if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
+                if let Some(full) = self.ov_name(st) {
+                    let name = crate::features_deco::state_block_name(&full);
+                    return name == "minecraft:air" || name == "minecraft:cave_air"
+                        || name == "minecraft:void_air";
+                }
             }
         }
         drop(ov);
@@ -1846,23 +1945,25 @@ impl DecoLevel for ChunkLevel<'_> {
         // while the chunk overlay is empty
         let ov = self.ov.borrow();
         if !ov.is_empty() {
-            if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
-                // VERBATIM OverlayLevel semantics (F2 goldens pinned them — the
-                // bare-name list is intentionally kept as-is, incl. dead branches:
-                // overlay strings carry the "minecraft:" prefix).
-                let name = crate::features_deco::state_block_name(st);
-                return matches!(
-                    name,
-                    "poppy"
-                        | "oxeye_daisy"
-                        | "cornflower"
-                        | "lily_of_the_valley"
-                        | "dandelion"
-                        | "allium"
-                        | "azure_bluet"
-                        | "short_grass"
-                        | "fern"
-                );
+            if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
+                if let Some(full) = self.ov_name(st) {
+                    // VERBATIM OverlayLevel semantics (F2 goldens pinned them — the
+                    // bare-name list is intentionally kept as-is, incl. dead branches:
+                    // overlay strings carry the "minecraft:" prefix).
+                    let name = crate::features_deco::state_block_name(&full);
+                    return matches!(
+                        name,
+                        "poppy"
+                            | "oxeye_daisy"
+                            | "cornflower"
+                            | "lily_of_the_valley"
+                            | "dandelion"
+                            | "allium"
+                            | "azure_bluet"
+                            | "short_grass"
+                            | "fern"
+                    );
+                }
             }
         }
         drop(ov);
@@ -1872,9 +1973,11 @@ impl DecoLevel for ChunkLevel<'_> {
     fn is_solid(&self, pos: BlockPos) -> bool {
         let ov = self.ov.borrow();
         if !ov.is_empty() {
-            if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
-                let name = crate::features_deco::state_block_name(st);
-                return self.inner.name_is_solid(name);
+            if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
+                if let Some(full) = self.ov_name(st) {
+                    let name = crate::features_deco::state_block_name(&full);
+                    return self.inner.name_is_solid(name);
+                }
             }
         }
         drop(ov);
@@ -2050,9 +2153,11 @@ impl DecoLevelExt for ChunkLevel<'_> {
         {
             let ov = self.ov.borrow();
             if !ov.is_empty() {
-                if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
-                    let name = crate::features_deco::state_block_name(st);
-                    return ids.iter().any(|i| i == name);
+                if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
+                    if let Some(full) = self.ov_name(st) {
+                        let name = crate::features_deco::state_block_name(&full);
+                        return ids.iter().any(|i| i == name);
+                    }
                 }
             }
         }
@@ -2092,11 +2197,13 @@ impl DecoLevelExt for ChunkLevel<'_> {
     fn is_air_or_water(&self, pos: BlockPos) -> bool {
         let ov = self.ov.borrow();
         if !ov.is_empty() {
-            if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
-                let name = crate::features_deco::state_block_name(st);
-                return name == "minecraft:air"
-                    || name == "minecraft:cave_air"
-                    || name == "minecraft:void_air";
+            if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
+                if let Some(full) = self.ov_name(st) {
+                    let name = crate::features_deco::state_block_name(&full);
+                    return name == "minecraft:air"
+                        || name == "minecraft:cave_air"
+                        || name == "minecraft:void_air";
+                }
             }
         }
         drop(ov);
@@ -2119,8 +2226,10 @@ impl DecoLevelExt for ChunkLevel<'_> {
     /// the exact props come from the Java stateFull upcall (rare: only the
     /// snow-verdict columns).
     fn state_full(&self, pos: BlockPos) -> String {
-        if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
-            return String::from(&**st);
+        if let Some(&st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
+            if let Some(full) = self.ov_name(st) {
+                return String::from(&*full);
+            }
         }
         // cont-176: the snap palette carries the exact Java stateFull string
         // per palette entry (per-STATE — the vanilla palette has one entry
@@ -2141,7 +2250,7 @@ impl DecoLevelExt for ChunkLevel<'_> {
         {
             let ov = self.ov.borrow();
             if !ov.is_empty() {
-                if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
+                if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
                     // The chunk-scoped overlay holds PRIOR features' writes too —
                     // those must answer with the real region semantics (vanilla
                     // reads the live BlockState: andesite written by an earlier
@@ -2150,11 +2259,13 @@ impl DecoLevelExt for ChunkLevel<'_> {
                     // current feature's re-visits; for cross-feature reads they'd
                     // answer false where vanilla answers true (the dptt 2.128%
                     // missing-ore divergence).
-                    let name = crate::features_deco::state_block_name(st);
-                    return match tag_matches_name(tag, name) {
-                        Some(b) => b,
-                        None => self.tag_via_registry(pos, tag, Some(name)),
-                    };
+                    if let Some(full) = self.ov_name(st) {
+                        let name = crate::features_deco::state_block_name(&full);
+                        return match tag_matches_name(tag, name) {
+                            Some(b) => b,
+                            None => self.tag_via_registry(pos, tag, Some(name)),
+                        };
+                    }
                 }
             }
         }
@@ -2181,16 +2292,23 @@ impl DecoLevelExt for ChunkLevel<'_> {
     fn name_is_solid(&self, name: &str) -> bool {
         self.inner.name_is_solid(name)
     }
-    fn write_overlay(&self, pos: BlockPos, state: &str) {
+    /// cont-218: the hot deco write lane — the sid arrives pre-resolved from
+    /// PlaceCtx (the same state_index lookup that produced the op's sid), so
+    /// the overlay store is a plain u16 insert and the flags/hm bookkeeping
+    /// reads the handshake snapshot by sid (no string hash, no Mutex, no
+    /// Arc clone). The name rides along for the unknown-state fallback and
+    /// keeps the trait shape.
+    fn write_overlay_sid(&self, pos: BlockPos, sid: Option<u16>, name: &str) {
         // cont-202: the column index keeps SET semantics — consumers are
         // ov_window_has (any()) and the freeze rescan (per-y ov-first probe,
         // documented order-insensitive; drop_overlay retains exact y), so a
         // re-write of an already-tracked cell adds nothing but rescan
         // duplicate probes. Push only on the FIRST write of the cell.
+        let stored = sid.unwrap_or_else(|| self.ov_names.borrow_mut().intern(name));
         let first = self
             .ov
             .borrow_mut()
-            .insert((pos.x, pos.y, pos.z), ov_intern(state))
+            .insert((pos.x, pos.y, pos.z), stored)
             .is_none();
         if first {
             self.ov_cols
@@ -2199,20 +2317,39 @@ impl DecoLevelExt for ChunkLevel<'_> {
                 .or_default()
                 .push(pos.y);
         }
-        if let Some(st) = self.st_flags_cached(state) {
-            self.hm_update(pos.x, pos.y, pos.z, st);
+        // OLD semantics: hm_update ran ONLY when st_flags_cached(name) answered
+        // Some — unknown states (the old OvMap stored their raw string, the
+        // closure returned None) never touched the heightmaps.
+        if let Some(s) = sid {
+            if let Some(st) = self.flags_by_sid(s) {
+                self.hm_update(pos.x, pos.y, pos.z, st);
+            }
         }
+    }
+    /// legacy string entry (rare: mock levels, the geode test writes) — the
+    /// sid resolves by linear scan over the decoStates table (position IS the
+    /// sid by construction; unknown -> the local registry, exactly like the
+    /// hot path).
+    fn write_overlay(&self, pos: BlockPos, state: &str) {
+        let sid = self
+            .state_names
+            .iter()
+            .position(|s| s == state)
+            .map(|i| i as u16);
+        self.write_overlay_sid(pos, sid, state);
     }
 
     fn read_overlay(&self, pos: BlockPos) -> Option<String> {
         self.ov
             .borrow()
             .get(&(pos.x, pos.y, pos.z))
-            .map(|rc| String::from(&**rc))
+            .and_then(|&st| self.ov_name(st).map(|n| String::from(&*n)))
     }
     fn state_name(&self, pos: BlockPos) -> String {
-        if let Some(st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
-            return String::from(&**st);
+        if let Some(&st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
+            if let Some(full) = self.ov_name(st) {
+                return String::from(&*full);
+            }
         }
         // cont-176: the snap names[] entry of the cell's own palette slot is
         // the exact bare key the stateName upcall builds (same staleness
@@ -2484,7 +2621,7 @@ impl<'a> ChunkLevel<'a> {
         }
         {
             let ov = self.ov.borrow();
-            if let Some(st) = ov.get(&(pos.x, pos.y, pos.z)) {
+            if let Some(&st) = ov.get(&(pos.x, pos.y, pos.z)) {
                 // overlay states only carry the isAir/blocksMotion handshake
                 // bits; the collision-full clause is answered by the tag
                 // path (and the inconclusive case bails to the bridge)
@@ -2492,7 +2629,7 @@ impl<'a> ChunkLevel<'a> {
                 // isCollisionFullBlock — translate the byte's bits onto the
                 // flag-word positions the canSurvive chain reads
                 // (e.g. snow ON deco-written leaves)
-                let bits: u16 = match self.st_flags_cached(st) {
+                let (name, bits): (std::string::String, u16) = match self.flags_by_sid(st) {
                     Some(b) => {
                         let mut w = 0u16;
                         if b & 1 != 0 {
@@ -2504,11 +2641,11 @@ impl<'a> ChunkLevel<'a> {
                         if b & 4 != 0 {
                             w |= flags::COLLISION_FULL;
                         }
-                        w
+                        (self.ov_name(st).map(|n| String::from(&*n)).unwrap_or_default(), w)
                     }
-                    None => 0,
+                    None => (String::new(), 0),
                 };
-                return Some((crate::features_deco::state_block_name(st).to_string(), bits));
+                return Some((crate::features_deco::state_block_name(&name).to_string(), bits));
             }
         }
         self.ensure(pos.x, pos.y, pos.z);
@@ -2642,10 +2779,10 @@ impl<'a> ChunkLevel<'a> {
             let mut pending: Vec<(i32, i32, i32, u8)> = Vec::new();
             for ((x, z), ys) in self.ov_cols.borrow().iter() {
                 for y in ys.iter() {
-                    let Some(st) = (self.ov.borrow().get(&(*x, *y, *z))).cloned() else {
+                    let Some(&st) = (self.ov.borrow().get(&(*x, *y, *z))) else {
                         continue;
                     };
-                    let Some(f) = self.st_flags_cached(&st) else {
+                    let Some(f) = self.flags_by_sid(st) else {
                         continue;
                     };
                     pending.push((*x, *y, *z, f));

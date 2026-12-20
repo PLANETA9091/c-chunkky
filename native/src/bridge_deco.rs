@@ -1351,7 +1351,8 @@ impl BridgeDeco {
         // nothing. SnapRegion's n_sec=26 is the DecoCtx birth contract
         // (build_deco_ctx) — pinned here.
         let t_expand = std::time::Instant::now();
-        let chunk_ov: RefCell<OvMap> = Default::default();
+        let chunk_ov: RefCell<crate::features_snap::OvSid> = Default::default();
+        let chunk_ov_names: RefCell<crate::features_snap::LocalNames> = Default::default();
         let chunk_ov_cols: RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> = Default::default();
         let biof_memo_local: RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>> = Default::default();
         let chunk_snap = RefCell::new(crate::features_snap::SnapRegion::new(
@@ -1375,6 +1376,7 @@ impl BridgeDeco {
             &chunk_ov,
             &chunk_ov_cols,
             Some(self),
+            Some(&chunk_ov_names),
         );
         let registry_for_loader = registry;
         let bd_self = self;
@@ -1452,6 +1454,9 @@ impl BridgeDeco {
             &loader,
             &hm_loader,
             &self.shared.uid_names,
+            &self.shared.state.states,
+            std::sync::Arc::new(Vec::new()),
+            &chunk_ov_names,
             self.zoom_seed,
             &st_flags,
             // cont-186: this loader is build_snap_section over the turn's
@@ -1591,12 +1596,36 @@ pub struct BridgeLevel<'a> {
     cz: i32,
     terr: &'a [std::sync::Arc<[u16; OUT_LEN]>],
     registry: &'a [String],
-    ov: &'a RefCell<OvMap>,
+    ov: &'a RefCell<crate::features_snap::OvSid>,
     ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
     bd: Option<&'a BridgeDeco>,
+    /// cont-218: the local unknown-state registry backing senior-bit sids
+    ov_names: Option<&'a RefCell<crate::features_snap::LocalNames>>,
 }
 
 impl<'a> BridgeLevel<'a> {
+    /// cont-218: overlay sid -> the decoStates string (the sid space IS the
+    /// op stream's state space; the bridge reaches the table through bd).
+    #[inline]
+    fn ov_name(&self, sid: u16) -> Option<std::sync::Arc<str>> {
+        let bd = self.bd?;
+        if sid & 0x8000 == 0 {
+            bd.shared
+                .state
+                .states
+                .get(sid as usize)
+                .map(|s| std::sync::Arc::from(s.as_str()))
+        } else {
+            let names = self.ov_names?;
+            names
+                .try_borrow()
+                .ok()?
+                .names
+                .get((sid & 0x7FFF) as usize)
+                .map(std::sync::Arc::clone)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         min_y: i32,
@@ -1605,11 +1634,12 @@ impl<'a> BridgeLevel<'a> {
         cz: i32,
         terr: &'a [std::sync::Arc<[u16; OUT_LEN]>],
         registry: &'a [String],
-        ov: &'a RefCell<OvMap>,
+        ov: &'a RefCell<crate::features_snap::OvSid>,
         ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
         bd: Option<&'a BridgeDeco>,
+        ov_names: Option<&'a RefCell<crate::features_snap::LocalNames>>,
     ) -> Self {
-        BridgeLevel { min_y, max_y, cx, cz, terr, registry, ov, ov_cols, bd }
+        BridgeLevel { min_y, max_y, cx, cz, terr, registry, ov, ov_cols, bd, ov_names }
     }
 
     #[inline]
@@ -1790,8 +1820,9 @@ impl<'a> DecoLevelExt for BridgeLevel<'a> {
                             .ov
                             .borrow()
                             .get(&(wx, y, wz))
-                            .map(|st| {
-                                let n = crate::features_deco::state_block_name(st);
+                            .and_then(|&st| self.ov_name(st))
+                            .map(|full| {
+                                let n = crate::features_deco::state_block_name(&full);
                                 block_flags(n)
                                     .map(|f| f & F::BLOCKS_MOTION != 0 || f & (F::FLUID_WATER | F::FLUID_LAVA) != 0)
                                     .unwrap_or(false)

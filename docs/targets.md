@@ -848,3 +848,62 @@ PUMP=1 DM=1600 DL=4 WARM_ARM=2 TSL=1 CPUPROBE=1`, 24x24 = 576 чанков, 2 я
   (=2, ctx-pool XPOOL=4 остался доминирующим); лег 3.282 = канон-полоса —
   одновременно контроль, что DL-override-патч bench_targets.sh не сместил
   канон (DL="${DL:-4}", дефолт 4 нетронут).
+
+## cont-218 (2026-12-20, sandbox #41 RECOVERY #41): sid-core write-путь — первый архитектурный рез CPU нативного run-компьюта; 3 парити-гейта зелёные (включая 0-diff region_diff), ABAB 3 пары — кут впереди во всех, позиция дня 2.92-2.99s чистых пар = 5.07-5.19 ms/ch (с 5.63-5.72)
+
+- **RECOVERY #41**: рецикл снёс c-faster. re-clone canon **25a11ebe**; paper.jar build 222
+  (fill.papermc.io v3, sha **f649771a** бит-в-бит) + paperclip patchonly собрал
+  versions/libraries; relfast + plugin; JDK из tools/jdk-25.0.5.1+2. Гейты на старте:
+  **118/118** + df263golden OK. База канон: bench_cont218_recovery_base **3.290s = 5.71
+  ms/ch** (полоса cont-216 3.280-3.292 ✓).
+- **Анатомия окна (свежая, PHC+bench-статы)**: batch-kind END cpu = 2.45-2.56 CPU-s
+  (крупнейшая статья; P0 0.886, P2 0.855), ops=1.49M/window, upcalls 40.3k — НО
+  ucw-стены апколлов теперь копеечные (biome 29-54ms) — старый «JNI contention» тезис
+  мёртв; fat = per-op строковый write-путь: 1.49M × (String-клон sample_state +
+  SipHash state_index + OV_INTERN RwLock+hash + Arc<str> clone + st_memo hash +
+  ov triple-hash) + malloc/free ~2.6% стены + Reference.refersTo ~3.6-4%.
+- **ЛАНДИТСЯ: sid-core write-путь (A16-write)**:
+  1. **SVal<'a>** (features_place.rs): sample_state возвращает заимствованную строку
+     из реестра (Simple/Weighted/RuleBased/ROTATED — ноль аллокаций; RandomizedInt
+     остаётся Owned — редкий лист); Deref<str> сохранил все call-sites.
+  2. **SidTable** (features_place_ffi.rs): плоская content-адресная таблица
+     FxHash→(ptr,len,memcmp-verify)→sid, построена на seal(); ~15ns/op против ~40ns
+     SipHash-пробы; коллизии исключены memcmp-верификацией против стабильных строк
+     реестра; EMPTY_SID для моков.
+  3. **write_overlay_sid(pos, Option<u16>, name)** в DecoLevelExt: ChunkLevel пишет в
+     **OvSid** (HashMap<(i32,i32,i32), u16>) вместо OvMap Arc<str> — ноль Arc/RwLock/
+     строковых хэшей на 1.49M записей; дефолт трейта = write_overlay(name) —
+     OverlayLevel/моки не тронуты.
+  4. **LocalNames** (старший бит 0x8000): состояния ОТСУТСТВУЮЩИЕ в decoStates
+     (sea_pickle/twisting_vines randomized_int-варианты вне BlockColumn —
+     index_randint_variants покрывает только BlockColumn) получают native-only
+     локальный sid; старый OvMap хранил их сырую строку — восстановлено бит-в-бит
+     (первый decoab дал efafc712 ≠ 2c9a19 — найдено и починено этим механизмом).
+     hm_update для unknown НЕ вызывается (старая st_flags-closure None семантика).
+  5. **flags-снапшот**: decoSetFlags байты клонируются один раз в DecoCtx.flags_cache
+     (Arc<Vec<u8>>), ChunkLevel читает flags_by_sid без Mutex на op; инвалидация в
+     decoSetFlags fan-out.
+  6. **feature: ops-dropped probe** (decoOpsDropped) читает флаги по sid напрямую.
+- **Парити (все зелёные)**: cargo test **118/118** (10.9s); df263golden OK; fill263golden OK;
+  **decoab 40 40 16 = 2c9a19c31e4506b5 (A/B) + b3413b996d4cce56 (C-флор)** — бит-в-бит с
+  базой (база верифицирована независимо: sparse-worktree 25a11ebe → тот же hash);
+  **region_diff WN=11 (scripts/parity_pair_218.sh, BASE/CUT/BASE2)**: treatment
+  BASE1-vs-CUT = **0 diffs** из 144 чанков × 98304 блоков, шум BASE1-vs-BASE2 = **0** —
+  первый нулевой дифф кампании (cont-217: 6≪62).
+- **ABAB (bench/bench_cont218_sid_{b1,c1,b2,c2,b3,c3}.txt; SO_DIR-снапшоты
+  /home/z/my-project/so218_{base,cut}/)**: b1 3.594 / c1 2.988; b2 3.295 / c2 3.251;
+  b3 3.243 / c3 2.921 — **кут впереди во всех трёх парах**; база-полоса 3.24-3.59
+  (b1-эра шумная: noise mean 117µs), кут-полоса 2.92-3.25. Механика (END lane):
+  cpu 2497.7→2342.6 / 2478.5→2304.1 = **−6.2/−7.0% батч-CPU** (−165..−174 CPU-ms/окно);
+  run 5.10→4.94 / 5.14→4.58 ms/batch; deco_tail 1815→1509 / 1797→1569 = **−13..−17%**;
+  wall −1.3..−9.9% — рез CPU + улучшение упаковки (меньше аллокаций → меньше
+  safepoint/GC-доля). **Вердикт: KEPT. Канон-эквивалент 3.28-3.29 → 2.92-2.99 в чистых
+  парах = 5.07-5.19 ms/ch (−0.53..−0.60, −9.6%).**
+- Артефакты: bench/bench_cont218_{recovery_base,sid_b1,sid_c1,sid_b2,sid_c2,sid_b3,sid_c3}.txt;
+  /tmp/ab_{b1,c1,b2,c2,b3,c3}.log (бок-логи); /home/z/my-project/pair218/ (снапшоты);
+  /home/z/my-project/so218_{base,cut}/ (AB-снапшоты .so, НЕ в /tmp — урок cont-210);
+  sparse-worktree базы /tmp/base217 (git worktree 25a11ebe).
+- **Следующий рычаг (Batch C)**: read-path sid-битсеты (state_is/pred_matches/ore_class
+  на sid вместо строковых сравнений), cell_verdicts классификация по sid,
+  snap-fetch Java-side alloc reuse (47.3k byte[]/ArrayLists/HashMap/окно), staged-ops
+  scratch reuse; цель — резать оставшийся run 4.6-4.9 ms/batch.
