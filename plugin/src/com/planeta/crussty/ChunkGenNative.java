@@ -107,6 +107,7 @@ public final class ChunkGenNative {
    // namespace (delegate or fallback safety hammer).
    public static native int decoSnapTakeTouched(long var0);
 
+
    public static native int decoSnapPoolClear(long var0);
 
    public static native void decoSetFlags(long var0, byte[] var2);

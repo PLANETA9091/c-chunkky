@@ -1466,6 +1466,9 @@ impl BridgeDeco {
             // cont-197: the bridge keeps the per-call memo scope (the shared
             // ctx-level memo rides the JNI paths only).
             &biof_memo_local,
+            // cont-221: the bridge/fill lane keeps the canon quart chain
+            // (false-fallback semantics are baked into the decoab hash).
+            None,
         );
 
         // ---- expand every run of the chunk plan ---------------------------

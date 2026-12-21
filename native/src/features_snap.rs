@@ -502,6 +502,112 @@ fn unpack(bits: &u32, raw: &[u64], idx: usize) -> Option<u64> {
 }
 
 /// Parse the DecoDriver.decoSnapSection little-endian payload.
+/// cont-221: biome-ONLY section payload (decoSnapBiome0 lane). The quart
+/// ensure-fix economics (cont-220 post-mortem) proved a FULL section fetch
+/// (~1-2KB, parse 3 sections, 8-15µs) costs more than the bioft upcall it
+/// replaces; a biome-only payload (~200B: bits + palette names + raw) flips
+/// the trade to ~1µs. Cached per batch in ChunkLevel.bio_secs — the fetch
+/// happens once per (cx, cz, sec_y) per batch, every other quart read in
+/// that section resolves from the map with zero JNI traffic.
+pub struct BioSnap {
+    pub sec_y: i32,
+    pub bio_bits: u32,
+    pub bio_names: Vec<Box<str>>,
+    pub bio_pal: Vec<u16>,
+    pub bio_raw: Vec<u64>,
+}
+
+impl BioSnap {
+    /// biome NAME at the raw quart cell (container read; NO zoom).
+    #[inline]
+    pub fn quart(&self, qx: i32, qy: i32, qz: i32) -> Option<&str> {
+        let idx = ((qy & 3) as usize) << 4 | ((qz & 3) as usize) << 2 | (qx & 3) as usize;
+        let v = unpack(&self.bio_bits, &self.bio_raw, idx)? as usize;
+        let ni = *self.bio_pal.get(v)? as usize;
+        Some(&self.bio_names[ni])
+    }
+}
+
+#[inline]
+fn bio_lane_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_BIO_LANE").map_or(true, |v| v != "0"))
+}
+
+/// cont-221: parse the decoSnapBiome0 payload —
+/// [secY i32][bio_bits i32 (negative = absent, the parse_section
+/// convention)][pal_len i32][pal u16 × len][raw_len i32][raw u64 × len]
+/// [names cnt i32][u16 len + utf8 × cnt]. Block fields stay empty by
+/// construction — BioSnap never serves block reads.
+pub fn parse_bio_section(data: &[u8]) -> Option<BioSnap> {
+    let mut p = 0usize;
+    macro_rules! ri32 {
+        () => {{
+            if p + 4 > data.len() {
+                return None;
+            }
+            let v = i32::from_le_bytes(data[p..p + 4].try_into().ok()?);
+            p += 4;
+            v
+        }};
+    }
+    macro_rules! ru16 {
+        () => {{
+            if p + 2 > data.len() {
+                return None;
+            }
+            let v = u16::from_le_bytes(data[p..p + 2].try_into().ok()?);
+            p += 2;
+            v
+        }};
+    }
+    macro_rules! ru64 {
+        () => {{
+            if p + 8 > data.len() {
+                return None;
+            }
+            let v = u64::from_le_bytes(data[p..p + 8].try_into().ok()?);
+            p += 8;
+            v
+        }};
+    }
+    let sec_y = ri32!();
+    let bits = ri32!();
+    if bits < 0 {
+        // out-of-range section marker (si out of bounds) — the parse_section
+        // convention verbatim
+        return None;
+    }
+    let bio_bits = bits;
+    let bio_len = ri32!() as usize;
+    let mut bio_pal: Vec<u16> = Vec::with_capacity(bio_len);
+    for _ in 0..bio_len {
+        bio_pal.push(ru16!());
+    }
+    let bio_raw_len = ri32!() as usize;
+    let mut bio_raw = Vec::with_capacity(bio_raw_len);
+    for _ in 0..bio_raw_len {
+        bio_raw.push(ru64!());
+    }
+    let n_bio = ri32!() as usize;
+    let mut bio_names: Vec<Box<str>> = Vec::with_capacity(n_bio);
+    for _ in 0..n_bio {
+        let l = ru16!() as usize;
+        if p + l > data.len() {
+            return None;
+        }
+        bio_names.push(std::str::from_utf8(&data[p..p + l]).ok()?.into());
+        p += l;
+    }
+    Some(BioSnap {
+        sec_y,
+        bio_bits: bio_bits as u32,
+        bio_names,
+        bio_pal,
+        bio_raw,
+    })
+}
+
 pub fn parse_section(data: &[u8]) -> Option<SnapSection> {
     let mut p = 0usize;
     macro_rules! ri32 {
@@ -1016,6 +1122,12 @@ pub struct ChunkLevel<'a> {
     /// The level lives exactly one batch call, so the staging window is the
     /// probe -> run gap inside one call (no staleness possible).
     freeze_staged: std::cell::RefCell<Option<[i32; 256]>>,
+    /// cont-221: per-batch biome-ONLY section cache (BioSnap, fetched via
+    /// bio_loader = decoSnapBiome0) — the quart fallback lane resolves here
+    /// instead of the full-section fetch or the Java bioft upcall. Keyed
+    /// (cx, cz, sec_y); server lane only (bio_loader = None on the bridge).
+    bio_secs: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), BioSnap>>,
+    bio_loader: Option<&'a dyn Fn(i32, i32, i32) -> Option<BioSnap>>,
     /// cont-202: per-level memo for the st_flags closure (write_overlay 2.8%
     /// histogram bucket). The closure pays a String-keyed SipHash + a SHARED
     /// Mutex lock (contended across deco lanes) per query; the memo answers
@@ -1132,6 +1244,7 @@ impl<'a> ChunkLevel<'a> {
         st_flags: &'a dyn Fn(&str) -> Option<u8>,
         frozen_loader: bool,
         biof_memo: &'a std::cell::RefCell<CoordMap<(i32, i32, i32, u32), bool>>,
+        bio_loader: Option<&'a dyn Fn(i32, i32, i32) -> Option<BioSnap>>,
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
@@ -1140,7 +1253,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default() }
+        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
     }
 
     /// cont-218: overlay sid -> the exact state string the old OvMap stored.
@@ -2490,6 +2603,33 @@ impl<'a> ChunkLevel<'a> {
     fn quart_biome_id(&self, qx: i32, qy: i32, qz: i32, pos: BlockPos) -> Option<u32> {
         if let Some(&id) = self.biome_quart_ids.borrow().get(&(qx, qy, qz)) {
             return Some(id);
+        }
+        // cont-221: the biome-only lane (server lane — bio_loader present).
+        // The quart's section is often NOT block-loaded: the canon chain
+        // ensure(pos)'d the wrong section and fell to the Java bioft upcall
+        // (30801/window). A BioSnap fetch (~200B, ~1µs) resolves the quart
+        // from the SAME live-region container the upcall would read —
+        // verdict-identical, one fetch per (cx, cz, sec_y) per batch.
+        // Kill-switch: CRUS_BIO_LANE=0.
+        if self.bio_loader.is_some() && bio_lane_on() {
+            let key = (qx >> 2, qz >> 2, qy >> 2);
+            if let Some(name) = {
+                let m = self.bio_secs.borrow();
+                m.get(&key).and_then(|b| b.quart(qx, qy, qz).map(|n| n.to_string()))
+            } {
+                let id = biome_intern(&name);
+                self.biome_quart_ids.borrow_mut().insert((qx, qy, qz), id);
+                return Some(id);
+            }
+            if let Some(bio) = (self.bio_loader.unwrap())(key.0, key.1, key.2) {
+                let hit = bio.quart(qx, qy, qz).map(|n| n.to_string());
+                self.bio_secs.borrow_mut().insert(key, bio);
+                if let Some(name) = hit {
+                    let id = biome_intern(&name);
+                    self.biome_quart_ids.borrow_mut().insert((qx, qy, qz), id);
+                    return Some(id);
+                }
+            }
         }
         let loaded = {
             let s = self.snap.borrow();

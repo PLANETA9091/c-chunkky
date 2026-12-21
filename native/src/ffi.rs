@@ -3881,7 +3881,7 @@ mod s1_batch_parity {
                 mock, &scope.ov, &scope.ov_cols, &scope.snap,
                 &loader, &hml, &[], &state.states, std::sync::Arc::new(Vec::new()), &ov_names, 0, &stf,
                 true, // the mock loader serves a static world (frozen)
-            &biof_memo_local);
+            &biof_memo_local, None);
             let n = crate::features_master::run_feature_master(
                 state, &level, seed, None, origin, name, step, gid, out,
             );
@@ -3917,7 +3917,7 @@ mod s1_batch_parity {
             mock, &scope.ov, &scope.ov_cols, &scope.snap,
             &loader, &hml, &[], &state.states, std::sync::Arc::new(Vec::new()), &ov_names, 0, &stf,
             true, // the mock loader serves a static world (frozen)
-            &biof_memo_local);
+            &biof_memo_local, None);
         let progress = std::cell::Cell::new((0usize, 0usize));
         let clock = || 0u64;
         let mut i = 0usize;

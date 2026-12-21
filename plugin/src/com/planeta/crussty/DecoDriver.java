@@ -2414,6 +2414,75 @@ public final class DecoDriver extends BlockPopulator {
       return var13;
    }
 
+   // cont-221: biome-ONLY section payload for the native quart lane —
+   // [secY][bioBits(-1 = absent)][palLen][pal u16 x n][rawLen][raw longs]
+   // [namesLen][u16 len + utf8 x n]. The native quart fallback resolves from
+   // the SAME live-region biome container the bioft upcall would read —
+   // verdict-identical by construction, ~200B wire cost vs the ~1-2KB full
+   // section (the cont-220 post-mortem: full-section fetches cost more than
+   // the upcalls they replaced; a biome-only payload flips the trade).
+   public byte[] decoSnapBiome0(int var1, int var2, int var3) {
+      ChunkAccess var4 = this.reg().getChunk(var1, var2);
+      int var5 = var3 - this.reg().getMinSectionY();
+      ByteBuffer var6 = snapBuf(1024);
+      var6.putInt(var3);
+      if (var5 < 0 || var5 >= var4.getSectionsCount()) {
+         var6.putInt(-1);
+         return Arrays.copyOf(var6.array(), var6.position());
+      }
+
+      LevelChunkSection var7 = var4.getSection(var5);
+      try {
+         PalettedContainer var30 = (PalettedContainer)F_BIOMES.get(var7);
+         Data var31 = var30.data;
+         BitStorage var32 = (BitStorage)F_STORAGE.get(var31);
+         Palette var33 = (Palette)F_PALETTE.get(var31);
+         int var34 = var32.getBits();
+         long[] var35 = var32.getRaw();
+         int var36 = var33.getSize();
+         var6.putInt(var34);
+         var6.putInt(var36);
+         ArrayList<String> var22 = new ArrayList<>();
+         HashMap var23 = new HashMap();
+
+         for (int var24 = 0; var24 < var36; var24++) {
+            Object var25 = var33.valueFor(var24);
+            Holder var26;
+            if (var25 instanceof Holder var27) {
+               var26 = var27;
+            } else {
+               Holder var28 = (Holder)var25;
+               var26 = var28;
+            }
+
+            String var43 = this.biomeKey((Biome)var26.value());
+            Integer var44 = (Integer)var23.get(var43);
+            if (var44 == null) {
+               var44 = var22.size();
+               var23.put(var43, var44);
+               var22.add(var43);
+            }
+
+            var6.putShort((short)var44.intValue());
+         }
+
+         var6.putInt(var35.length);
+         copyLongs(var6, var35);
+         var6.putInt(var22.size());
+
+         for (String var40 : var22) {
+            byte[] var42 = var40.getBytes(StandardCharsets.UTF_8);
+            var6.putShort((short)var42.length);
+            var6.put(var42);
+         }
+
+         return Arrays.copyOf(var6.array(), var6.position());
+      } catch (Throwable var29) {
+         LOG.warning("deco snap: biome0 " + var1 + "," + var2 + "," + var3 + " failed: " + var29);
+         return null;
+      }
+   }
+
    private static void copyLongs(ByteBuffer var0, long[] var1) {
       if (U != null && var0.hasArray()) {
          U.copyMemory(var1, L_BASE, var0.array(), B_BASE + var0.arrayOffset() + var0.position(), var1.length * 8L);

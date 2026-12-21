@@ -295,6 +295,7 @@ struct BridgeMids {
     is_solid_render: jni_sys::jmethodID,
     deco_snap_section: jni_sys::jmethodID,
     deco_snap_section_range: jni_sys::jmethodID,
+    deco_snap_biome0: jni_sys::jmethodID,
     deco_heightmaps: jni_sys::jmethodID,
     /// SOFT resolve (not in the ok[] gate): an older plugin jar without
     /// tagMembers only degrades to the per-cell tagIs bridge (None), the
@@ -467,6 +468,7 @@ impl<'a> JniLevel<'a> {
                             is_solid_render: mid("isSolidRender", "(III)Z"),
                             deco_snap_section: mid("decoSnapSection", "(III)[B"),
                             deco_snap_section_range: mid("decoSnapSectionRange", "(IIII)[B"),
+                            deco_snap_biome0: mid("decoSnapBiome0", "(III)[B"),
                             deco_heightmaps: mid("decoHeightmaps", "(II)[I"),
                             tag_members: mid("tagMembers", "(Ljava/lang/String;)[Ljava/lang/String;"),
                             freeze_checks: mid("freezeChecks", "(II)I"),
@@ -627,6 +629,48 @@ impl<'a> JniLevel<'a> {
                 return None;
             }
             if r.is_null() {
+                return None;
+            }
+            let len = ((*tbl).v1_1.GetArrayLength)(self.env, r as jni_sys::jarray) as usize;
+            if len == 0 {
+                ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                return None;
+            }
+            let p = ((*tbl).v1_1.GetByteArrayElements)(self.env, r, std::ptr::null_mut());
+            if p.is_null() {
+                ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+                return None;
+            }
+            let out = std::slice::from_raw_parts(p as *const u8, len).to_vec();
+            ((*tbl).v1_2.ReleaseByteArrayElements)(
+                self.env,
+                r,
+                p,
+                jni_sys::JNI_ABORT,
+            );
+            ((*tbl).v1_1.DeleteLocalRef)(self.env, r as jni_sys::jobject);
+            Some(out)
+        }
+    }
+
+    /// cont-221: biome-ONLY section payload (decoSnapBiome0, (IIII)[B) —
+    /// the quart fallback lane's cheap fetch (~200B vs the ~1-2KB full
+    /// section; see features_snap::BioSnap for the wire format).
+    fn bio_section(&self, cx: i32, cz: i32, sec_y: i32) -> Option<Vec<u8>> {
+        if self.noup() {
+            return None;
+        }
+        let tbl = unsafe { *self.env };
+        unsafe {
+            let ivals = [Self::val_i(cx), Self::val_i(cz), Self::val_i(sec_y)];
+            let r = ((*tbl).v1_1.CallObjectMethodA)(
+                self.env,
+                self.obj,
+                self.mids.deco_snap_biome0,
+                ivals.as_ptr(),
+            ) as jni_sys::jbyteArray;
+            if ((*tbl).v1_2.ExceptionCheck)(self.env) {
+                ((*tbl).v1_1.ExceptionClear)(self.env);
                 return None;
             }
             let len = ((*tbl).v1_1.GetArrayLength)(self.env, r as jni_sys::jarray) as usize;
@@ -1577,6 +1621,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
             std::sync::Arc::new(d.state.state_flags.lock().unwrap().clone())
         })
         .clone();
+    let bio_loader = |cx: i32, cz: i32, sy: i32| {
+        level_ref
+            .bio_section(cx, cz, sy)
+            .and_then(|b| crate::features_snap::parse_bio_section(&b))
+    };
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -1592,7 +1641,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         &st_flags,
         // cont-186: the JNI loader reads the LIVE region — staleness is
         // semantically real (flushed feature writes reach it); no re-stamp.
-        false, &d.biof_memo);
+        false,
+        &d.biof_memo,
+        Some(&bio_loader),
+    );
     let olen = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
     if olen < 5 {
         return -1;
@@ -1909,6 +1961,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
             std::sync::Arc::new(d.state.state_flags.lock().unwrap().clone())
         })
         .clone();
+    let bio_loader = |cx: i32, cz: i32, sy: i32| {
+        level_ref
+            .bio_section(cx, cz, sy)
+            .and_then(|b| crate::features_snap::parse_bio_section(&b))
+    };
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -1924,7 +1981,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         &st_flags,
         // cont-186: the JNI loader reads the LIVE region — staleness is
         // semantically real (flushed feature writes reach it); no re-stamp.
-        false, &d.biof_memo);
+        false,
+        &d.biof_memo,
+        Some(&bio_loader),
+    );
     let b_t2 = b_now();
     // cont-190: the 3 GetPrimitiveArrayCritical pins per batch call are GONE.
     // Reconciliation (leg190 B1, RP=0): [batch-t] runs-span 4.15ms/call vs
@@ -2317,6 +2377,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
             std::sync::Arc::new(d.state.state_flags.lock().unwrap().clone())
         })
         .clone();
+    let bio_loader = |cx: i32, cz: i32, sy: i32| {
+        level_ref
+            .bio_section(cx, cz, sy)
+            .and_then(|b| crate::features_snap::parse_bio_section(&b))
+    };
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -2332,7 +2397,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         &st_flags,
         // cont-186: the JNI loader reads the LIVE region — staleness is
         // semantically real (flushed feature writes reach it); no re-stamp.
-        false, &d.biof_memo);
+        false,
+        &d.biof_memo,
+        Some(&bio_loader),
+    );
     let olen = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
     if olen < 6 {
         return -1;

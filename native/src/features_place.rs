@@ -5466,6 +5466,7 @@ mod tests {
             &st_flags,
             true, // the mock loader serves a static world (frozen)
             &env.biof,
+            None,
         )
     }
 
