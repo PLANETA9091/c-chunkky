@@ -88,8 +88,33 @@ fn corrected(d: f64, g: f64, java_lo: u32) -> f64 {
 
 /// The FIX entry index for an f32-promoted input, via the direct index.
 /// Returns None on a table miss (the value matches glibc bit-for-bit).
+///
+/// cont-223: 1-slot thread-local memo. The ore/tree paths call java_sin(f)
+/// and java_cos(f) BACK-TO-BACK on the same promoted input — the second
+/// fix_find redid the direct-index resolve + linear bucket probe for an
+/// answer already computed nanoseconds earlier. One slot, keyed by the full
+/// f64 bit pattern (exact key equality — no false hits), cleared by
+/// overwrite; misses compute exactly like before. The histogram put
+/// fix_find at ~2.2% of native window CPU (~84 CPU-ms) — the memo halves
+/// the resolve count on the hot pair and keeps every miss bit-exact.
 #[inline]
 fn fix_find(d: f64) -> Option<usize> {
+    thread_local! {
+        static LAST: std::cell::Cell<(u64, usize, bool)> = std::cell::Cell::new((u64::MAX, 0, false));
+    }
+    let db = d.to_bits();
+    let hit = LAST.get();
+    if hit.0 == db {
+        return if hit.2 { Some(hit.1) } else { None };
+    }
+    let r = fix_find_slow(d);
+    LAST.set((db, r.unwrap_or(0), r.is_some()));
+    r
+}
+
+/// the old fix_find body (direct index + linear bucket probe)
+#[cold]
+fn fix_find_slow(d: f64) -> Option<usize> {
     let k = f32_bits_of(d)?;
     let r = fix_index()[(k >> 16) as usize];
     let lo = (r >> 32) as usize;

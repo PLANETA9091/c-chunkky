@@ -320,8 +320,24 @@ public final class SyncGen {
                         if (st == null && sf == null && sl == null) {
                            return;
                         }
-                        for (int zx = 0; zx <= var3; zx++) {
-                           for (int zz = 0; zz <= var3; zz++) {
+                        // cont-223 PUMP-RING: the TERRAIN pump covers the RING
+                        // too. The ring chunks (part of the 676 END-batch
+                        // targets) gate every edge chunk's spill reads and the
+                        // FULL advance; left at tick cadence they lag the
+                        // machine-speed inner chain and stretch the drain
+                        // tail. FEATURES/LIGHT stay inner-only (the END batch
+                        // lane already drives deco over rect+ring1 676 — the
+                        // sf/sl inner loops are byte-identical to cont-200).
+                        // Verdict-neutral: ring chunks carry the same FORCED
+                        // tickets and were generated anyway; the pump only
+                        // changes WHEN (pacing, not content). Kill-switch:
+                        // CRUS_PUMP_RING=0 restores the inner-only sweep.
+                        boolean pumpRing = pumpTerrain && st != null
+                           && !"0".equals(System.getenv("CRUS_PUMP_RING"));
+                        int zLo = pumpRing ? -1 : 0;
+                        int zHi = pumpRing ? var3 + 1 : var3;
+                        for (int zx = zLo; zx <= zHi; zx++) {
+                           for (int zz = zLo; zz <= zHi; zz++) {
                               int pi2 = (zx + 1) * pside + (zz + 1);
                               // cont-207: TERRAIN pumped FIRST (the dep chain
                               // SS/BIOMES/TERRAIN runs at machine speed —
@@ -331,11 +347,13 @@ public final class SyncGen {
                               if (pumpTerrain && st != null && !pT[pi2]) {
                                  CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, st, ph);
                               }
-                              if (sf != null && !pF[pi2]) {
-                                 CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
-                              }
-                              if (sl != null && !pL[pi2]) {
-                                 CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
+                              if (zx >= 0 && zx <= var3 && zz >= 0 && zz <= var3) {
+                                 if (sf != null && !pF[pi2]) {
+                                    CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
+                                 }
+                                 if (sl != null && !pL[pi2]) {
+                                    CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
+                                 }
                               }
                            }
                         }

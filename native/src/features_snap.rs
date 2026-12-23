@@ -505,6 +505,63 @@ fn unpack(bits: &u32, raw: &[u64], idx: usize) -> Option<u64> {
     Some((l >> sh) & ((1u64 << *bits) - 1))
 }
 
+/// cont-223: the per-cell flag-word table build behind cell_flags
+/// (get_or_init at snap_flag). The old loop paid a FULL unpack() per cell —
+/// div+mod per cell (vpl/li/sh recomputed), Option machinery, a raw.get
+/// bounds check per cell, a second pal.get probe per cell: 4096 × ~10 ops
+/// per section, and every write-touched section reload rebuilds it per
+/// batch (cont-220 write-dominance) — the call_once_force cluster was ~4%
+/// of native window CPU. This build iterates LONGS (vpl cells per long,
+/// vpl is a power-of-two divisor so li/sh are shifts), hoists the raw
+/// bounds check to the long scope (old semantics: raw.get(li) None =>
+/// every remaining cell stays 0 — the early break reproduces exactly
+/// that), and resolves the palette word through a stack LUT when the
+/// packed width is narrow (b <= 8: v < 1<<b <= 256 — lut[v] == 0 for
+/// indices past pal.len(), the exact pal.get(v) => None => 0 rule).
+/// Bit-exact with the old loop by construction (same cells, same word
+/// rule: valid = unpack Some && pal entry exists; word = (f as u32) |
+/// 0xFFFF_0000).
+fn build_cell_flags(bits: u32, raw: &[u64], pal: &[(u16, u16)]) -> std::boxed::Box<[u32; 4096]> {
+    let mut a = std::boxed::Box::new([0u32; 4096]);
+    if bits == 0 {
+        // unpack() returns Some(0) for every cell; pal.get(0) decides validity
+        if let Some(&(_, f)) = pal.first() {
+            a.fill((f as u32) | 0xFFFF_0000);
+        }
+        return a;
+    }
+    let b = bits as usize;
+    let vpl = 64 / b;
+    let mask = ((1u64 << b) - 1) as usize;
+    let nl = (4096usize + vpl - 1) / vpl;
+    let mut lut = [0u32; 256];
+    let use_lut = b <= 8 && pal.len() <= (1usize << b);
+    if use_lut {
+        for (i, &(_, f)) in pal.iter().enumerate() {
+            lut[i] = (f as u32) | 0xFFFF_0000;
+        }
+    }
+    let mut i = 0usize;
+    for li in 0..nl {
+        let Some(&l) = raw.get(li) else { break };
+        let mut sh = 0usize;
+        for _ in 0..vpl {
+            if i >= 4096 {
+                break;
+            }
+            let v = ((l >> sh) & (mask as u64)) as usize;
+            a[i] = if use_lut {
+                lut[v]
+            } else {
+                pal.get(v).map_or(0, |&(_, f)| (f as u32) | 0xFFFF_0000)
+            };
+            i += 1;
+            sh += b;
+        }
+    }
+    a
+}
+
 /// Parse the DecoDriver.decoSnapSection little-endian payload.
 /// cont-221: biome-ONLY section payload (decoSnapBiome0 lane). The quart
 /// ensure-fix economics (cont-220 post-mortem) proved a FULL section fetch
@@ -1772,16 +1829,7 @@ impl<'a> ChunkLevel<'a> {
                 return Some(false);
             }
             let fl = sec.cell_flags.get_or_init(|| {
-                let mut a = std::boxed::Box::new([0u32; 4096]);
-                for i in 0..4096usize {
-                    if let Some(v) = unpack(&sec.bits, &sec.raw, i) {
-                        if let Some(&(_, f)) = sec.pal.get(v as usize) {
-                            // low u16 = the palette flag word, high u16 = valid
-                            a[i] = (f as u32) | 0xFFFF_0000;
-                        }
-                    }
-                }
-                a
+                build_cell_flags(sec.bits, &sec.raw, &sec.pal)
             });
             let w = fl[idx];
             if w >> 16 == 0 {

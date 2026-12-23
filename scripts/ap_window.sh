@@ -18,11 +18,11 @@ mkdir -p bench reference
 W0X="${W0X:-3000}"
 
 export SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 \
-       XPOOL=4 FT263=1 PUMP=1 DM=1600 DL=4 WARM_ARM=2 CPUPROBE=1 BENCH_PROBE=1 \
+       XPOOL=4 FT263=1 "PUMP=${PUMP:-1}" DM=1600 DL=4 WARM_ARM=2 CPUPROBE=1 BENCH_PROBE=1 \
        PHC=1 WM=1 \
        SRV_DIR="${SRV_DIR:-/home/z/my-project/server263}" \
        SO_DIR="${SO_DIR:-$REPO/native/target/relfast}"
-AOT_FILE=/home/z/my-project/tools/gen5.aot
+AOT_FILE=/home/z/my-project/tools/gen6.aot
 if [ -s "$AOT_FILE" ]; then
   export JVM_FLAGS_ADD="-XX:TieredStopAtLevel=1 -XX:AOTCache=$AOT_FILE"
 else
@@ -34,6 +34,8 @@ AP_EVENT="${AP_EVENT:-wall}"
 case "$AP_PHASE" in
   P0) START_PAT="burst mode rect\[$W0X"; STOP_PAT="wave TERRAIN complete wall=[0-9]+ms rect\[$W0X" ;;
   P1) START_PAT="wave TERRAIN complete wall=[0-9]+ms rect\[$W0X"; STOP_PAT="waves2\] .*rect\[$W0X.*waves=\[TERRAIN" ;;
+  # cont-223: P2 = FEATURES wave complete -> waves2 summary (FULL advance).
+  P2) START_PAT="wave FEATURES complete wall=[0-9]+ms rect\[$W0X"; STOP_PAT="waves2\] .*rect\[$W0X.*waves=\[TERRAIN" ;;
   *)  START_PAT="burst mode rect\[$W0X"; STOP_PAT="waves2\] .*rect\[$W0X.*waves=\[TERRAIN" ;;
 esac
 AP_EXTRA="${AP_EXTRA:-}"
