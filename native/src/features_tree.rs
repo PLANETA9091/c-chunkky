@@ -2034,7 +2034,11 @@ impl<'a, 'b> TreeRunner<'a, 'b> {
     ) {
         let leaves = self.leaves_sorted();
         let shuffled = shuffled_copy(leaves, rng);
-        let mut excluded: std::collections::HashSet<(i32, i32, i32)> = std::collections::HashSet::new();
+        // cont-223: the coord hasher (OvHasher mul-xor-rot) replaces std's
+        // SipHash RandomState on the hot set — membership semantics unchanged
+        // (set, insertion-order-free), only the hash cost (~5x cheaper probe).
+        let mut excluded: std::collections::HashSet<(i32, i32, i32), std::hash::BuildHasherDefault<crate::features_snap::OvHasher>> =
+            std::collections::HashSet::with_hasher(Default::default());
         for pos in shuffled {
             let dir = dirs[rng.next_int_bound(dirs.len() as i32) as usize];
             let (dx, dy, dz) = DIRS6[dir as usize];
@@ -2386,7 +2390,10 @@ impl<'a, 'b> TreeRunner<'a, 'b> {
             .chain(self.decos.order())
             .chain(self.roots.order())
             .collect();
-        let mut shape: std::collections::HashSet<(i32, i32, i32)> = std::collections::HashSet::new();
+        // cont-223: coord hasher — see the excluded note above (same shape
+        // set, cheaper hash; the profile caught SipHash probes per leaf cell).
+        let mut shape: std::collections::HashSet<(i32, i32, i32), std::hash::BuildHasherDefault<crate::features_snap::OvHasher>> =
+            std::collections::HashSet::with_hasher(Default::default());
         for p in cells {
             shape.insert((p.x, p.y, p.z));
         }
@@ -2716,7 +2723,7 @@ pub fn place_vegetation_patch(
     let i = cfg.xz_radius.sample(rng) + 1;
     let i1 = cfg.xz_radius.sample(rng) + 1;
     let nested = ctx.reg.placed.get(&cfg.vegetation_feature);
-    let mut runner = VegRunner { ctx, ops, nested, overlay: std::cell::RefCell::new(std::collections::HashMap::new()), ov_air: std::cell::RefCell::new(std::collections::HashMap::new()) };
+    let mut runner = VegRunner { ctx, ops, nested, overlay: std::cell::RefCell::new(std::collections::HashMap::with_hasher(Default::default())), ov_air: std::cell::RefCell::new(std::collections::HashMap::with_hasher(Default::default())) };
     let set = runner.place_ground_patch(cfg, rng, pos, i, i1);
     // distribution iterates the JAVA hash order
     let order = set.order();
@@ -2736,7 +2743,10 @@ struct VegRunner<'a, 'b> {
     /// patch (the column loop dispatches the same name ~289 times; the old
     /// path re-probed the registry map + cloned the cfg name per column).
     nested: Option<&'a crate::features_json::PlacedDef>,
-    overlay: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), String>>,
+    // cont-223: coord hasher on the patch overlay + numeric air mirror — the
+    // patch walks serve thousands of per-cell queries per patch through these
+    // maps; SipHash on the tuple was visible in the window profile.
+    overlay: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32, i32), String>>,
     /// cont-197 numeric mirror of the runner overlay (1 = the write is air).
     /// The patch walks query is_air thousands of times per patch; the old
     /// path served every query through the String overlay + state_block_name
@@ -2745,7 +2755,7 @@ struct VegRunner<'a, 'b> {
     /// flag). Same decisions by construction: the mirror entry is written
     /// from the same state string the overlay records, classified once per
     /// write (writes are the few queries; reads are the many).
-    ov_air: std::cell::RefCell<std::collections::HashMap<(i32, i32, i32), bool>>,
+    ov_air: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32, i32), bool>>,
 }
 
 impl<'a, 'b> VegRunner<'a, 'b> {
