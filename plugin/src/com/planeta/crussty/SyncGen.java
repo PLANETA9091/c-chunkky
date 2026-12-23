@@ -114,6 +114,12 @@ public final class SyncGen {
          // parallelism, instead of 3876 serialized main-thread round-trips.
          // CRUS_WAVES_BURST=0 falls back to the legacy sequential waves.
          boolean burst = !"0".equals(System.getenv("CRUS_WAVES_BURST"));
+         // cont-224 RAMP=2 gate (declared before the burst-add closure — the
+         // closure captures it): propagate the fresh FORCED tickets on the
+         // same main pass + ONE early off-main sweep dispatch. See the
+         // comment at the dispatch lane for the RAMP=1 measured regression.
+         final String rampMode = System.getenv("CRUS_WAVES_RAMP");
+         final boolean rampProp = "2".equals(rampMode);
          if (!burst && WARM_DONE.get() == 0L) {
             runOnMain(() -> {
                try {
@@ -166,6 +172,15 @@ public final class SyncGen {
                         }
                      }
                   }
+                  // cont-224 RAMP=2: propagate the fresh FORCED tickets ON THIS
+                  // MAIN PASS (the staging lane's proven off-main pattern,
+                  // cont-168, called on-main here) — moonrise otherwise
+                  // materializes the holders at the NEXT tick, adding a full
+                  // tick to the admission ramp. Same tickets, same propagation
+                  // — only WHEN. Gated CRUS_WAVES_RAMP=2.
+                  if (rampProp) {
+                     CoverStage.processTickets(var0);
+                  }
                } catch (Exception var9x) {
                   LOG.warning("[waves2] burst add failed: " + var9x);
                }
@@ -198,6 +213,36 @@ public final class SyncGen {
             // status (the fill chain) — the dep chain runs at machine speed.
             // PUMP=1 keeps the proven features/light-only pump.
             boolean pumpTerrain = "2".equals(System.getenv("CRUS_WAVES_PUMP"));
+            // cont-224 RAMP (CRUS_WAVES_RAMP): the admission-latency lever.
+            //   =1 — off-main pump sweep during the ramp (MEASURED REGRESSION
+            //       pair224 c1: TERRAIN wave +254ms vs b1 — the off-main
+            //       flood re-created the PUMP=2 fill-chain storm (cont-207)
+            //       while the ramp metric did NOT move: the true pacing gate
+            //       is holder materialization at the tick cadence, not the
+            //       sweep dispatch). DROPPED.
+            //   =2 — (cont-224 final form) burst-add pass ends with an
+            //       IMMEDIATE ChunkHolderManager.processTicketUpdates() on the
+            //       SAME main-thread pass (the staging lane's proven pattern,
+            //       cont-168) — moonrise otherwise propagates the fresh
+            //       FORCED tickets at the NEXT tick, materializing holders
+            //       one tick late; propagating at add time lets the first
+            //       pump sweep see the whole rect. Same tickets, same
+            //       propagation — only WHEN. Plus ONE off-main sweep right
+            //       after the burst-add returns (sparse holders — the staging
+            //       pre-window drain proves this scale; NOT the per-poll
+            //       flood that =1 was), then the canon tick-cadence sweeps.
+            // boolean rampMode removed here — declared above the burst-add
+            // closure (capture scope); RAMP=2 semantics unchanged.
+            // cont-224 P2DUTY (CRUS_WAVES_P2PUMP=1): the FEATURES->FULL phase
+            // (P2) is dispatch-bound too — newly-eligible LIGHT (incl. the ring
+            // light that gates the FULL advance) and FULL tasks wait for the
+            // next main-tick sweep while the pool parks (cont-223 P2 profile:
+            // parks 39.5% of phase wall, duty 67%). The off-main sweep + eager
+            // processTicketUpdates (the staging-proven lane) run ONLY after
+            // the FEATURES wave completes — never during the deco drain (the
+            // PUMP=3 storm lesson stands: the deco ctx-pool throttling must
+            // not see a flood).
+            boolean p2Pump = "1".equals(System.getenv("CRUS_WAVES_P2PUMP"));
             // cont-208 A11 (PUMP=3, opt-in; canon PUMP=1 untouched): the pump
             // sweep ran wrapped in runOnMain — the main thread executes its
             // task queue ONCE PER TICK (50ms at 20 TPS), so the direct-task
@@ -235,6 +280,84 @@ public final class SyncGen {
             boolean[] pL = new boolean[pside * pside];
             boolean[] pU = new boolean[pside * pside];
             int[] pCnt = new int[4];
+            // cont-224: the sweep closure extracted from the poll loop — the
+            // RAMP=2 early dispatch (one pass right after burst-add, see
+            // below) reuses the identical closure; the loop body is unchanged.
+            Runnable pumpSweep = () -> {
+               try {
+                  Object st = CoverStage.pumpStatusTerrain();
+                  Object sf = CoverStage.pumpStatusFeatures();
+                  Object sl = CoverStage.pumpStatusLight();
+                  Object ph = CoverStage.pumpPrioHighest();
+                  if (st == null && sf == null && sl == null) {
+                     return;
+                  }
+                  // cont-223 PUMP-RING: the TERRAIN pump covers the RING
+                  // too. The ring chunks (part of the 676 END-batch
+                  // targets) gate every edge chunk's spill reads and the
+                  // FULL advance; left at tick cadence they lag the
+                  // machine-speed inner chain and stretch the drain
+                  // tail. FEATURES/LIGHT stay inner-only (the END batch
+                  // lane already drives deco over rect+ring1 676 — the
+                  // sf/sl inner loops are byte-identical to cont-200).
+                  // Verdict-neutral: ring chunks carry the same FORCED
+                  // tickets and were generated anyway; the pump only
+                  // changes WHEN (pacing, not content). Kill-switch:
+                  // CRUS_PUMP_RING=0 restores the inner-only sweep.
+                  boolean pumpRing = pumpTerrain && st != null
+                     && !"0".equals(System.getenv("CRUS_PUMP_RING"));
+                  int zLo = pumpRing ? -1 : 0;
+                  int zHi = pumpRing ? var3 + 1 : var3;
+                  for (int zx = zLo; zx <= zHi; zx++) {
+                     for (int zz = zLo; zz <= zHi; zz++) {
+                        int pi2 = (zx + 1) * pside + (zz + 1);
+                        // cont-207: TERRAIN pumped FIRST (the dep chain
+                        // SS/BIOMES/TERRAIN runs at machine speed —
+                        // the same beginChunkLoadForNonFullSync
+                        // mechanism the staging path proved for
+                        // TERRAIN; the ticket layers stay armed).
+                        if (pumpTerrain && st != null && !pT[pi2]) {
+                           CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, st, ph);
+                        }
+                        if (zx >= 0 && zx <= var3 && zz >= 0 && zz <= var3) {
+                           if (sf != null && !pF[pi2]) {
+                              CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
+                           }
+                           if (sl != null && !pL[pi2]) {
+                              CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
+                           }
+                        } else if (p2Pump && doneW[1] && sl != null && !pL[pi2]) {
+                           // cont-224 P2DUTY: the LIGHT wave target is
+                           // rect+ring1 (676 = (n+3)^2) — the ring light
+                           // gates the FULL advance; ring LIGHT left at
+                           // tick cadence parks the pool (cont-223 P2
+                           // profile). The same beginChunkLoadForNon-
+                           // FullSync lane the staging path proves
+                           // off-main; only WHEN changes.
+                           CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
+                        }
+                     }
+                  }
+               } catch (Throwable varPT) {
+                  throw new RuntimeException(varPT);
+               }
+            };
+            // cont-224 RAMP=2 (after the burst-add pass propagated the tickets
+            // on main): ONE off-main sweep dispatch right now — the identical
+            // pass the first tick-cadence sweep would run ~50ms later (the
+            // SAME task set, not a repeat flood: one closure run, no per-poll
+            // re-dispatch), then propagate the dep tasks it created so the
+            // chain starts climbing without waiting for the next tick. The
+            // staging lane (1012 targets + processTicketUpdates, machine-speed
+            // pre-window drain) proves this scale.
+            if (rampProp) {
+               try {
+                  pumpSweep.run();
+                  CoverStage.processTickets(var0);
+               } catch (Throwable varPT0) {
+                  LOG.warning("[waves2] early ramp sweep failed once, canon cadence continues: " + varPT0);
+               }
+            }
             while (System.currentTimeMillis() < deadline) {
                for (int gz = -1; gz <= var3 + 1; gz++) {
                   for (int gx = -1; gx <= var3 + 1; gx++) {
@@ -311,56 +434,6 @@ public final class SyncGen {
                }
                if (doneW[3]) break;
                if (pump && !pumpBroken && (!doneW[0] || !doneW[1] || !doneW[2])) {
-                  Runnable pumpSweep = () -> {
-                     try {
-                        Object st = CoverStage.pumpStatusTerrain();
-                        Object sf = CoverStage.pumpStatusFeatures();
-                        Object sl = CoverStage.pumpStatusLight();
-                        Object ph = CoverStage.pumpPrioHighest();
-                        if (st == null && sf == null && sl == null) {
-                           return;
-                        }
-                        // cont-223 PUMP-RING: the TERRAIN pump covers the RING
-                        // too. The ring chunks (part of the 676 END-batch
-                        // targets) gate every edge chunk's spill reads and the
-                        // FULL advance; left at tick cadence they lag the
-                        // machine-speed inner chain and stretch the drain
-                        // tail. FEATURES/LIGHT stay inner-only (the END batch
-                        // lane already drives deco over rect+ring1 676 — the
-                        // sf/sl inner loops are byte-identical to cont-200).
-                        // Verdict-neutral: ring chunks carry the same FORCED
-                        // tickets and were generated anyway; the pump only
-                        // changes WHEN (pacing, not content). Kill-switch:
-                        // CRUS_PUMP_RING=0 restores the inner-only sweep.
-                        boolean pumpRing = pumpTerrain && st != null
-                           && !"0".equals(System.getenv("CRUS_PUMP_RING"));
-                        int zLo = pumpRing ? -1 : 0;
-                        int zHi = pumpRing ? var3 + 1 : var3;
-                        for (int zx = zLo; zx <= zHi; zx++) {
-                           for (int zz = zLo; zz <= zHi; zz++) {
-                              int pi2 = (zx + 1) * pside + (zz + 1);
-                              // cont-207: TERRAIN pumped FIRST (the dep chain
-                              // SS/BIOMES/TERRAIN runs at machine speed —
-                              // the same beginChunkLoadForNonFullSync
-                              // mechanism the staging path proved for
-                              // TERRAIN; the ticket layers stay armed).
-                              if (pumpTerrain && st != null && !pT[pi2]) {
-                                 CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, st, ph);
-                              }
-                              if (zx >= 0 && zx <= var3 && zz >= 0 && zz <= var3) {
-                                 if (sf != null && !pF[pi2]) {
-                                    CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sf, ph);
-                                 }
-                                 if (sl != null && !pL[pi2]) {
-                                    CoverStage.pumpChunk(pumpWorld, var1 + zz, var2 + zx, sl, ph);
-                                 }
-                              }
-                           }
-                        }
-                     } catch (Throwable varPT) {
-                        throw new RuntimeException(varPT);
-                     }
-                  };
                   if (pumpOffMain) {
                      // cont-208 PUMP=3: the sweep on the poll thread — no
                      // main-thread hop, dispatch = poll cadence (3ms), not
@@ -371,6 +444,26 @@ public final class SyncGen {
                         pumpBroken = true;
                         LOG.warning("[waves2] pump lane failed once (off-main), disabled: " + varPT3);
                      }
+                  } else if (p2Pump && doneW[1] && !doneW[3]) {
+                  // cont-224 P2DUTY (CRUS_WAVES_P2PUMP=1) — the off-main lane
+                  // for the FEATURES->FULL phase ONLY (after the FEATURES
+                  // wave — the deco drain is over, the PUMP=3 storm lesson's
+                  // ctx-pool contention does not apply): ring-LIGHT pumping
+                  // (above) + eager processTicketUpdates so newly-eligible
+                  // LIGHT/FULL tasks stop waiting for the next main tick
+                  // (the parks). The RAMP=1 off-main sweep during the ramp
+                  // phase was MEASURED AS A REGRESSION (pair224 c1: TERRAIN
+                  // wave +254ms, ramp metric unmoved — holder materialization
+                  // is the true pacing gate) and is NOT part of this lane;
+                  // the ramp lever's final form is RAMP=2 (propagation at
+                  // add + ONE early dispatch, before the loop).
+                  try {
+                     pumpSweep.run();
+                     CoverStage.processTickets(pumpWorld);
+                  } catch (Throwable varPT4) {
+                     pumpBroken = true;
+                     LOG.warning("[waves2] pump lane failed once (p2 off-main), disabled: " + varPT4);
+                  }
                   } else {
                   try {
                      runOnMain(pumpSweep);

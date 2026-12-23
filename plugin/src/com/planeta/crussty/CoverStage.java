@@ -627,6 +627,37 @@ public final class CoverStage {
       return PRIO_HIGHEST;
    }
 
+   // cont-224 P2DUTY (CRUS_WAVES_P2PUMP=1): eager ticket propagation from the
+   // window poll thread — the same ChunkHolderManager.processTicketUpdates
+   // lane the staging path already calls off-main after ticket adds (cont-168).
+   // moonrise otherwise propagates ticket-driven scheduling at the main-tick
+   // cadence (50ms); during the P2 (FEATURES->FULL) phase the newly-eligible
+   // LIGHT/FULL tasks wait for the next tick while the pool parks (cont-223
+   // P2 profile: parks 39.5% of phase wall, duty 67%). Verdict-neutral: no
+   // new tickets, no task changes — the propagation only runs EARLIER.
+   public static void processTickets(World var0) {
+      if (broken || !initHandles()) {
+         return;
+      }
+      try {
+         Object var1 = (var0 == PUMP_SCHED_WORLD) ? PUMP_SCHED : null;
+         if (var1 == null) {
+            var1 = schedulerFor(var0);
+            if (var1 == null) {
+               return;
+            }
+            PUMP_SCHED = var1;
+            PUMP_SCHED_WORLD = var0;
+         }
+         Object var2 = mHolderMgrField.get(var1);
+         if (var2 != null) {
+            mProcessTickets.invoke(var2);
+         }
+      } catch (Throwable ignored) {
+         // one-shot lane failure leaves the canon tick cadence in charge
+      }
+   }
+
    public static boolean pumpChunk(World var0, int var1, int var2, Object var3, Object var4) {
       if (var0 == null || var3 == null || var4 == null) {
          return false;

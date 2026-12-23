@@ -1097,9 +1097,54 @@ static BIOME_INTERN: std::sync::LazyLock<
     ),
 >> = std::sync::LazyLock::new(|| std::sync::RwLock::new((Default::default(), Vec::new())));
 
+thread_local! {
+    /// cont-224 biome_intern fast slot: a byte-copy of the last interned name
+    /// (+ its id). Content-verified (a byte compare against OUR copy — no
+    /// pointer trickery: a dropped section's memory can be reused by a
+    /// different string and a bare (ptr,len) check would alias). One slot:
+    /// quart reads in a run repeat the same biome name.
+    static BIOMINTERN_SLOT: std::cell::RefCell<Option<(std::boxed::Box<[u8]>, u32)>>
+        = const { std::cell::RefCell::new(None) };
+}
+
+#[inline]
+fn biome_intern_memo_get(name: &str) -> Option<u32> {
+    BIOMINTERN_SLOT.with(|s| {
+        s.borrow().as_ref().and_then(|(bytes, id)| {
+            if bytes.as_ref() == name.as_bytes() {
+                Some(*id)
+            } else {
+                None
+            }
+        })
+    })
+}
+
+#[inline]
+fn biome_intern_memo_put(name: &str, id: u32) {
+    BIOMINTERN_SLOT.with(|s| {
+        *s.borrow_mut() = Some((name.as_bytes().to_vec().into_boxed_slice(), id));
+    });
+}
+
 pub fn biome_intern(name: &str) -> u32 {
+    // cont-224: thread-local content-verified fast path — the quart biome
+    // names repeat within a run, so the byte compare against the local copy
+    // replaces the RwLock read (contended on the 2-core box: ~1.8% native)
+    // and the String-hash probe. Misses take the lock path verbatim.
+    // Kill-switch CRUS_BIOINTERN_MEMO=0 restores the lock path.
+    static MEMO_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let memo = *MEMO_ON.get_or_init(|| std::env::var("CRUS_BIOINTERN_MEMO").ok().as_deref() != Some("0"));
+    if memo {
+        if let Some(id) = biome_intern_memo_get(name) {
+            return id;
+        }
+    }
     if let Ok(m) = BIOME_INTERN.read() {
         if let Some(&id) = m.0.get(name) {
+            if memo {
+                biome_intern_memo_put(name, id);
+            }
             return id;
         }
     }
@@ -1108,6 +1153,9 @@ pub fn biome_intern(name: &str) -> u32 {
     let id = *w.0.entry(name.into()).or_insert(next);
     if id == next {
         w.1.push(name.into());
+    }
+    if memo {
+        biome_intern_memo_put(name, id);
     }
     id
 }
@@ -1146,6 +1194,14 @@ pub struct ChunkLevel<'a> {
     hm_loader: &'a dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
     /// uid -> placed name (BiomeFilter) — native answer path
     uid_names: &'a [String],
+    /// cont-224: per-level uid_fp memo — the (len,fp) fingerprint of the frozen
+    /// per-batch uid_names slice, computed once (lines 2709/3218 recomputed it
+    /// per biome_has_feature/expand_deco call: O(3 strings) per call, ~2%% of
+    /// native window CPU). The slice is frozen for the level's lifetime (the
+    /// decoSetIds handshake fires BEFORE the first ChunkLevel is built — same
+    /// discipline as flags_snap); the global (epoch,len,fp) stamps on the
+    /// uid-set caches keep validating the SETS themselves.
+    uid_fp_cache: std::cell::Cell<Option<(usize, u64)>>,
     /// BiomeManager.obfuscateSeed(world seed) — the zoom fiddle seed
     zoom_seed: i64,
     /// cont-186: (quart x,y,z, uid) -> BiomeFilter verdict memo. The level
@@ -1314,7 +1370,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
+        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
     }
 
     /// cont-218: overlay sid -> the exact state string the old OvMap stored.
@@ -2699,6 +2755,17 @@ impl<'a> ChunkLevel<'a> {
         Some(id)
     }
 
+    /// cont-224: the once-per-level uid fingerprint (see uid_fp_cache).
+    #[inline]
+    fn uid_fp_cached(&self) -> (usize, u64) {
+        if let Some(v) = self.uid_fp_cache.get() {
+            return v;
+        }
+        let v = uid_fp(self.uid_names);
+        self.uid_fp_cache.set(Some(v));
+        v
+    }
+
     /// cont-200: uid bitset by interned biome id — the same (epoch, len, fp)
     /// stamped table biome_uid_bits builds, keyed by id to skip the String
     /// map probe. Rebuilds always go through biome_uid_bits (one source of
@@ -2706,7 +2773,7 @@ impl<'a> ChunkLevel<'a> {
     /// like biome_uid_bits -> None did.
     fn biome_bits_by_id(&self, id: u32) -> Option<std::sync::Arc<Vec<u64>>> {
         let ep = BIOME_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
-        let (len, fp) = uid_fp(self.uid_names);
+        let (len, fp) = self.uid_fp_cached();
         if let Some(&(e, l, f, ref bits)) = self.biome_bits_cache.borrow().get(&id) {
             if e == ep && l == len && f == fp {
                 return Some(bits.clone());
@@ -3215,7 +3282,7 @@ impl ChunkLevel<'_> {
     /// `.map(...).unwrap_or(false)` chain — absent biome answers false).
     fn biome_uid_bits(&self, biome: &str) -> Option<std::sync::Arc<Vec<u64>>> {
         let ep = BIOME_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
-        let (len, fp) = uid_fp(self.uid_names);
+        let (len, fp) = self.uid_fp_cached();
         if let Ok(m) = BIOME_UID_SETS.read() {
             if let Some(&(e, l, f, ref bits)) = m.get(biome) {
                 if e == ep && l == len && f == fp {
