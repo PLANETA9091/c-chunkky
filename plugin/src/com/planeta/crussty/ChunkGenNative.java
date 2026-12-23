@@ -26,6 +26,10 @@ public final class ChunkGenNative {
 
    public static native long newCtx(long var0, int var2, int var3, int var4);
 
+   // cont-222 window-scoped profiling mark (no-op unless CRUS_PROF=1): the
+   // measured-window arm drops every SIGPROF sample collected so far.
+   public static native void decoProfMark();
+
    public static native long newCtxAssets(long var0, int var2, String[] var3, byte[][] var4);
 
    public static native void freeCtx(long var0);

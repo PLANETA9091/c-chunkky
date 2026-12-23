@@ -2870,6 +2870,10 @@ pub mod ore_prof {
     pub const S_CAND_PRE: usize = 0;
     pub const S_CAND_POST: usize = 1;
     static CAND_SPLIT: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    /// cont-222 fast-memo hit/miss counters (diag-gated): verify the
+    /// zero-lookup repeat path engages and price its coverage.
+    pub static CVERD_FAST_HIT: AtomicU64 = AtomicU64::new(0);
+    pub static CVERD_FAST_MISS: AtomicU64 = AtomicU64::new(0);
     #[inline]
     pub fn cand_split_add(slot: usize, ns: u64) {
         if diag_on() {
@@ -3382,7 +3386,19 @@ fn place_ore(
             };
             for iy in iy_lo..=iy_hi {
                 let dy = (iy as f64 + 0.5 - py) / rad;
-                if !(dx * dx + dy * dy < 1.0) {
+                // cont-222: the exact dy test and the row-range share one dxy
+                // computation (left-assoc f64 — bit-identical to the two
+                // separate dx*dx+dy*dy evaluations it replaces).
+                let dxy = dx * dx + dy * dy;
+                if !(dxy < 1.0) {
+                    continue;
+                }
+                // cont-222: the build-height gate is iy-invariant (vanilla
+                // checks it per candidate AFTER the dz test — cells it skips
+                // never reach the draw/bitset path, so hoisting it to the iy
+                // scope skips exactly the same candidate set, draw stream
+                // untouched).
+                if ctx.level.is_outside_build_height(iy) {
                     continue;
                 }
                 // cont-200c ROW-RANGE SKIP: the vanilla dz test
@@ -3396,7 +3412,6 @@ fn place_ore(
                 // Kill-switch CRUS_ORE_ROWSKIP=0 = the vanilla full box.
                 // cont-203: the ROWSKIP gate hoisted to the ix scope (the
                 // disc-range block reads it too).
-                let dxy = dx * dx + dy * dy;
                 let b = 1.0 - dxy;
                 let (row_lo, row_hi) = if b > 0.0 && rowskip {
                     let hw = rad * b.sqrt();
@@ -3409,7 +3424,7 @@ fn place_ore(
                 };
                 for iz in row_lo..=row_hi {
                     let dz = (iz as f64 + 0.5 - pz) / rad;
-                    if !(dx * dx + dy * dy + dz * dz < 1.0) || ctx.level.is_outside_build_height(iy) {
+                    if !(dxy + dz * dz < 1.0) {
                         continue;
                     }
                     let bi = ((ix - x0) + (iy - y0) * width + (iz - z0) * width * height) as usize;

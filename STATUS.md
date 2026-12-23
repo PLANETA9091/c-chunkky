@@ -2138,3 +2138,12 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
   оба закрыты (плоский профиль; handoff-пространство cont-207..216). **3.0
   физически недостижим на этой коробке при парити-гейтах** — подтверждено
   третьим независимым инструментарием (kernel schedstat).
+
+## cont-222 (2026-12-23, sandbox #43 RECOVERY #43): окружение восстановлено заново (JDK/cargo/paper222); window-scoped SIGPROF-профилировщик; cverd fast-memo + ore-микросы (парити бит-в-бит); PUMP=2 = новый канон 2.91-2.95s = 5.06-5.12 ms/ch; CrusstyAgent — редактор Java на лету (ноль патчей, redefine-ready)
+
+- RECOVERY #43: re-clone 52310bcb (PAT), JDK 25.0.5.1+2 (Adoptium), cargo 1.100.1 (dist), Paper 26.3 b222 re-bootstrap. Дисковая осада (bus error) — target очищен, точечные сборки. Гейты: 118/118, decoab 2c9a19 бит-в-бит, df263/fill263 OK. База 2.924s = 5.08 (полоса cont-221 ✓).
+- LANDED: window-scoped профилировщик (JNI decoProfMark на арме окна — гистограмма только окна): place_ore 11.1%, snap_flag build 9%, unpack 5.6%, native 36% / Java 64% окна (P0 0.96 / P1 2.04 / P2 0.83 CPU-s).
+- LANDED: cverd zero-lookup fast-memo (epoch→AtomicU64, Arc-клон секции, cover 86% hit) + ore box-микросы (dxy fusion, build-height hoist). Парити бит-в-бит, CPU-нейтрал в окне — KEPT.
+- PUMP=2 канон (env): кластер 2.935-2.975 против PUMP=1 3.24-3.29; PUMP=3 регресс 3.308 (подтверждён); DQ=1 нейтрал.
+- CrusstyAgent.jar: premain/agentmain redefineClasses + реестр патчей (CRUS_AGENT_PATCHES, ship-ноль патчей); redefine-ready=true на живой ноге. Дорожная карта к 3.0 в targets.md: P2-хвост (мобы/конверсия — Java-патчи), ore-глубокий рез (векторный unpack, per-mask flags), duty 72→85%, P0 admission.
+- Диагноз: протечка арма (c2: TERRAIN 0ms/inside=524 — staging-гонка, лег INVALID; валидность = TERRAIN>0 AND inside=576).

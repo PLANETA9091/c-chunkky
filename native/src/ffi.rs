@@ -3821,7 +3821,7 @@ mod s1_batch_parity {
                 k.hash(&mut hasher);
                 v.hash(&mut hasher);
             }
-            (ov.len(), hasher.finish(), self.snap.borrow().epoch.get())
+            (ov.len(), hasher.finish(), self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed))
         }
     }
 

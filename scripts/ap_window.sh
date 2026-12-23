@@ -20,7 +20,7 @@ W0X="${W0X:-3000}"
 export SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 \
        XPOOL=4 FT263=1 PUMP=1 DM=1600 DL=4 WARM_ARM=2 CPUPROBE=1 BENCH_PROBE=1 \
        PHC=1 WM=1 \
-       SRV_DIR="$REPO/server263" \
+       SRV_DIR="${SRV_DIR:-/home/z/my-project/server263}" \
        SO_DIR="${SO_DIR:-$REPO/native/target/relfast}"
 AOT_FILE=/home/z/my-project/tools/gen5.aot
 if [ -s "$AOT_FILE" ]; then
@@ -39,16 +39,16 @@ esac
 AP_EXTRA="${AP_EXTRA:-}"
 [ "$AP_EVENT" = "wall" ] && { grep -q -- "--threads" <<<"$AP_EXTRA" || AP_EXTRA="$AP_EXTRA --threads"; }
 
-rm -f "$REPO/server263/run.out"
+rm -f "${SRV_DIR:-/home/z/my-project/server263}/run.out"
 echo "=== ap leg $TAG phase=$AP_PHASE event=$AP_EVENT ($(date -u +%FT%TZ)) ===" | tee "bench/bench_${TAG}.txt"
 bash scripts/e2e_honest_window.sh 2>&1 | tee -a "bench/bench_${TAG}.txt" &
 BENCH_PID=$!
 
-PIDFILE="$REPO/server263/server.pid"
+PIDFILE="${SRV_DIR:-/home/z/my-project/server263}/server.pid"
 ARMED=0
 for i in $(seq 1 1800); do
   if [ "$ARMED" = "0" ]; then
-    if grep -qE "$START_PAT" "$REPO/server263/run.out" 2>/dev/null && [ -s "$PIDFILE" ]; then
+    if grep -qE "$START_PAT" "${SRV_DIR:-/home/z/my-project/server263}/run.out" 2>/dev/null && [ -s "$PIDFILE" ]; then
       SPID=$(cat "$PIDFILE")
       "$AP" start -e "$AP_EVENT" -i "${AP_INT:-2ms}" -F 16 $AP_EXTRA "$SPID" >/tmp/ap_start.log 2>&1 \
         || "$AP" start -i "${AP_INT:-2ms}" -F 16 $AP_EXTRA "$SPID" >>/tmp/ap_start.log 2>&1
@@ -57,7 +57,7 @@ for i in $(seq 1 1800); do
       head -3 /tmp/ap_start.log | tee -a "bench/bench_${TAG}.txt"
     fi
   else
-    if grep -qE "$STOP_PAT" "$REPO/server263/run.out" 2>/dev/null; then
+    if grep -qE "$STOP_PAT" "${SRV_DIR:-/home/z/my-project/server263}/run.out" 2>/dev/null; then
       SPID=$(cat "$PIDFILE")
       "$AP" stop -o collapsed "$SPID" > "reference/ap_${TAG}.txt" 2>/tmp/ap_stop.log
       echo "--- asprof stopped, samples: $(grep -c '' "reference/ap_${TAG}.txt" 2>/dev/null || echo 0) lines ---" | tee -a "bench/bench_${TAG}.txt"

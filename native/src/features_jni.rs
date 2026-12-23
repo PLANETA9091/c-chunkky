@@ -1549,7 +1549,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
             let mut target: Option<std::sync::Arc<crate::features_snap::SnapSection>> = None;
             if let Some(bytes) = range {
                 let mut s = snap.borrow_mut();
-                let epoch = s.epoch.get();
+                let epoch = s.epoch.load(std::sync::atomic::Ordering::Relaxed);
                 let mut p = 0usize;
                 for _ in 0..3 {
                     if p + 4 > bytes.len() {
@@ -2753,4 +2753,16 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoSetFla
         p as *mut i8,
         0,
     );
+}
+
+/// cont-222 window-scoped profiling mark: the measured-window arm calls this
+/// (SyncGen burst add) — the SIGPROF sampler drops every sample collected so
+/// far, so the offline histogram covers ONLY the measured window. No-op
+/// unless CRUS_PROF=1 (goldens never set it — parity surface untouched).
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoProfMark(
+    _env: *mut jni_sys::JNIEnv,
+    _class: jni_sys::jclass,
+) {
+    crate::prof::scope_reset();
 }

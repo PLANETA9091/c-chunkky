@@ -35,7 +35,14 @@ if bias is None:
             bias = lo if bias is None else min(bias, lo)
 
 counts = collections.Counter()
+# cont-222 window scope: if the file carries "# crus-prof scope_reset"
+# markers, only the samples AFTER the LAST marker belong to the measured
+# window (the mark drops boot/prewarm/staging samples from the histogram).
+scope_seen = False
 for line in open(samples):
+    if line.startswith("# crus-prof scope_reset"):
+        counts.clear()
+        scope_seen = True
     line = line.strip()
     if not line or line.startswith("#"):
         continue

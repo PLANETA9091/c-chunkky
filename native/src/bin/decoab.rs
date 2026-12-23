@@ -45,6 +45,11 @@ fn fill_window(id: i64, bx: i32, bz: i32, n: i32) -> f64 {
             "ore_prof stage ns (diag): tag={} nodes={} hm={} air={} cverd={} ore={} bplan={} gq_t={} build_t={} cverdb_t={} biof={} biof_t={}",
             ot[0], ot[1], ot[2], ot[3], ot[4], ot[6], ot[7], ot[5], ot[8], ot[11], ot[12], ot[13]
         );
+        println!(
+            "ore_prof cverd-fast: hit={} miss={} (cont-222 zero-lookup repeat memo coverage)",
+            crussty_chunkgen::features_place::ore_prof::CVERD_FAST_HIT.load(std::sync::atomic::Ordering::Relaxed),
+            crussty_chunkgen::features_place::ore_prof::CVERD_FAST_MISS.load(std::sync::atomic::Ordering::Relaxed),
+        );
     }
     t.elapsed().as_secs_f64() * 1e3
 }

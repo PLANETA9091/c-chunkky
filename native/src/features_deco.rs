@@ -327,6 +327,23 @@ pub struct OrePlan {
     /// entry is re-checked (retain() can shift indices), and any (slot,
     /// epoch) mismatch falls back to the scan path.
     pub memo: Option<(usize, u64, usize)>,
+    /// cont-222: zero-lookup repeat memo. Holds the classified section BY
+    /// ARC CLONE (content immutable post-parse; every reload bumps the
+    /// region epoch, which the per-cell validation reads without taking the
+    /// snap RefCell borrow) — a repeat cell costs one epoch load + one key
+    /// compare, no slot lookup, no re-borrow for the unpack.
+    pub fast: Option<crate::features_deco::FastSec>,
+}
+
+/// cont-222 fast-memo payload (see OrePlan::fast).
+pub struct FastSec {
+    pub cx: i32,
+    pub cz: i32,
+    pub sec_y: i32,
+    pub slot: usize,
+    pub epoch: u64,
+    pub entry_i: usize,
+    pub sec: std::sync::Arc<crate::features_snap::SnapSection>,
 }
 
 impl OrePlan {
@@ -341,7 +358,7 @@ impl OrePlan {
         for rt in targets {
             rules.push(compile_rcls(rt)?);
         }
-        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None })
+        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None, fast: None })
     }
 
     /// place_ore shape: the (RuleTest, state) target list of an Ore cfg.
@@ -353,7 +370,7 @@ impl OrePlan {
         for (rt, _) in targets {
             rules.push(compile_rcls(rt)?);
         }
-        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None })
+        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None, fast: None })
     }
 }
 

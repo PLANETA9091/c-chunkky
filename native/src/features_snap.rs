@@ -316,7 +316,11 @@ pub struct SnapRegion {
     pub n_sec: usize,
     /// bumped by every vanilla delegate feature (they write via the region
     /// directly — the snapshot cannot see those writes)
-    pub epoch: std::cell::Cell<u64>,
+    /// cont-222: AtomicU64 — the ore fast-memo validates its section against
+    /// the epoch WITHOUT taking the snap RefCell borrow (per-cell hot path).
+    /// Same-thread ordering only (one ctx = one worker thread); Relaxed is
+    /// exactly the Cell semantics it replaces.
+    pub epoch: std::sync::atomic::AtomicU64,
     /// (dcx+1)*3*nsec + (dcz+1)*nsec + (sec_y - min_sec_y)
     pub secs: Vec<Option<SecSlot>>,
 }
@@ -328,7 +332,7 @@ impl SnapRegion {
             origin_cz,
             min_sec_y,
             n_sec,
-            epoch: std::cell::Cell::new(0),
+            epoch: std::sync::atomic::AtomicU64::new(0),
             secs: (0..9 * n_sec).map(|_| None).collect(),
         }
     }
@@ -337,7 +341,7 @@ impl SnapRegion {
         self.origin_cx = origin_cx;
         self.origin_cz = origin_cz;
         self.min_sec_y = min_sec_y;
-        self.epoch.set(0);
+        self.epoch.store(0, std::sync::atomic::Ordering::Relaxed);
         for s in self.secs.iter_mut() {
             *s = None;
         }
@@ -345,7 +349,7 @@ impl SnapRegion {
 
     /// vanilla delegate wrote through the region — invalidate everything
     pub fn bump_epoch(&self) {
-        self.epoch.set(self.epoch.get() + 1);
+        self.epoch.store(self.epoch.load(std::sync::atomic::Ordering::Relaxed) + 1, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[inline]
@@ -367,7 +371,7 @@ impl SnapRegion {
     fn fresh(&self, cx: i32, cz: i32, sec_y: i32) -> Option<&SnapSection> {
         let slot = self.slot(cx, cz, sec_y)?;
         let es = self.secs.get(slot)?.as_ref()?;
-        if es.stamp != self.epoch.get() {
+        if es.stamp != self.epoch.load(std::sync::atomic::Ordering::Relaxed) {
             return None; // stale (a vanilla delegate wrote after this load)
         }
         Some(es.sec.as_ref())
@@ -1287,7 +1291,7 @@ impl<'a> ChunkLevel<'a> {
         let s = self.snap.borrow();
         let slot = s.slot(pos.x >> 4, pos.z >> 4, pos.y >> 4)?;
         let es = s.secs.get(slot)?.as_ref()?;
-        if es.stamp != s.epoch.get() {
+        if es.stamp != s.epoch.load(std::sync::atomic::Ordering::Relaxed) {
             return None; // stale — ensure() reloads, then the old chain
         }
         let sec = es.sec.as_ref();
@@ -1318,7 +1322,7 @@ impl<'a> ChunkLevel<'a> {
             let Some(es) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
                 return;
             };
-            if es.stamp != s.epoch.get() {
+            if es.stamp != s.epoch.load(std::sync::atomic::Ordering::Relaxed) {
                 return; // stale — nothing frozen to memoize against yet
             }
             let sec = es.sec.as_ref();
@@ -1641,14 +1645,14 @@ impl<'a> ChunkLevel<'a> {
                 return; // outside the 3x3 grid or section range
             };
             match s.secs.get(slot).and_then(|o| o.as_ref()) {
-                Some(es) if es.stamp == s.epoch.get() => return, // fresh
+                Some(es) if es.stamp == s.epoch.load(std::sync::atomic::Ordering::Relaxed) => return, // fresh
                 Some(_) if self.frozen_loader => {
                     // cont-186: the section exists and the loader is a pure
                     // function of (chunk, sec_y) over FROZEN turn buffers —
                     // a reload is byte-identical work (~10us per build, the
                     // per-run epoch model re-paid it 80-100x per fill).
                     // Re-stamp and keep.
-                    let e = s.epoch.get();
+                    let e = s.epoch.load(std::sync::atomic::Ordering::Relaxed);
                     drop(s);
                     let mut sm = self.snap.borrow_mut();
                     if let Some(es) = sm.secs[slot].as_mut() {
@@ -1662,7 +1666,7 @@ impl<'a> ChunkLevel<'a> {
         if let Some(loaded) = (self.loader)(cx, cz, sec_y) {
             let mut s = self.snap.borrow_mut();
             if let Some(slot) = s.slot(cx, cz, sec_y) {
-                s.secs[slot] = Some(SecSlot { stamp: s.epoch.get(), sec: loaded });
+                s.secs[slot] = Some(SecSlot { stamp: s.epoch.load(std::sync::atomic::Ordering::Relaxed), sec: loaded });
             }
         }
     }
@@ -1709,7 +1713,7 @@ impl<'a> ChunkLevel<'a> {
             let s = self.snap.borrow();
             if let Some(slot) = s.slot(cx, cz, sec_y) {
                 if let Some(es) = s.secs[slot].as_ref() {
-                    if es.stamp == s.epoch.get() {
+                    if es.stamp == s.epoch.load(std::sync::atomic::Ordering::Relaxed) {
                         let idx = ((y & 15) as usize) << 8
                             | ((z & 15) as usize) << 4
                             | (x & 15) as usize;
@@ -1723,7 +1727,7 @@ impl<'a> ChunkLevel<'a> {
         let s = self.snap.borrow();
         let slot = s.slot(cx, cz, sec_y)?;
         let es = s.secs.get(slot)?.as_ref()?;
-        if es.stamp != s.epoch.get() {
+        if es.stamp != s.epoch.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
         let idx =
@@ -1979,7 +1983,7 @@ impl DecoLevel for ChunkLevel<'_> {
         // bridge path cost ~1.5us/call; 284 calls/chunk on dptt)
         use crate::features_place::ore_prof;
         ore_prof::bump(ore_prof::S_BIOF);
-        let t0 = if ore_prof::diag_on() {
+        let t0 = if crate::features_place::ore_prof::diag_on() {
             Some(std::time::Instant::now())
         } else {
             None
@@ -2799,7 +2803,7 @@ impl<'a> ChunkLevel<'a> {
         let s = self.snap.borrow();
         let slot = s.slot(pos.x >> 4, pos.z >> 4, pos.y >> 4)?;
         let es = s.secs.get(slot)?.as_ref()?;
-        if es.stamp != s.epoch.get() {
+        if es.stamp != s.epoch.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
         let sec = es.sec.as_ref();
@@ -3135,6 +3139,13 @@ fn cverd_unif() -> bool {
     *UNIF.get_or_init(|| std::env::var("CRUS_CVERD_UNIF").ok().as_deref() != Some("0"))
 }
 
+/// cont-222: the zero-lookup repeat-memo gate (default ON, CRUS_CVERD_FAST=0
+/// restores the per-cell section_of path for the A/B baseline).
+fn cverd_fast() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| std::env::var("CRUS_CVERD_FAST").ok().as_deref() != Some("0"))
+}
+
 impl ChunkLevel<'_> {
     /// cont-202: the st_flags closure memo (see st_memo). Some = the exact
     /// closure answer; None = uncached fall-through (unknown state, never
@@ -3262,7 +3273,7 @@ impl ChunkLevel<'_> {
             let Some(es) = s.secs.get(slot).and_then(|o| o.as_ref()) else {
                 return false;
             };
-            if es.stamp != s.epoch.get() || !es.sec.air_none() {
+            if es.stamp != s.epoch.load(std::sync::atomic::Ordering::Relaxed) || !es.sec.air_none() {
                 return false;
             }
         }
@@ -3279,7 +3290,7 @@ impl ChunkLevel<'_> {
             let s = self.snap.borrow();
             if let Some(slot) = s.slot(cx, cz, sec_y) {
                 if let Some(es) = s.secs[slot].as_ref() {
-                    if es.stamp == s.epoch.get() {
+                    if es.stamp == s.epoch.load(std::sync::atomic::Ordering::Relaxed) {
                         return Some((slot, std::cell::Ref::map(s, |r| {
                             &r.secs[slot].as_ref().unwrap().sec
                         })));
@@ -3294,7 +3305,7 @@ impl ChunkLevel<'_> {
             .secs
             .get(slot)?
             .as_ref()
-            .map(|es| es.stamp == s.epoch.get())
+            .map(|es| es.stamp == s.epoch.load(std::sync::atomic::Ordering::Relaxed))
             .unwrap_or(false);
         if !fresh {
             return None;
@@ -3381,11 +3392,61 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
                 }
             }
         }
-        let Some((slot, sec)) = self.section_of(pos.x, pos.y, pos.z) else {
-            return false;
-        };
         let idx =
             ((pos.y & 15) as usize) << 8 | ((pos.z & 15) as usize) << 4 | (pos.x & 15) as usize;
+        // cont-222 zero-lookup repeat memo: same (cx,cz,secY) + epoch unchanged
+        // => the same section object (content immutable post-parse; every
+        // reload bumps the region epoch, and the memo entry is re-checked
+        // against (slot, epoch) so a retain() shift can never alias) => the
+        // verdict table built at (slot, epoch) stays valid. The cell then
+        // costs ONE epoch load + key compare + the unpack — no slot lookup,
+        // no snap-region re-borrow for the section body. Kill-switch
+        // CRUS_CVERD_FAST=0 restores the section_of path per cell.
+        let epoch_now = self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed);
+        if cverd_fast() {
+            if let Some(fm) = &plan.fast {
+                if fm.epoch == epoch_now
+                    && fm.cx == (pos.x >> 4)
+                    && fm.cz == (pos.z >> 4)
+                    && fm.sec_y == (pos.y >> 4)
+                    && plan
+                        .secs
+                        .get(fm.entry_i)
+                        .is_some_and(|e| e.slot == fm.slot && e.epoch == fm.epoch)
+                {
+                    if crate::features_place::ore_prof::diag_on() {
+                        crate::features_place::ore_prof::CVERD_FAST_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let v = if fm.sec.pal.len() == 1 && cverd_unif() {
+                        0usize
+                    } else {
+                        let Some(v0) = unpack(&fm.sec.bits, &fm.sec.raw, idx) else {
+                            return false;
+                        };
+                        let v0 = v0 as usize;
+                        if v0 >= fm.sec.pal.len() {
+                            return false; // corrupt storage — exact path
+                        }
+                        v0
+                    };
+                    let entry = &plan.secs[fm.entry_i];
+                    let nr = out.len();
+                    for (ri, o) in out.iter_mut().enumerate() {
+                        *o = entry.table[v * nr + ri];
+                    }
+                    if out.contains(&VD_MIXED) {
+                        return false; // boundary section — whole cell takes the exact path
+                    }
+                    return true;
+                }
+            }
+        }
+        let Some((slot, sec)) = self.section_of(pos.x, pos.y, pos.z) else {
+            if crate::features_place::ore_prof::diag_on() {
+                crate::features_place::ore_prof::CVERD_FAST_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            return false;
+        };
         // cont-194 uniform-section fast path: a single-entry palette makes the
         // decoded value 0 for EVERY cell — skip the per-cell bitfield unpack
         // (and the corrupt-storage bail, unreachable for len==1: 0 < 1).
@@ -3405,7 +3466,12 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
         };
         // cont-214c: the section identity = the region epoch at load — the
         // section_of freshness check guarantees it equals the current epoch.
-        let epoch = self.snap.borrow().epoch.get();
+        // (section_of may have ensure()d a load and bumped the epoch — this
+        // read is the canonical one for the memo below.)
+        let epoch = self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed);
+        if crate::features_place::ore_prof::diag_on() {
+            crate::features_place::ore_prof::CVERD_FAST_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         // cont-186: memo-first one-pass lookup (kill-switch CRUS_CVERD_MEMO=0
         // restores the legacy double scan). The memo is self-validating — the
         // pointed entry is re-checked because retain() below can shift
@@ -3451,6 +3517,19 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
             }
         };
         plan.memo = Some((slot, epoch, entry_i));
+        // cont-222: arm the zero-lookup repeat memo for the next cells of
+        // this (cx,cz,secY) run.
+        if cverd_fast() {
+            plan.fast = Some(crate::features_deco::FastSec {
+                cx: pos.x >> 4,
+                cz: pos.z >> 4,
+                sec_y: pos.y >> 4,
+                slot,
+                epoch,
+                entry_i,
+                sec: sec.clone(),
+            });
+        }
         let Some(entry) = plan.secs.get(entry_i) else {
             return false;
         };

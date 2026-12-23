@@ -1,0 +1,5 @@
+Manifest-Version: 1.0
+Premain-Class: com.planeta.crussty.agent.CrusstyAgent
+Agent-Class: com.planeta.crussty.agent.CrusstyAgent
+Can-Redefine-Classes: true
+Can-Retransform-Classes: true

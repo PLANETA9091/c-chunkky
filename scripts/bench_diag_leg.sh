@@ -10,7 +10,7 @@ mkdir -p bench
 
 export SG=4 PW=1 WR=0 POOL=0 NT=1 BB=1 PK263=1 PKFT=1 SAVE=1 WN=23 \
        XPOOL=4 FT263=1 PUMP=1 DM=1600 DL=4 WARM_ARM=2 CPUPROBE=1 BENCH_PROBE=1 \
-       SRV_DIR="$REPO/server263" \
+       SRV_DIR="${SRV_DIR:-/home/z/my-project/server263}" \
        SO_DIR="${SO_DIR:-$REPO/native/target/relfast}" \
        JVM_FLAGS_ADD="-XX:TieredStopAtLevel=1" \
        CRUS_RUN_PROF=1 CRUS_ORE_TIMING=1

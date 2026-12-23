@@ -170,6 +170,14 @@ public final class SyncGen {
                   LOG.warning("[waves2] burst add failed: " + var9x);
                }
             });
+            // cont-222 window-scoped profiling mark: drop every SIGPROF sample
+            // collected before the measured arm (boot/prewarm/staging) so the
+            // offline histogram covers only this window. No-op unless
+            // CRUS_PROF=1 (the sampler is not installed in goldens/bench legs).
+            try {
+               ChunkGenNative.decoProfMark();
+            } catch (Throwable varMark) {
+            }
             long burstStart = System.nanoTime();
             int[] ready = new int[4];
             boolean[] doneW = new boolean[4];

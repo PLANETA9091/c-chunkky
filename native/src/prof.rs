@@ -54,6 +54,13 @@ static OUTSIDE: AtomicU64 = AtomicU64::new(0);
 static SO_LO: AtomicU64 = AtomicU64::new(u64::MAX);
 static SO_HI: AtomicU64 = AtomicU64::new(0);
 static INSTALLED: AtomicU64 = AtomicU64::new(0);
+/// cont-222 window-scoped profiling: how many ring samples were already
+/// flushed/skipped when the window ARM fired. flush() starts from here —
+/// everything sampled before the mark (boot, prewarm, staging) is excluded
+/// from the output file, giving a pure measured-window histogram.
+static FLUSHED: AtomicUsize = AtomicUsize::new(0);
+/// set by scope_reset() — the resolve script keys on the file marker.
+static MARKED: AtomicU64 = AtomicU64::new(0);
 
 const SIGPROF: i32 = 27;
 const ITIMER_PROF: i32 = 2;
@@ -210,6 +217,29 @@ pub fn maybe_flush(why: &str) {
     }
 }
 
+/// cont-222 window-scoped profiling: drop every sample collected so far and
+/// append the file marker. Called from the decoProfMark JNI export at the
+/// measured-window arm (SyncGen burst add). No-op unless the sampler runs
+/// (goldens never set CRUS_PROF — parity surface untouched).
+pub fn scope_reset() {
+    if INSTALLED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    // flush whatever was sampled so far — the FIRST flush also writes the
+    // so_range header + maps snapshot the resolver needs;
+    flush("scope-pre");
+    // then skip everything collected so far (boot, prewarm, staging)
+    let head = HEAD.load(Ordering::Relaxed);
+    FLUSHED.store(head.min(CAP), Ordering::Relaxed);
+    MARKED.fetch_add(1, Ordering::Relaxed);
+    let path = out_path();
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "# crus-prof scope_reset head={}", head.min(CAP));
+        let _ = f.flush();
+    }
+}
+
 pub fn flush(why: &str) {
     if INSTALLED.load(Ordering::Relaxed) == 0 {
         return;
@@ -217,7 +247,6 @@ pub fn flush(why: &str) {
     let head = HEAD.load(Ordering::Relaxed);
     let taken = head.min(CAP);
     // collect the NEW tail only (FLUSHED marker tracks what we already wrote)
-    static FLUSHED: AtomicUsize = AtomicUsize::new(0);
     let from = FLUSHED.load(Ordering::Relaxed);
     if taken <= from {
         return;
