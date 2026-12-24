@@ -635,6 +635,32 @@ pub trait DecoLevelExt: DecoLevel {
         let _ = pos;
         None
     }
+    /// cont-225: borrow-only read_overlay for the patch same-block test
+    /// (full_block_name_eq lane 2). Some(bool) = the overlay answers with
+    /// the exact Some(String) precondition of read_overlay; None = no
+    /// overlay entry — the caller walks on to the state_full lane. The
+    /// default replays the String lane of read_overlay (same Some()
+    /// precondition, one materialization) — verdict-identical on every
+    /// level; ChunkLevel overrides with a true borrow-only probe.
+    fn read_overlay_block_eq(&self, pos: BlockPos, want: &str) -> Option<bool> {
+        self.read_overlay(pos)
+            .map(|s| crate::features_deco::state_block_name(&s) == want)
+    }
+    /// cont-225: borrow-only state_full for the patch same-block test
+    /// (full_block_name_eq lane 3) — the same lanes as state_full in the
+    /// same order, answering "block name at pos == want" without building
+    /// the state string where the level has a borrow lane. None mirrors the
+    /// state_full -> "" -> full() -> None arm (unknown state). The default
+    /// replays the String state_full (one materialization,
+    /// verdict-identical); ChunkLevel overrides borrow-only.
+    fn state_full_block_eq(&self, pos: BlockPos, want: &str) -> Option<bool> {
+        let s = self.state_full(pos);
+        if s.is_empty() {
+            None
+        } else {
+            Some(crate::features_deco::state_block_name(&s) == want)
+        }
+    }
     /// Debug: block registry key at pos (empty on mocks)
     fn state_name(&self, pos: BlockPos) -> String {
         let _ = pos;

@@ -1664,26 +1664,43 @@ impl<'a> ChunkLevel<'a> {
             return None;
         }
         for y in (self.min_y()..=top).rev() {
-            self.ensure(x, y, z);
-            let (_, f) = self.snap.borrow().block(x, y, z)?;
+            // cont-225: flag-word lane (cell_flags / uniform / air-proof fast
+            // paths) instead of the full per-cell block() decode — the scan
+            // only tests flag bits, the old path paid the unpack + palette
+            // read + names fetch per y-step and fetched the NAME it never
+            // used. Verdict-exact: snap_flag's Some(v) == (block()'s flag
+            // word & mask) for every valid cell (cont-201 built the valid
+            // half to reproduce the per-query semantics), and None stays the
+            // abort-and-fall-back signal (missing/stale/unsnapshotted
+            // section). ensure() happens inside with_snap_idx's slow path —
+            // the same loader traffic as the old ensure() call.
             let hit = match ty {
-                HeightmapTy::WorldSurface => f & flags::IS_AIR == 0,
+                HeightmapTy::WorldSurface => {
+                    self.snap_flag(x, y, z, flags::IS_AIR).map(|air| !air)
+                }
                 // 1.21.8 Heightmap.Types (decompile, src14):
                 // OCEAN_FLOOR = MATERIAL_MOTION_BLOCKING = blocksMotion ONLY
                 // (no fluid!), MOTION_BLOCKING = blocksMotion || fluid,
                 // MOTION_BLOCKING_NO_LEAVES = (blocksMotion || fluid) && !leaves.
-                HeightmapTy::OceanFloor => f & flags::BLOCKS_MOTION != 0,
+                HeightmapTy::OceanFloor => self.snap_flag(x, y, z, flags::BLOCKS_MOTION),
                 HeightmapTy::MotionBlocking => {
-                    f & (flags::BLOCKS_MOTION | flags::HAS_FLUID) != 0
+                    self.snap_flag(x, y, z, flags::BLOCKS_MOTION | flags::HAS_FLUID)
                 }
                 HeightmapTy::MotionBlockingNoLeaves => {
-                    (f & (flags::BLOCKS_MOTION | flags::HAS_FLUID) != 0)
-                        && f & flags::LEAVES == 0
+                    // two masks off the same cell — snap_flag reads the same
+                    // cell_flags word the old single f-word compare used
+                    match self.snap_flag(x, y, z, flags::BLOCKS_MOTION | flags::HAS_FLUID) {
+                        Some(true) => self.snap_flag(x, y, z, flags::LEAVES).map(|l| !l),
+                        r => r,
+                    }
                 }
                 HeightmapTy::WorldSurfaceWg | HeightmapTy::OceanFloorWg => unreachable!(),
             };
-            if hit {
-                return Some(y + 1);
+            match hit {
+                Some(true) => return Some(y + 1),
+                Some(false) => {}
+                // unsnapshotted space: abort, keep the frozen value
+                None => return None,
             }
         }
         Some(self.min_y())
@@ -1971,10 +1988,53 @@ pub fn tag_registry_is(
         std::sync::RwLock<HashMap<String, HashSet<Box<str>>>>,
     > = std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
+    // cont-225: thread-local per-tag LAST-(name,verdict) slot. Registry
+    // verdicts for a (tag, name) pair are immutable once the tag's member
+    // set exists (entries or_insert-once, never replaced/removed — the
+    // frozen-after-seal discipline from cont-218d), so a REG-backed answer
+    // can be replayed with two byte-compares instead of the SipHash
+    // HashMap.get(tag) + HashSet.contains(short) pair. The slot list is
+    // small (tags seen by this lane: ore replaceables x2, tree/leaves,
+    // support tags — <30) so the scan is a handful of memcmps. Only
+    // REG-hit verdicts are stored: a fetch-failed call (None) keeps the
+    // per-call retry semantics (nothing cached), and a fetch-success
+    // verdict is served from the REG entry we just inserted on the next
+    // call — no store needed there.
+    struct TagSlot {
+        tag: Vec<u8>,
+        name: Vec<u8>,
+        v: bool,
+    }
+    thread_local! {
+        static TAGSLOTS: std::cell::RefCell<Vec<TagSlot>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let tagb = tag.as_bytes();
+    let nameb = short.as_bytes();
+    if let Some(v) = TAGSLOTS.with(|m| {
+        m.borrow()
+            .iter()
+            .find(|s| s.tag == tagb && s.name == nameb)
+            .map(|s| s.v)
+    }) {
+        return Some(v);
+    }
     let reg = REG.read().ok()?;
     if let Some(set) = reg.get(tag) {
         let hit = set.contains(short);
         drop(reg);
+        TAGSLOTS.with(|m| {
+            let mut v = m.borrow_mut();
+            match v.iter_mut().find(|s| s.tag == tagb) {
+                Some(s) => {
+                    if s.name != nameb {
+                        s.name.clear();
+                        s.name.extend_from_slice(nameb);
+                        s.v = hit;
+                    }
+                }
+                None => v.push(TagSlot { tag: tagb.to_vec(), name: nameb.to_vec(), v: hit }),
+            }
+        });
         return Some(hit);
     }
     drop(reg);
@@ -2572,6 +2632,50 @@ impl DecoLevelExt for ChunkLevel<'_> {
             .borrow()
             .get(&(pos.x, pos.y, pos.z))
             .and_then(|&st| self.ov_name(st).map(|n| String::from(&*n)))
+    }
+    /// cont-225: borrow-only read_overlay for the place_ground same-block
+    /// test — the String variant allocated one heap copy per patch depth
+    /// step per column just to compare block names. Same map, same
+    /// resolution: Some(bool) = the chunk overlay answers (ov hit AND
+    /// ov_name hit — identical precondition to a Some(String) read_overlay);
+    /// None = no overlay entry / unresolvable sid (the caller keeps walking
+    /// the full() chain).
+    fn read_overlay_block_eq(&self, pos: BlockPos, want: &str) -> Option<bool> {
+        self.ov
+            .borrow()
+            .get(&(pos.x, pos.y, pos.z))
+            .and_then(|&st| {
+                self.ov_name(st)
+                    .map(|n| crate::features_deco::state_block_name(&n) == want)
+            })
+    }
+    /// cont-225: borrow-only state_full for the same-block test — the exact
+    /// three lanes of state_full in the same order (ov read-back, snap full
+    /// palette, JNI fallback), each answering "block name at pos == want"
+    /// without materializing the state string. None mirrors the old
+    /// `state_full -> "" -> full() -> None` arm (the JNI fallback returned
+    /// an empty string = unknown state).
+    fn state_full_block_eq(&self, pos: BlockPos, want: &str) -> Option<bool> {
+        if let Some(&st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
+            if let Some(full) = self.ov_name(st) {
+                return Some(crate::features_deco::state_block_name(&full) == want);
+            }
+        }
+        if self.snap_full {
+            if let Some(b) = self.with_snap(pos.x, pos.y, pos.z, |sec, v| {
+                sec.full
+                    .get(v)
+                    .map(|s| crate::features_deco::state_block_name(s) == want)
+            }) {
+                return Some(b);
+            }
+        }
+        let full = self.inner.state_full(pos);
+        if full.is_empty() {
+            None
+        } else {
+            Some(crate::features_deco::state_block_name(&full) == want)
+        }
     }
     fn state_name(&self, pos: BlockPos) -> String {
         if let Some(&st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {

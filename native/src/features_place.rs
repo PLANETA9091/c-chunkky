@@ -261,6 +261,20 @@ pub fn place_placed(
     place_placed_resolved(ctx, name, def, rng, origin, ops, depth)
 }
 
+/// cont-225: 1-slot content-verified uid memo — ОТБРОШЕНО (parity treatment
+/// 57 vs noise 1, moss-disk класс: moss_block -> deepslate в 2 чанках
+/// window). Причина: uid-пространство принадлежит АКТИВНОМУ DecoCtx, а ctx
+/// per-размерность (overworld/nether/end строят свои реестры с РАЗНЫМИ
+/// uid_names-порядками); thread-local слот переживает смену ctx и отвечает
+/// чужим uid — BiomeFilter читает чужую строку таблицы, фичи флипают. Тот же
+/// ptr/ctx-алиасинг класс, что и забракованное в cont-224 ptr-мемо биомов.
+/// Откат к прямому uid_index.get (SipHash остаётся — кандидат на ПЕР-CTX
+/// слот в следующем цикле).
+#[inline]
+fn uid_of(ctx: &PlaceCtx, name: &str) -> u32 {
+    ctx.uid_index.get(name).copied().unwrap_or(u32::MAX)
+}
+
 /// cont-197: place_placed with the def resolved by the caller — the
 /// vegetation-patch runner dispatches the SAME nested name per column of a
 /// patch (~289 calls); resolving once per patch removes the per-column
@@ -280,7 +294,7 @@ pub fn place_placed_resolved(
         return false;
     }
     let mods: &[Mod] = &def.placement;
-    let uid = ctx.uid_index.get(name).copied().unwrap_or(u32::MAX);
+    let uid = uid_of(ctx, name);
     let mut any = false;
     // leaf = the configured feature body, pulled LAZILY per position (the
     // body draws RNG before the next position's modifiers run)

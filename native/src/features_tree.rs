@@ -2772,6 +2772,28 @@ impl<'a, 'b> VegRunner<'a, 'b> {
         if s.is_empty() { None } else { Some(s) }
     }
 
+    /// cont-225: borrow-only variant of full() for the place_ground
+    /// same-block test. The old path cloned/allocated 1-3 Strings per
+    /// depth-step per patch column to compare BLOCK NAMES (state_block_name
+    /// on both sides); this answers the same question over the same three
+    /// sources in the same order without materializing any state string:
+    /// (1) the runner's own overlay, (2) the chunk read-back lane
+    /// (read_overlay_block_eq = ov hit AND ov_name hit, the exact
+    /// Some(String) precondition), (3) the world state_full chain
+    /// (state_full_block_eq, None == the old "" -> None arm). The only
+    /// difference is representational: an unknown state surfaces as
+    /// Some(false) instead of None — place_ground consumes both as
+    /// "not the same block".
+    fn full_block_name_eq(&self, p: BlockPos, want: &str) -> Option<bool> {
+        if let Some(s) = self.overlay.borrow().get(&(p.x, p.y, p.z)) {
+            return Some(crate::features_deco::state_block_name(s) == want);
+        }
+        if let Some(b) = self.ctx.level.read_overlay_block_eq(p, want) {
+            return Some(b);
+        }
+        self.ctx.level.state_full_block_eq(p, want)
+    }
+
     fn emit(&mut self, pos: BlockPos, state: &str) {
         self.ctx.emit_aux(self.ops, pos, state, 0, 0);
         let air = {
@@ -2903,12 +2925,14 @@ impl<'a, 'b> VegRunner<'a, 'b> {
             else {
                 return i != 0;
             };
-            let cur = self.full(mp);
-            let same_block = match &cur {
-                Some(s) => crate::features_deco::state_block_name(s)
-                    == crate::features_deco::state_block_name(&state),
-                None => false,
-            };
+            // cont-225: borrow-only same-block test (was: full() -> 1-3
+            // String allocs per depth-step per column, both sides run
+            // through state_block_name). Same three sources in the same
+            // order; an unknown state (old None arm) and a differing name
+            // both consume as "not the same block".
+            let same_block =
+                self.full_block_name_eq(mp, crate::features_deco::state_block_name(&state))
+                    == Some(true);
             if !same_block {
                 // the replaceable predicate tests the WORLD state
                 if !self.ctx.level.tag_is(mp, cfg.replaceable.as_str()) {
