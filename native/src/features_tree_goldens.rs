@@ -138,6 +138,8 @@ fn run_tree(cfg_json: &str, seed: i64, mock: &TreeMock) -> Vec<(i32, i32, i32, S
         state_index: &state.state_index,
         uid_index: &state.uid_index,
         sid_table: &state.sid_table,
+        uid_slot: std::cell::Cell::new(None),
+        ore_plan_slot: std::cell::RefCell::new(None),
     };
     let mut rng = WorldgenRandom::new();
     rng.set_seed(seed);

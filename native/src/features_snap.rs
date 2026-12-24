@@ -3621,43 +3621,56 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
         // costs ONE epoch load + key compare + the unpack — no slot lookup,
         // no snap-region re-borrow for the section body. Kill-switch
         // CRUS_CVERD_FAST=0 restores the section_of path per cell.
+        //
+        // cont-226: up to cverd_fast_slots() MRU-ordered slots (see OrePlan::
+        // fast doc) — the single slot thrashed at vein-box section boundaries
+        // (a big vein box spans several cx/cz x secY keys); every entry is
+        // validated with the same cont-222 contract, so an extra slot can
+        // never serve a stale verdict.
         let epoch_now = self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed);
-        if cverd_fast() {
-            if let Some(fm) = &plan.fast {
-                if fm.epoch == epoch_now
-                    && fm.cx == (pos.x >> 4)
-                    && fm.cz == (pos.z >> 4)
-                    && fm.sec_y == (pos.y >> 4)
+        if cverd_fast() && !plan.fast.is_empty() {
+            let cxq = pos.x >> 4;
+            let czq = pos.z >> 4;
+            let syq = pos.y >> 4;
+            let hit = plan.fast.iter().position(|fm| {
+                fm.epoch == epoch_now
+                    && fm.cx == cxq
+                    && fm.cz == czq
+                    && fm.sec_y == syq
                     && plan
                         .secs
                         .get(fm.entry_i)
                         .is_some_and(|e| e.slot == fm.slot && e.epoch == fm.epoch)
-                {
-                    if crate::features_place::ore_prof::diag_on() {
-                        crate::features_place::ore_prof::CVERD_FAST_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    let v = if fm.sec.pal.len() == 1 && cverd_unif() {
-                        0usize
-                    } else {
-                        let Some(v0) = unpack(&fm.sec.bits, &fm.sec.raw, idx) else {
-                            return false;
-                        };
-                        let v0 = v0 as usize;
-                        if v0 >= fm.sec.pal.len() {
-                            return false; // corrupt storage — exact path
-                        }
-                        v0
-                    };
-                    let entry = &plan.secs[fm.entry_i];
-                    let nr = out.len();
-                    for (ri, o) in out.iter_mut().enumerate() {
-                        *o = entry.table[v * nr + ri];
-                    }
-                    if out.contains(&VD_MIXED) {
-                        return false; // boundary section — whole cell takes the exact path
-                    }
-                    return true;
+            });
+            if let Some(i) = hit {
+                if crate::features_place::ore_prof::diag_on() {
+                    crate::features_place::ore_prof::CVERD_FAST_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                if i != 0 {
+                    plan.fast.swap(0, i); // cont-226: MRU promote
+                }
+                let fm = &plan.fast[0];
+                let v = if fm.sec.pal.len() == 1 && cverd_unif() {
+                    0usize
+                } else {
+                    let Some(v0) = unpack(&fm.sec.bits, &fm.sec.raw, idx) else {
+                        return false;
+                    };
+                    let v0 = v0 as usize;
+                    if v0 >= fm.sec.pal.len() {
+                        return false; // corrupt storage — exact path
+                    }
+                    v0
+                };
+                let entry = &plan.secs[fm.entry_i];
+                let nr = out.len();
+                for (ri, o) in out.iter_mut().enumerate() {
+                    *o = entry.table[v * nr + ri];
+                }
+                if out.contains(&VD_MIXED) {
+                    return false; // boundary section — whole cell takes the exact path
+                }
+                return true;
             }
         }
         let Some((slot, sec)) = self.section_of(pos.x, pos.y, pos.z) else {
@@ -3737,17 +3750,22 @@ impl crate::features_deco::OreClassScan for ChunkLevel<'_> {
         };
         plan.memo = Some((slot, epoch, entry_i));
         // cont-222: arm the zero-lookup repeat memo for the next cells of
-        // this (cx,cz,secY) run.
+        // this (cx,cz,secY) run. cont-226: MRU front insert, capped at
+        // cverd_fast_slots() (1 with CRUS_CVERD_FAST3=0 — cont-222 behavior).
         if cverd_fast() {
-            plan.fast = Some(crate::features_deco::FastSec {
-                cx: pos.x >> 4,
-                cz: pos.z >> 4,
-                sec_y: pos.y >> 4,
-                slot,
-                epoch,
-                entry_i,
-                sec: sec.clone(),
-            });
+            plan.fast.insert(
+                0,
+                crate::features_deco::FastSec {
+                    cx: pos.x >> 4,
+                    cz: pos.z >> 4,
+                    sec_y: pos.y >> 4,
+                    slot,
+                    epoch,
+                    entry_i,
+                    sec: sec.clone(),
+                },
+            );
+            plan.fast.truncate(crate::features_deco::cverd_fast_slots());
         }
         let Some(entry) = plan.secs.get(entry_i) else {
             return false;

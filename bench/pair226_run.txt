@@ -1,0 +1,13 @@
+=== leg BASE1 (so=f326d4a9) (16:10:40) ===
+scripts/parity_pair_226.sh: line 29:  8773 Killed                  SO_DIR="$so" bash scripts/e2e_honest_window.sh > "$PAIR/${tag}.log" 2>&1
+--- snapped BASE1: 17 region files ---
+=== leg CUT (so=ba8b3332) (16:10:40) ===
+window wall: 0.954s = (0.9539194107055664)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped CUT: 12 region files ---
+=== leg BASE2 (so=f326d4a9) (16:15:00) ===
+window wall: 0.662s = (0.6622905731201172)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped BASE2: 12 region files ---
+=== diffs: treatment BASE1-vs-CUT, noise BASE1-vs-BASE2 ===
+--- noise ---

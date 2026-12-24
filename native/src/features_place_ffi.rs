@@ -493,6 +493,8 @@ pub fn run_feature(
         state_index: &state.state_index,
         uid_index: &state.uid_index,
         sid_table: &state.sid_table,
+        uid_slot: std::cell::Cell::new(None),
+        ore_plan_slot: std::cell::RefCell::new(None),
         };
     let mut ops: Vec<DecoOp> = Vec::new();
     place_placed(&ctx, name, &mut rng, BlockPos::new(chunk_block_x, level.min_y(), chunk_block_z), &mut ops, 0);

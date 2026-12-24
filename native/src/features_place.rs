@@ -52,6 +52,49 @@ pub struct PlaceCtx<'a> {
     /// registry-stable pointers, and threading that proof through every emit
     /// call site costs more than the 15ns content probe.
     pub sid_table: &'a crate::features_place_ffi::SidTable,
+    /// cont-226: per-CTX 1-slot uid memo — [name bytes, len, uid] inline
+    /// (content-verified byte compare, NO ptr keys, NO alloc on miss: the
+    /// 48-byte cap covers every placed name in the wild). The slot lives
+    /// INSIDE the PlaceCtx (per feature run): the cont-225 thread-local slot
+    /// broke parity because uid-space belongs to the ACTIVE DecoCtx and ctx
+    /// is per-dimension — a slot owned by the ctx dies with it, so the
+    /// cross-ctx aliasing class is impossible by construction.
+    /// Kill-switch CRUS_UID_SLOT=0.
+    pub uid_slot: std::cell::Cell<Option<UidSlotEntry>>,
+    /// cont-226: per-CTX 1-slot OrePlan memo keyed by the (ptr,len) of the
+    /// ore targets slice. place_ore built the plan per vein (~280/ch, 4
+    /// small allocs each); the slice is a BORROW of the frozen registry that
+    /// outlives the ctx, so within the PlaceCtx lifetime ptr+len equality
+    /// implies the same targets (distinct live allocs cannot share an
+    /// address; nothing frees mid-run). The plan's secs/fast verdict memo
+    /// state carries across veins of the same cfg — verdict-identical (the
+    /// tables are content-pure) and dead-flag persistence only switches to
+    /// the exact vanilla chain. Kill-switch CRUS_ORE_PLAN_MEMO=0.
+    pub ore_plan_slot:
+        std::cell::RefCell<Option<(*const (crate::features_json::RuleTest, String), usize, Option<crate::features_deco::OrePlan>)>>,
+}
+
+/// cont-226: inline uid-slot entry — fixed 48-byte name buffer + len + uid.
+/// Bytes compared on hit (exact, no hashing); names longer than the cap are
+/// never slotted (fall through to the map probe).
+pub const UID_SLOT_MAX: usize = 48;
+#[derive(Clone, Copy)]
+pub struct UidSlotEntry {
+    pub name: [u8; UID_SLOT_MAX],
+    pub len: usize,
+    pub uid: u32,
+}
+
+/// cont-226: kill-switch gates (cached OnceLock — the environ lock is
+/// measurable on the per-run path, cont-197 lesson).
+pub fn uid_slot_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_UID_SLOT").map_or(true, |v| v != "0"))
+}
+
+pub fn ore_plan_memo_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_ORE_PLAN_MEMO").map_or(true, |v| v != "0"))
 }
 
 /// cont-218: a sampled state value. B = borrowed straight from the registry
@@ -261,17 +304,29 @@ pub fn place_placed(
     place_placed_resolved(ctx, name, def, rng, origin, ops, depth)
 }
 
-/// cont-225: 1-slot content-verified uid memo — ОТБРОШЕНО (parity treatment
-/// 57 vs noise 1, moss-disk класс: moss_block -> deepslate в 2 чанках
-/// window). Причина: uid-пространство принадлежит АКТИВНОМУ DecoCtx, а ctx
-/// per-размерность (overworld/nether/end строят свои реестры с РАЗНЫМИ
-/// uid_names-порядками); thread-local слот переживает смену ctx и отвечает
-/// чужим uid — BiomeFilter читает чужую строку таблицы, фичи флипают. Тот же
-/// ptr/ctx-алиасинг класс, что и забракованное в cont-224 ptr-мемо биомов.
-/// Откат к прямому uid_index.get (SipHash остаётся — кандидат на ПЕР-CTX
-/// слот в следующем цикле).
+/// cont-226: per-CTX 1-slot uid memo (see PlaceCtx.uid_slot). The slot is
+/// owned by the ctx — it dies with the feature run, so the cont-225
+/// thread-local failure class (slot answering across the per-dimension ctx
+/// swap: treatment 57 vs noise 1, moss-disk) is impossible by construction.
+/// Content-verified byte compare on a fixed inline buffer — no ptr keys, no
+/// alloc, no hashing on hit. Kill-switch CRUS_UID_SLOT=0.
 #[inline]
 fn uid_of(ctx: &PlaceCtx, name: &str) -> u32 {
+    if uid_slot_on() && name.len() <= UID_SLOT_MAX {
+        let prev = ctx.uid_slot.replace(None);
+        if let Some(e) = prev {
+            if e.len == name.len() && &e.name[..name.len()] == name.as_bytes() {
+                ctx.uid_slot.set(Some(e));
+                return e.uid;
+            }
+            ctx.uid_slot.set(Some(e)); // restore — the next probe re-checks
+        }
+        let v = ctx.uid_index.get(name).copied().unwrap_or(u32::MAX);
+        let mut e = UidSlotEntry { name: [0u8; UID_SLOT_MAX], len: name.len(), uid: v };
+        e.name[..name.len()].copy_from_slice(name.as_bytes());
+        ctx.uid_slot.set(Some(e));
+        return v;
+    }
     ctx.uid_index.get(name).copied().unwrap_or(u32::MAX)
 }
 
@@ -3272,10 +3327,39 @@ fn place_ore(
     // lookups. Never/Always verdicts consume zero RNG (the plan is rng-free),
     // so the draw stream is untouched by construction. The overlay interplay
     // is preserved: overlay cells bail to the exact path per cell.
-    let mut plan = if !scattered && !h7_off() {
-        ore_prof::measure(ore_prof::S_BPLAN, || {
-            crate::features_deco::OrePlan::build_targets(targets)
-        })
+    //
+    // cont-226: the plan is served from the per-ctx 1-slot memo (ptr+len
+    // keyed — the targets slice is a borrow of the frozen registry that
+    // outlives the ctx, so within the PlaceCtx lifetime ptr+len equality
+    // implies the same targets; distinct live allocs cannot share an
+    // address) instead of built per vein. The plan's secs/fast verdict memo
+    // state carries across veins of the same cfg — verdict-identical (the
+    // tables are content-pure, keyed (slot, epoch)) and dead-flag
+    // persistence only switches to the exact vanilla chain. Kill-switch
+    // CRUS_ORE_PLAN_MEMO=0 rebuilds per vein (cont-225 semantics).
+    let mut plan_local: Option<crate::features_deco::OrePlan> = None;
+    let mut plan_guard = ctx.ore_plan_slot.borrow_mut();
+    let mut plan: Option<&mut crate::features_deco::OrePlan> = if !scattered && !h7_off() {
+        if ore_plan_memo_on() {
+            ore_prof::measure(ore_prof::S_BPLAN, || {
+                let hit = plan_guard
+                    .as_ref()
+                    .is_some_and(|(p, l, _)| std::ptr::eq(*p, targets.as_ptr()) && *l == targets.len());
+                if !hit {
+                    *plan_guard = Some((
+                        targets.as_ptr(),
+                        targets.len(),
+                        crate::features_deco::OrePlan::build_targets(targets),
+                    ));
+                }
+            });
+            plan_guard.as_mut().and_then(|(_, _, p)| p.as_mut())
+        } else {
+            plan_local = ore_prof::measure(ore_prof::S_BPLAN, || {
+                crate::features_deco::OrePlan::build_targets(targets)
+            });
+            plan_local.as_mut()
+        }
     } else {
         None
     };
@@ -3485,7 +3569,9 @@ fn place_ore(
                     let t_post = t_cand;
                     let fast = ore_prof::measure(ore_prof::S_CVERD, || {
                         let mut fast = false;
-                        if let Some(plan) = plan.as_mut() {
+                        // cont-226: plan is Option<&mut OrePlan> (the per-ctx
+                        // slot borrow) — rebind through as_deref_mut.
+                        if let Some(plan) = plan.as_deref_mut() {
                             // cont-211: the backend resolved once per vein.
                             if let Some(ocs) = ocs {
                                 fast = ocs.cell_verdicts(plan, pos, &mut vbuf[..targets.len()]);
@@ -4834,7 +4920,7 @@ mod tests {
         let placed = r#"{"feature":"test:cfg","placement":[{"type":"minecraft:count","count":3},{"type":"minecraft:in_square"}]}"#;
         let reg = build_reg(cfg, placed);
         let level = Mock { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 16, center_z: -16, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 16, center_z: -16, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(777, 16, -16);
         rng.set_feature_seed(deco, 0, 5);
@@ -4882,7 +4968,7 @@ mod tests {
         let placed = r#"{"feature":"test:cfg","placement":[]}"#;
         let reg = build_reg(cfg, placed);
         let level = No { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(1, 0, 0);
         rng.set_feature_seed(deco, 0, 0);
@@ -4906,7 +4992,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Mock { h: 64 };
         // center (0,0): writable rel = [-16..31]. x=32 is one PAST the edge.
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         rng.set_seed(4242);
         let mut ops = Vec::new();
@@ -4953,7 +5039,7 @@ mod tests {
         ];
         let reg = decode_registry(cfgs.into_iter(), pls.into_iter());
         let level = Mock { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut counts = [0usize; 2];
         for s in 0..500 {
             let mut rng = WorldgenRandom::new();
@@ -5012,7 +5098,7 @@ mod tests {
         let mut uids: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         uids.insert("test:pf".to_string(), 42);
         let level = UidProbe(std::sync::Mutex::new(Vec::new()));
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &uids, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &uids, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(7, 0, 0);
         rng.set_feature_seed(deco, 0, 9);
@@ -5066,7 +5152,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(555, 0, 0);
         rng.set_feature_seed(deco, 3, 10);
@@ -5095,7 +5181,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 100, center_z: -100, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 100, center_z: -100, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(31, 100, -100);
         rng.set_feature_seed(deco, 0, 10);
@@ -5122,7 +5208,7 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(9, 0, 0);
         rng.set_feature_seed(deco, 1, 10);
@@ -5170,7 +5256,7 @@ mod tests {
             fn is_outside_build_height(&self, _: i32) -> bool { false }
         }
         let level = Stone;
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(4, 0, 0);
         rng.set_feature_seed(deco, 0, 6);
@@ -5241,7 +5327,7 @@ mod tests {
         sidx.insert("minecraft:sandstone".to_string(), 1);
         let level = AirBelow;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &sidx, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &sidx, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(8, 0, 0);
         rng.set_feature_seed(deco, 0, 6);
@@ -5561,6 +5647,8 @@ mod tests {
             state_index: &sidx,
             uid_index: &EMPTY_U32,
             sid_table: &crate::features_place_ffi::EMPTY_SID,
+            uid_slot: std::cell::Cell::new(None),
+            ore_plan_slot: std::cell::RefCell::new(None),
         };
         let targets = h7_iron_targets();
         let mut ops: Vec<DecoOp> = Vec::new();
@@ -5714,6 +5802,8 @@ mod tests {
             state_index: &sidx,
             uid_index: &EMPTY_U32,
             sid_table: &crate::features_place_ffi::EMPTY_SID,
+            uid_slot: std::cell::Cell::new(None),
+            ore_plan_slot: std::cell::RefCell::new(None),
         };
         let mut ops: Vec<DecoOp> = Vec::new();
         let mut rng = WorldgenRandom::new();

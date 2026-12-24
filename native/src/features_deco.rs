@@ -332,7 +332,30 @@ pub struct OrePlan {
     /// region epoch, which the per-cell validation reads without taking the
     /// snap RefCell borrow) — a repeat cell costs one epoch load + one key
     /// compare, no slot lookup, no re-borrow for the unpack.
-    pub fast: Option<crate::features_deco::FastSec>,
+    ///
+    /// cont-226: Vec of up to FAST_SLOTS entries, MRU first. The single-slot
+    /// memo thrashed at vein-box section boundaries (a size-64 box spans up
+    /// to 3x3 cx/cz x 2 secY — 18 distinct keys per vein): the diag leg put
+    /// the miss path (~1us section_of + entry scan) at 14%% of 22k verdict
+    /// calls per 16-chunk segment = cverd 193ns avg. Three MRU slots cover
+    /// the alternating boundary pattern; validation is per-entry identical
+    /// to the cont-222 contract (epoch + key + (slot,epoch) re-check).
+    pub fast: Vec<crate::features_deco::FastSec>,
+}
+
+/// cont-226: cverd fast-memo slot count (MRU). CRUS_CVERD_FAST3=0 reverts to
+/// the cont-222 single slot (the slot Vec truncates to 1).
+pub const CVERD_FAST_SLOTS: usize = 3;
+
+pub fn cverd_fast_slots() -> usize {
+    static SLOTS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SLOTS.get_or_init(|| {
+        if std::env::var("CRUS_CVERD_FAST3").map_or(false, |v| v == "0") {
+            1
+        } else {
+            CVERD_FAST_SLOTS
+        }
+    })
 }
 
 /// cont-222 fast-memo payload (see OrePlan::fast).
@@ -358,7 +381,7 @@ impl OrePlan {
         for rt in targets {
             rules.push(compile_rcls(rt)?);
         }
-        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None, fast: None })
+        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None, fast: Vec::new() })
     }
 
     /// place_ore shape: the (RuleTest, state) target list of an Ore cfg.
@@ -370,7 +393,7 @@ impl OrePlan {
         for (rt, _) in targets {
             rules.push(compile_rcls(rt)?);
         }
-        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None, fast: None })
+        Some(OrePlan { rules, secs: Vec::new(), dead: false, memo: None, fast: Vec::new() })
     }
 }
 

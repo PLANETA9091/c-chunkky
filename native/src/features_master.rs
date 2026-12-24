@@ -586,6 +586,8 @@ pub fn run_feature_staged_into(
         state_index: &state.state_index,
         uid_index: &state.uid_index,
         sid_table: &state.sid_table,
+        uid_slot: std::cell::Cell::new(None),
+        ore_plan_slot: std::cell::RefCell::new(None),
         };
     place_placed(&ctx, name, &mut rng, origin, scratch, 0);
     scratch.len()
