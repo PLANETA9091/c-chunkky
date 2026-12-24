@@ -3185,6 +3185,11 @@ fn place_ore(
     if targets.is_empty() {
         return false;
     }
+    // cont-227: the whole vein body runs inside the ov_cols append window —
+    // first-writes buffer in the level's pending vec and flush at every exit
+    // (bit-identical column index by construction — see
+    // DecoLevelExt::ov_cols_batch_begin). Kill CRUS_OVCOLS_BATCH=0.
+    ctx.level.ov_cols_batch_begin();
     // intra-feature writes are tracked by the ctx overlay (OverlayLevel); the
     // scattered path additionally checks "did we already write this pos" to
     // reproduce vanilla's live-section re-read (our ore fails the targets)
@@ -3238,6 +3243,7 @@ fn place_ore(
                 }
             }
         }
+        ctx.level.ov_cols_batch_end();
         return true;
     }
 
@@ -3317,6 +3323,7 @@ fn place_ore(
         eprintln!("[gate] ox={} oy={} oz={} y0={y0} -> {ok}", origin.x, origin.y, origin.z);
     }
     if !ok {
+        ctx.level.ov_cols_batch_end();
         return false;
     }
 
@@ -3659,6 +3666,7 @@ fn place_ore(
         ore_prof::TIME_MUT(ore_prof::S_BOXW)
             .fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
+    ctx.level.ov_cols_batch_end();
     true
 }
 

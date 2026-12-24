@@ -1167,6 +1167,27 @@ pub fn biome_intern_name(id: u32) -> String {
         .unwrap_or_default()
 }
 
+/// cont-227: 1-slot (chunk, column) tops cache for the hm_update buried
+/// early-out. The cont-203 buried probe paid a CoordMap probe + Arc clone
+/// + Mutex lock on EVERY emitted op (1.1M ore ops/window); veins write
+/// clustered columns, so the slot (keyed chunk+column, content = the two
+/// cached-arc tops) turns the probe into 3 int compares. Validity: the arc
+/// identity per chunk is stable for the DecoCtx lifetime (chunk_hms
+/// get-or-insert, gate_hm_arc insert-on-miss — the grid build re-inserts
+/// the SAME object), the bridge lane's map arc is frozen (loader returns a
+/// throwaway clone), the JNI lane's arc mutates only through the level's
+/// own fall-through which refills the slot with the post-update tops.
+/// Kill-switch CRUS_HM_TOPSLOT=0 restores the per-op map probe.
+#[derive(Clone, Copy)]
+pub struct HmTopSlot {
+    cx: i32,
+    cz: i32,
+    idx: u16,
+    ok: bool,
+    ws: Option<i32>,
+    of: Option<i32>,
+}
+
 pub struct ChunkLevel<'a> {
     inner: &'a dyn DecoLevelExt,
     ov: &'a std::cell::RefCell<crate::features_snap::OvSid>,
@@ -1317,6 +1338,16 @@ pub struct ChunkLevel<'a> {
     gate_grid: std::cell::RefCell<Option<GateGrid>>,
     /// gates seen this fill (the build trigger)
     gate_n: std::cell::Cell<u32>,
+    /// cont-227: 1-slot (chunk, column) tops cache for the hm_update buried
+    /// early-out — see HmTopSlot.
+    hm_top_slot: std::cell::Cell<Option<HmTopSlot>>,
+    /// cont-227: ov_cols batch-append window flag (per ore vein) — when set,
+    /// write_overlay_sid buffers first-writes into ov_cols_pending instead of
+    /// touching the column index per op (see DecoLevelExt::ov_cols_batch_begin).
+    ov_cols_batch: std::cell::Cell<bool>,
+    /// cont-227: pending first-writes of the open batch window
+    /// ((x, z, y) in chronological write order).
+    ov_cols_pending: std::cell::RefCell<Vec<(i32, i32, i32)>>,
     /// cont-115 tag-answer memo, keyed (section slot, palette nameIdx) per
     /// TAG — the instance lives ONE feature run and within it the snapshot
     /// is frozen (epoch bumps only at run entry; lazy loads happen at first
@@ -1370,7 +1401,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
+        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), hm_top_slot: std::cell::Cell::new(None), ov_cols_batch: std::cell::Cell::new(false), ov_cols_pending: std::cell::RefCell::new(Vec::new()), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
     }
 
     /// cont-218: overlay sid -> the exact state string the old OvMap stored.
@@ -1522,27 +1553,91 @@ impl<'a> ChunkLevel<'a> {
         let buried_on = *BURIED.get_or_init(|| {
             !std::env::var("CRUS_HM_BURIED").map_or(false, |v| v == "0")
         });
-        if buried_on {
-            let cached = self.gate_hm_arc.borrow().get(&(x >> 4, z >> 4)).cloned();
+        // cont-227 1-SLOT TOPS CACHE: the buried probe paid a CoordMap probe +
+        // Arc clone + Mutex lock on EVERY emitted op (1.1M ore ops/window);
+        // veins write clustered columns, so the per-level 1-slot (chunk,
+        // column) tops cache serves the keep-predicate from 3 int compares.
+        // VALIDITY ARGUMENT (bit-identity):
+        //  - the cached-arc identity per (ctx, chunk) is stable (chunk_hms
+        //    get-or-insert; gate_hm_arc insert-on-miss; the gate-grid build
+        //    re-inserts the SAME Arc object);
+        //  - the bridge lane's cached arc is FROZEN (the loader hands the
+        //    mutation a throwaway clone) — slot tops never go stale;
+        //  - the JNI lane's cached arc IS the persistent arc and its ONLY
+        //    mutator is this level's own fall-through below, which REFILLS
+        //    the slot with the post-update tops;
+        //  - DecoCtx is lane-private (the RefCell protocol would panic on any
+        //    concurrent borrow — the 1:1 ctx-pool discipline), and the single
+        //    out-of-run native mutator (decoOpsDropped) runs on the lane's OWN
+        //    ctx during ITS apply phase — no live slot for that chunk exists
+        //    mid-run. Chunk-boundary chunk_hms.clear() happens with no slot
+        //    live (the level is rebuilt per batch).
+        // Kill-switch CRUS_HM_TOPSLOT=0 restores the per-op map probe.
+        static TOPSLOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let topslot_on = *TOPSLOT.get_or_init(|| {
+            !std::env::var("CRUS_HM_TOPSLOT").map_or(false, |v| v == "0")
+        });
+        let cx = x >> 4;
+        let cz = z >> 4;
+        let idx_l = ((z & 15) as usize) * 16 + (x & 15) as usize;
+        let opaque_ws = st & 1 == 0;
+        let opaque_of = st & 2 != 0;
+        // the vanilla per-map keep rule (unchanged from cont-203) — closure so
+        // the slot path and the map-probe path share one predicate body
+        let keeps = |ws: Option<i32>, of: Option<i32>| -> bool {
+            let ws_keep = if opaque_ws {
+                ws.map_or(false, |first| y < first)
+            } else {
+                ws.map_or(false, |first| y != first - 1)
+            };
+            let of_keep = if opaque_of {
+                of.map_or(false, |first| y < first)
+            } else {
+                of.map_or(false, |first| y != first - 1)
+            };
+            ws_keep && of_keep
+        };
+        if buried_on && topslot_on {
+            let slot = self.hm_top_slot.get();
+            if slot.is_some_and(|s| s.cx == cx && s.cz == cz && s.idx as usize == idx_l) {
+                let s = slot.unwrap();
+                if s.ok && keeps(s.ws, s.of) {
+                    return;
+                }
+                // slot hit but the write may move the top — fall through with
+                // the slot's tops (they equal the cached-arc tops by the
+                // validity argument above)
+            } else {
+                // slot miss: one map probe, fill the slot, evaluate
+                let cached = self.gate_hm_arc.borrow().get(&(cx, cz)).cloned();
+                if let Some(c) = cached {
+                    let m = c.lock().unwrap();
+                    let ok = m.len() >= 512;
+                    let ws = m.get(idx_l).copied();
+                    let of = m.get(256 + idx_l).copied();
+                    drop(m);
+                    self.hm_top_slot.set(Some(HmTopSlot {
+                        cx,
+                        cz,
+                        idx: idx_l as u16,
+                        ok,
+                        ws,
+                        of,
+                    }));
+                    if ok && keeps(ws, of) {
+                        return;
+                    }
+                }
+            }
+        } else if buried_on {
+            // legacy per-op probe (CRUS_HM_TOPSLOT=0) — the cont-203 shape
+            let cached = self.gate_hm_arc.borrow().get(&(cx, cz)).cloned();
             if let Some(c) = cached {
-                let idx_l = ((z & 15) as usize) * 16 + (x & 15) as usize;
                 let m = c.lock().unwrap();
                 if m.len() >= 512 {
                     let top_ws = m.get(idx_l).copied();
                     let top_of = m.get(256 + idx_l).copied();
-                    let opaque_ws = st & 1 == 0;
-                    let opaque_of = st & 2 != 0;
-                    let ws_keep = if opaque_ws {
-                        top_ws.map_or(false, |first| y < first)
-                    } else {
-                        top_ws.map_or(false, |first| y != first - 1)
-                    };
-                    let of_keep = if opaque_of {
-                        top_of.map_or(false, |first| y < first)
-                    } else {
-                        top_of.map_or(false, |first| y != first - 1)
-                    };
-                    if ws_keep && of_keep {
+                    if keeps(top_ws, top_of) {
                         return;
                     }
                 }
@@ -1557,16 +1652,13 @@ impl<'a> ChunkLevel<'a> {
         let Some(arc) = (self.hm_loader)(x >> 4, z >> 4) else {
             return;
         };
-        let opaque_ws = st & 1 == 0;
-        let opaque_of = st & 2 != 0;
         let min_y = self.inner.min_y();
         // grid-staleness detection on the CACHED Arc (the one the grid and
         // the column cache read): bridge — the throwaway clone changed, the
         // cached Arc did not (grid stays valid, zero rebuilds); JNI — the
         // cached Arc IS the persistent Arc, so a changed column invalidates
         // the grid (rebuilt lazily at the next gate).
-        let idx_l = ((z & 15) as usize) * 16 + (x & 15) as usize;
-        let cached = self.gate_hm_arc.borrow().get(&(x >> 4, z >> 4)).cloned();
+        let cached = self.gate_hm_arc.borrow().get(&(cx, cz)).cloned();
         let before = cached.as_ref().map(|a| {
             let m = a.lock().unwrap();
             (
@@ -1586,10 +1678,32 @@ impl<'a> ChunkLevel<'a> {
         });
         drop(hm);
         if let Some(c) = &cached {
-            let after = {
+            // cont-227: the after-read and the slot refill share one lock
+            // scope. The fall-through is the only in-run mutator — refilling
+            // with the post-update tops keeps the next op's buried probe
+            // exact (bridge: the frozen arc — tops unchanged; JNI: the
+            // persistent arc itself — fresh tops). cached None (first touch)
+            // leaves the slot untouched — the next op re-probes, same as the
+            // pre-cut chain.
+            let (after, sl_ok, sl_ws, sl_of) = {
                 let m = c.lock().unwrap();
-                (m.get(idx_l).copied(), m.get(256 + idx_l).copied())
+                (
+                    (m.get(idx_l).copied(), m.get(256 + idx_l).copied()),
+                    m.len() >= 512,
+                    m.get(idx_l).copied(),
+                    m.get(256 + idx_l).copied(),
+                )
             };
+            if buried_on && topslot_on {
+                self.hm_top_slot.set(Some(HmTopSlot {
+                    cx,
+                    cz,
+                    idx: idx_l as u16,
+                    ok: sl_ok,
+                    ws: sl_ws,
+                    of: sl_of,
+                }));
+            }
             if before != Some(after) {
                 self.gate_grid.borrow_mut().take();
             }
@@ -2292,10 +2406,22 @@ impl DecoLevel for ChunkLevel<'_> {
 impl crate::features_deco::EnvColScan for ChunkLevel<'_> {
     fn ov_window_has(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
         let cols = self.ov_cols.borrow();
-        match cols.get(&(x, z)) {
-            Some(ys) => ys.iter().any(|&y| y >= y0 && y <= y1),
-            None => false,
+        if let Some(ys) = cols.get(&(x, z)) {
+            if ys.iter().any(|&y| y >= y0 && y <= y1) {
+                return true;
+            }
         }
+        drop(cols);
+        // cont-227: batch-window pending writes are part of the column index —
+        // a scan inside the append window must see them (the per-op chain
+        // answered from the live index; ore itself never env-scans inside the
+        // vein, this keeps the invariant for ANY caller by construction).
+        if self.ov_cols_batch.get() {
+            return self.ov_cols_pending.borrow().iter().any(|&(px, pz, py)| {
+                px == x && pz == z && py >= y0 && py <= y1
+            });
+        }
+        false
     }
     fn step_eval(&self, x: i32, y: i32, z: i32, fast: &crate::features_deco::CFast) -> Option<bool> {
         self.with_snap(x, y, z, |sec, v| {
@@ -2599,11 +2725,22 @@ impl DecoLevelExt for ChunkLevel<'_> {
             .insert((pos.x, pos.y, pos.z), stored)
             .is_none();
         if first {
-            self.ov_cols
-                .borrow_mut()
-                .entry((pos.x, pos.z))
-                .or_default()
-                .push(pos.y);
+            // cont-227: inside the per-vein batch window the first-write goes
+            // to the pending buffer (flushed in order at window close — the
+            // same entry().or_default().push() sequence, one borrow); outside
+            // it lands in the column index directly. SET semantics unchanged:
+            // only first-writes are tracked either way.
+            if self.ov_cols_batch.get() {
+                self.ov_cols_pending
+                    .borrow_mut()
+                    .push((pos.x, pos.z, pos.y));
+            } else {
+                self.ov_cols
+                    .borrow_mut()
+                    .entry((pos.x, pos.z))
+                    .or_default()
+                    .push(pos.y);
+            }
         }
         // OLD semantics: hm_update ran ONLY when st_flags_cached(name) answered
         // Some — unknown states (the old OvMap stored their raw string, the
@@ -2612,6 +2749,34 @@ impl DecoLevelExt for ChunkLevel<'_> {
             if let Some(st) = self.flags_by_sid(s) {
                 self.hm_update(pos.x, pos.y, pos.z, st);
             }
+        }
+    }
+    /// cont-227: open the per-vein append window (CRUS_OVCOLS_BATCH=0 = no-op).
+    fn ov_cols_batch_begin(&self) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| {
+            !std::env::var("CRUS_OVCOLS_BATCH").map_or(false, |v| v == "0")
+        });
+        if on {
+            self.ov_cols_batch.set(true);
+        }
+    }
+    /// cont-227: flush + close the append window. The flush performs the exact
+    /// per-op sequence (entry().or_default().push(y)) over the pending buffer
+    /// under one borrow; the buffer holds only first-writes in chronological
+    /// order, so the final column index is bit-identical to the per-op chain.
+    fn ov_cols_batch_end(&self) {
+        if !self.ov_cols_batch.get() {
+            return;
+        }
+        self.ov_cols_batch.set(false);
+        let pending = std::mem::take(&mut *self.ov_cols_pending.borrow_mut());
+        if pending.is_empty() {
+            return;
+        }
+        let mut cols = self.ov_cols.borrow_mut();
+        for (x, z, y) in pending {
+            cols.entry((x, z)).or_default().push(y);
         }
     }
     /// legacy string entry (rare: mock levels, the geode test writes) — the

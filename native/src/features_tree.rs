@@ -2840,28 +2840,58 @@ impl<'a, 'b> VegRunner<'a, 'b> {
                         || (cfg.extra_edge_chance != 0.0 && !(rng.next_f32() > cfg.extra_edge_chance)))
                 {
                     let mut mp = BlockPos::new(pos.x + i, pos.y, pos.z + i1);
+                    // cont-227 WALK CARRY: the is_air queries are pure (no RNG,
+                    // no world writes between them — emits happen later, in
+                    // place_ground), so loop1's last evaluated verdict IS
+                    // loop2's first test value, and loop2's last verdict IS the
+                    // final isEmptyBlock(mp) re-check. Carrying the Option
+                    // removes 1-2 redundant level decodes per patch column with
+                    // the identical decision sequence (walk_on=false = None
+                    // carried -> every test re-queries, the verbatim chain).
+                    // Kill-switch CRUS_PATCH_WALK=0 restores it.
+                    static WALK_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    let walk_on = *WALK_ON.get_or_init(|| {
+                        !std::env::var("CRUS_PATCH_WALK").map_or(false, |v| v == "0")
+                    });
+                    let mut cur_air: Option<bool> = if walk_on {
+                        Some(self.is_air(mp))
+                    } else {
+                        None
+                    };
                     // walk while air, up to vertical_range
                     let mut steps = 0;
-                    while self.is_air(mp) && steps < cfg.vertical_range {
+                    while cur_air.unwrap_or_else(|| self.is_air(mp)) && steps < cfg.vertical_range {
                         mp.y += dir_y;
                         steps += 1;
+                        if walk_on {
+                            cur_air = Some(self.is_air(mp));
+                        }
                     }
-                    // walk while NOT air
+                    // walk while NOT air (loop1's exit verdict carried)
                     let mut steps = 0;
-                    while !self.is_air(mp) && steps < cfg.vertical_range {
+                    while !cur_air.unwrap_or_else(|| self.is_air(mp)) && steps < cfg.vertical_range {
                         mp.y += opp_y;
                         steps += 1;
+                        if walk_on {
+                            cur_air = Some(self.is_air(mp));
+                        }
                     }
                     let mp1 = BlockPos::new(mp.x, mp.y + dir_y, mp.z);
                     // isEmptyBlock(mp) && blockState.isFaceSturdy(mp1, opposite)
-                    let sturdy = {
-                        let dir_code: u8 = if cfg.ceiling { 0 } else { 1 };
-                        // isFaceSturdy(mp1, direction.getOpposite()):
-                        // floor: DOWN dir -> mp1 below mp, face UP sturdy
-                        // ceiling: UP dir -> mp1 above mp, face DOWN sturdy
-                        self.ctx.level.has_sturdy_face(mp1, dir_code)
+                    // cont-227: sturdy resolved lazily on the carry path —
+                    // vanilla's && short-circuit skips isFaceSturdy when
+                    // isEmptyBlock(mp) is false; the eager pre-compute burned a
+                    // snapshot decode per solid-landing column. The off path
+                    // keeps the verbatim eager-then-check order.
+                    let dir_code: u8 = if cfg.ceiling { 0 } else { 1 };
+                    let take = if walk_on {
+                        cur_air.unwrap_or_else(|| self.is_air(mp))
+                            && self.ctx.level.has_sturdy_face(mp1, dir_code)
+                    } else {
+                        let sturdy = self.ctx.level.has_sturdy_face(mp1, dir_code);
+                        self.is_air(mp) && sturdy
                     };
-                    if self.is_air(mp) && sturdy {
+                    if take {
                         let depth = cfg.depth.sample(rng)
                             + if cfg.extra_bottom_chance > 0.0 && rng.next_f32() < cfg.extra_bottom_chance {
                                 1
@@ -2919,6 +2949,14 @@ impl<'a, 'b> VegRunner<'a, 'b> {
         max_distance: i32,
         dir_y: i32,
     ) -> bool {
+        // cont-227: the 1-slot same-block memo was BUILT and then CAUGHT BY
+        // PARITY (region_diff treatment 61 vs noise 11, moss-disk class:
+        // chunks 3000,3005/3001,3005) and REVERTED to the verbatim chain —
+        // the repeat-query verdict for a fixed (mp, want) is NOT immutable
+        // across same-block iterations at the level of the full three-lane
+        // chain (bisect: CRUS_PG_MEMO=0 -> 0 diffs; the ON path -> the moss
+        // divergence). Same fate as the cont-225 uid_index memo. The
+        // place_ground burn stays open for cont-228 with a state-pure cut.
         for i in 0..max_distance {
             let mut flags = 0u8;
             let Some(state) = sample_state(&cfg.ground_state, self.ctx.level, mp, rng, &mut flags)

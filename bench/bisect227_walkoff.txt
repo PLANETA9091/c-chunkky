@@ -1,0 +1,12 @@
+=== leg WALKOFF extra=[CRUS_PATCH_WALK=0] (18:06:45) ===
+window wall: 0.679s = (0.6791567802429199)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped WALKOFF: 12 region files ---
+=== vs BASE1 ===
+chunk 3000,3005: DIFF n=52 (98304 blocks)
+chunk 3001,3005: DIFF n=5 (98304 blocks)
+chunk 3009,3008: DIFF n=1 (98304 blocks)
+chunk 3000,3009: DIFF n=1 (98304 blocks)
+chunk 3000,3010: DIFF n=1 (98304 blocks)
+chunk 3011,3011: DIFF n=1 (98304 blocks)
+TOTAL diffs: 61

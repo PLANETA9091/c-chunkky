@@ -1,0 +1,43 @@
+=== leg b1 (so=ba8b3332) (2026-12-24T18:45:11Z) ===
+window wall: 3.206s = (3.205979108810425)*1000/576 ms/ch over 576 chunks
+END=2828.5ms/676/38424/cpu=2020.9ms
+deco_tail=1499ms
+run=4.18ms
+upcalls=22265
+waves=[TERRAIN 858ms | FEATURES 2358ms | LIGHT 0ms | FULL 2940ms]
+=== leg c1 (so=4dc95e97) (2026-12-24T18:49:45Z) ===
+window wall: 2.874s = (2.873875617980957)*1000/576 ms/ch over 576 chunks
+END=2812.9ms/676/38424/cpu=2011.2ms
+deco_tail=1310ms
+run=4.16ms
+upcalls=22248
+waves=[TERRAIN 708ms | FEATURES 2009ms | LIGHT 0ms | FULL 2515ms]
+=== leg b2 (so=ba8b3332) (2026-12-24T18:54:22Z) ===
+window wall: 2.955s = (2.955235242843628)*1000/576 ms/ch over 576 chunks
+END=2770.7ms/676/38424/cpu=2046.7ms
+deco_tail=1380ms
+run=4.10ms
+upcalls=22261
+waves=[TERRAIN 708ms | FEATURES 2108ms | LIGHT 0ms | FULL 2808ms]
+=== leg c2 (so=4dc95e97) (2026-12-24T18:58:56Z) ===
+window wall: 3.515s = (3.514861583709717)*1000/576 ms/ch over 576 chunks
+END=3077.4ms/676/38424/cpu=2261.8ms
+deco_tail=1735ms
+run=4.55ms
+upcalls=22245
+waves=[TERRAIN 807ms | FEATURES 2570ms | LIGHT 0ms | FULL 3285ms]
+=== leg b3 (so=ba8b3332) (2026-12-24T19:03:32Z) ===
+window wall: 2.935s = (2.9348626136779785)*1000/576 ms/ch over 576 chunks
+END=2764.9ms/676/38424/cpu=2063.7ms
+deco_tail=1392ms
+run=4.09ms
+upcalls=22251
+waves=[TERRAIN 709ms | FEATURES 2109ms | LIGHT 0ms | FULL 2676ms]
+=== leg c3 (so=4dc95e97) (2026-12-24T19:08:07Z) ===
+window wall: 2.602s = (2.602280378341675)*1000/576 ms/ch over 576 chunks
+END=2528.4ms/676/38424/cpu=1988.3ms
+deco_tail=1429ms
+run=3.74ms
+upcalls=22262
+waves=[TERRAIN 609ms | FEATURES 2009ms | LIGHT 0ms | FULL 2530ms]
+=== cont-227 ABAB complete ===

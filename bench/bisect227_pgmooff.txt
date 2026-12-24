@@ -1,0 +1,6 @@
+=== leg PGMOOFF extra=[CRUS_PG_MEMO=0] (18:11:48) ===
+window wall: 0.660s = (0.6597239971160889)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped PGMOOFF: 12 region files ---
+=== vs BASE1 ===
+TOTAL diffs: 0

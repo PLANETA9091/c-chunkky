@@ -632,6 +632,22 @@ pub trait DecoLevelExt: DecoLevel {
         let _ = tag;
         None
     }
+    /// cont-227: ov_cols batch-append window (per ore vein). begin() switches
+    /// write_overlay_sid to buffer FIRST-writes into a pending vec; end()
+    /// flushes them into the column index in order. Bit-identical by
+    /// construction: the pending buffer holds exactly the ops the per-op
+    /// chain would have pushed (first-writes only — the ov insert verdict —
+    /// in chronological order), the flush runs the same
+    /// entry().or_default().push() sequence under one borrow. Default no-op:
+    /// mock/raw levels keep live per-op semantics. Kill-switch
+    /// CRUS_OVCOLS_BATCH=0 keeps begin() a no-op on all levels.
+    fn ov_cols_batch_begin(&self) {
+        let _ = self;
+    }
+    /// cont-227: flush + close the batch window (see ov_cols_batch_begin).
+    fn ov_cols_batch_end(&self) {
+        let _ = self;
+    }
     /// solidity of a block NAME (no position): used by OverlayLevel to answer
     /// is_solid for states written earlier in the same feature run (vanilla
     /// reads its own writes; our ops flush after the feature).

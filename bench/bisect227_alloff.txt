@@ -1,0 +1,7 @@
+=== leg ALLOFF extra=[CRUS_PATCH_WALK=0 CRUS_PG_MEMO=0 CRUS_HM_TOPSLOT=0 CRUS_OVCOLS_BATCH=0] (18:00:26) ===
+window wall: 0.671s = (0.6707859039306641)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped ALLOFF: 12 region files ---
+=== vs BASE1 ===
+chunk 3011,3011: DIFF n=1 (98304 blocks)
+TOTAL diffs: 1

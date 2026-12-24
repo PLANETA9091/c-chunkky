@@ -1,0 +1,21 @@
+=== leg BASE1 (so=ba8b3332) (18:30:26) ===
+window wall: 0.972s = (0.9724860191345215)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped BASE1: 12 region files ---
+=== leg CUT (so=4dc95e97) (18:34:44) ===
+window wall: 0.961s = (0.9608678817749023)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped CUT: 12 region files ---
+=== leg BASE2 (so=ba8b3332) (18:39:03) ===
+window wall: 0.664s = (0.6639347076416016)*1000/144 ms/ch over 144 chunks
+features=11788
+--- snapped BASE2: 12 region files ---
+=== diffs: treatment BASE1-vs-CUT, noise BASE1-vs-BASE2 ===
+chunk 3009,3008: DIFF n=1 (98304 blocks)
+chunk 3010,3011: DIFF n=1 (98304 blocks)
+chunk 3011,3011: DIFF n=1 (98304 blocks)
+TOTAL diffs: 3
+--- noise ---
+chunk 3009,3008: DIFF n=1 (98304 blocks)
+chunk 3010,3011: DIFF n=1 (98304 blocks)
+TOTAL diffs: 2
