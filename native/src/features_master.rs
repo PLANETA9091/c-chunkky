@@ -70,6 +70,11 @@ pub struct DecoCtx {
     /// under CRUS_OVCOLS_FLAT=0).
     pub chunk_ov_cols:
         std::cell::RefCell<crate::features_snap::OvColsStore>,
+    /// cont-229: ov CONTENT generation — bumped on every overlay mutation
+    /// (writes via ChunkLevel.write_overlay_sid/drop_overlay, delegate
+    /// marks, ops-dropped removals). The last-decode slot validates against
+    /// this + the snap epoch; lane-private Cell (no atomic contention).
+    pub chunk_ov_gen: std::cell::Cell<u64>,
     /// lazy 3x3 region section snapshot (perf pass — no per-query JNI)
     pub chunk_snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
     /// WG heightmap snapshots per region chunk: (cx, cz) -> 512 i32 (WS_WG+OF_WG,
@@ -348,6 +353,7 @@ pub fn build_deco_ctx_src(
         )),
         chunk_ov_names: std::cell::RefCell::new(Default::default()),
         chunk_ov_cols: std::cell::RefCell::new(Default::default()),
+        chunk_ov_gen: std::cell::Cell::new(0),
         chunk_snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -1024, 26)),
         chunk_hms: std::cell::RefCell::new(Default::default()),
         chunk_zoom_seed: std::cell::Cell::new(0),

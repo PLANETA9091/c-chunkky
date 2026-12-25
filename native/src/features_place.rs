@@ -5530,6 +5530,7 @@ mod tests {
     struct H7Env {
         ov: std::cell::RefCell<crate::features_snap::OvSid>,
         ov_cols: std::cell::RefCell<crate::features_snap::OvColsStore>,
+        ov_gen: std::cell::Cell<u64>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         uid: Vec<String>,
         states: Vec<String>,
@@ -5543,6 +5544,7 @@ mod tests {
                 std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
             )),
             ov_cols: std::cell::RefCell::new(Default::default()),
+            ov_gen: std::cell::Cell::new(0),
             snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -4, 24)),
             uid: Vec::new(),
             states: Vec::new(),
@@ -5578,6 +5580,7 @@ mod tests {
             inner,
             &env.ov,
             &env.ov_cols,
+            &env.ov_gen,
             &env.snap,
             &loader,
             &hm_loader,

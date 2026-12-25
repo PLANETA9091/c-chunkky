@@ -3784,6 +3784,7 @@ mod s1_batch_parity {
     struct ChunkScope {
         ov: std::cell::RefCell<crate::features_snap::OvSid>,
         ov_cols: std::cell::RefCell<crate::features_snap::OvColsStore>,
+        ov_gen: std::cell::Cell<u64>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         hms: std::cell::RefCell<
             HashMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>,
@@ -3797,6 +3798,7 @@ mod s1_batch_parity {
                     std::hash::BuildHasherDefault::<crate::features_snap::OvHasher>::default(),
                 )),
                 ov_cols: std::cell::RefCell::new(Default::default()),
+                ov_gen: std::cell::Cell::new(0),
                 snap: std::cell::RefCell::new(crate::features_snap::SnapRegion::new(0, 0, -1024, 26)),
                 hms: std::cell::RefCell::new(HashMap::new()),
             }
@@ -3805,6 +3807,9 @@ mod s1_batch_parity {
         fn delegate_mark(&self) {
             self.ov.borrow_mut().clear();
             self.ov_cols.borrow_mut().clear();
+            // cont-229: invalidate the decode slot generation (the overlay
+            // content reset — belt-and-suspenders with the epoch bump).
+            self.ov_gen.set(self.ov_gen.get().wrapping_add(1));
             self.snap.borrow().bump_epoch();
             self.hms.borrow_mut().clear();
         }
@@ -3878,7 +3883,7 @@ mod s1_batch_parity {
             // fresh ChunkLevel per feature (the old decoRunFeature shape)
             let ov_names: std::cell::RefCell<crate::features_snap::LocalNames> = Default::default();
             let level = crate::features_snap::ChunkLevel::new(
-                mock, &scope.ov, &scope.ov_cols, &scope.snap,
+                mock, &scope.ov, &scope.ov_cols, &scope.ov_gen, &scope.snap,
                 &loader, &hml, &[], &state.states, std::sync::Arc::new(Vec::new()), &ov_names, 0, &stf,
                 true, // the mock loader serves a static world (frozen)
             &biof_memo_local, None);
@@ -3914,7 +3919,7 @@ mod s1_batch_parity {
         > = Default::default();
         let ov_names: std::cell::RefCell<crate::features_snap::LocalNames> = Default::default();
         let level = crate::features_snap::ChunkLevel::new(
-            mock, &scope.ov, &scope.ov_cols, &scope.snap,
+            mock, &scope.ov, &scope.ov_cols, &scope.ov_gen, &scope.snap,
             &loader, &hml, &[], &state.states, std::sync::Arc::new(Vec::new()), &ov_names, 0, &stf,
             true, // the mock loader serves a static world (frozen)
             &biof_memo_local, None);

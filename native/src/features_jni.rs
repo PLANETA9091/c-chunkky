@@ -1523,6 +1523,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
     let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
     let ov_cols: &std::cell::RefCell<crate::features_snap::OvColsStore> =
         &d.chunk_ov_cols;
+    let ov_gen: &std::cell::Cell<u64> = &d.chunk_ov_gen;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
         crate::features_snap::CoordMap<
@@ -1630,6 +1631,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         level_ref,
         ov,
         ov_cols,
+        ov_gen,
         snap,
         &loader,
         &hm_loader,
@@ -1865,6 +1867,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
     let ov_cols: &std::cell::RefCell<crate::features_snap::OvColsStore> =
         &d.chunk_ov_cols;
+    let ov_gen: &std::cell::Cell<u64> = &d.chunk_ov_gen;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
         crate::features_snap::CoordMap<
@@ -1970,6 +1973,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         level_ref,
         ov,
         ov_cols,
+        ov_gen,
         snap,
         &loader,
         &hm_loader,
@@ -2230,6 +2234,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoChunkB
         d.chunk_ov.borrow_mut().clear();
         d.chunk_ov_names.borrow_mut().clear();
         d.chunk_ov_cols.borrow_mut().clear();
+        d.chunk_ov_gen.set(d.chunk_ov_gen.get().wrapping_add(1));
         d.chunk_snap.borrow_mut().reset(cx, cz, min_sec_y);
         d.chunk_hms.borrow_mut().clear();
         d.chunk_zoom_seed.set(zoom_seed);
@@ -2329,6 +2334,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
     d.chunk_ov.borrow_mut().clear();
     d.chunk_ov_names.borrow_mut().clear();
     d.chunk_ov_cols.borrow_mut().clear();
+    d.chunk_ov_gen.set(d.chunk_ov_gen.get().wrapping_add(1));
     d.chunk_snap.borrow().bump_epoch();
     d.chunk_hms.borrow_mut().clear();
     let Some(level) = JniLevel::new(env, bridge, &d.uid_names, origin_y, max_y) else {
@@ -2337,6 +2343,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
     let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
     let ov_cols: &std::cell::RefCell<crate::features_snap::OvColsStore> =
         &d.chunk_ov_cols;
+    let ov_gen: &std::cell::Cell<u64> = &d.chunk_ov_gen;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
         crate::features_snap::CoordMap<
@@ -2386,6 +2393,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         level_ref,
         ov,
         ov_cols,
+        ov_gen,
         snap,
         &loader,
         &hm_loader,
@@ -2522,10 +2530,18 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoOpsDro
             {
                 let mut ov = d.chunk_ov.borrow_mut();
                 let mut cols = d.chunk_ov_cols.borrow_mut();
+                let mut dropped = 0u64;
                 for k in 0..count as usize {
                     let (x, y, z) = (slice[k * 3], slice[k * 3 + 1], slice[k * 3 + 2]);
-                    ov.remove(&(x, y, z));
+                    if ov.remove(&(x, y, z)).is_some() {
+                        dropped += 1;
+                    }
                     cols.drop_y(x, z, y);
+                }
+                // cont-229: overlay content mutated — invalidate the decode
+                // slot generation (rare path, one store per call).
+                if dropped > 0 {
+                    d.chunk_ov_gen.set(d.chunk_ov_gen.get().wrapping_add(dropped));
                 }
             }
             // revert the WG heightmap raise the dropped write may have caused
@@ -2617,6 +2633,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoDelega
         d.chunk_ov.borrow_mut().clear();
         d.chunk_ov_names.borrow_mut().clear();
         d.chunk_ov_cols.borrow_mut().clear();
+        d.chunk_ov_gen.set(d.chunk_ov_gen.get().wrapping_add(1));
         d.chunk_snap.borrow().bump_epoch();
         d.chunk_hms.borrow_mut().clear();
         // cont-214c: the delegate wrote sections through the region directly —

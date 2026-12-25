@@ -1354,6 +1354,7 @@ impl BridgeDeco {
         let chunk_ov: RefCell<crate::features_snap::OvSid> = Default::default();
         let chunk_ov_names: RefCell<crate::features_snap::LocalNames> = Default::default();
         let chunk_ov_cols: RefCell<crate::features_snap::OvColsStore> = Default::default();
+        let chunk_ov_gen: std::cell::Cell<u64> = std::cell::Cell::new(0);
         let biof_memo_local: RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>> = Default::default();
         let chunk_snap = RefCell::new(crate::features_snap::SnapRegion::new(
             cx,
@@ -1450,6 +1451,7 @@ impl BridgeDeco {
             level_ref,
             &chunk_ov,
             &chunk_ov_cols,
+            &chunk_ov_gen,
             &chunk_snap,
             &loader,
             &hm_loader,

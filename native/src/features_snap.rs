@@ -1103,6 +1103,14 @@ fn ovcols_flat_on() -> bool {
     *ON.get_or_init(|| !std::env::var("CRUS_OVCOLS_FLAT").map_or(false, |v| v == "0"))
 }
 
+/// cont-229: state-pure last-decode slot kill-switch (CRUS_DECODE_CACHE=0
+/// keeps the same-block chain pass-through — the bisect tool).
+#[inline]
+fn decode_cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("CRUS_DECODE_CACHE").map_or(false, |v| v == "0"))
+}
+
 impl OvColsStore {
     pub fn new() -> Self {
         OvColsStore {
@@ -1412,6 +1420,22 @@ pub struct ChunkLevel<'a> {
     /// cont-228: OvColsStore = flat 64x64 slot grid + pooled y-vecs
     /// (default) or the legacy CoordMap lane (CRUS_OVCOLS_FLAT=0).
     ov_cols: &'a std::cell::RefCell<crate::features_snap::OvColsStore>,
+    /// cont-229: the ov CONTENT generation (DecoCtx.chunk_ov_gen — bumped on
+    /// every overlay mutation: writes, drops, delegate marks, ops-dropped).
+    /// The decode slot validates against it + the snap epoch: any mutator of
+    /// the three-lane chain answer bumps one of the two, so a validated slot
+    /// entry is provably current (the lesson-D replacement — the cont-227
+    /// verdict memo had NO mutator invalidation and broke on the moss-disk
+    /// class; here the verdict is recomputed per call, only the pure decode
+    /// is cached).
+    ov_gen: &'a std::cell::Cell<u64>,
+    /// cont-229: state-pure last-decode slot — (pos, epoch, ovgen, sid) of
+    /// the LAST ov-lane decode. Ov entries only: the sid -> name resolution
+    /// is immutable (the decoStates/local tables are frozen), so the cached
+    /// sid IS the decode; snap-lane answers are not cached (with_snap
+    /// dominates their cost and the palette idx alone saves nothing).
+    /// Kill-switch CRUS_DECODE_CACHE=0 keeps reads pass-through.
+    decode_slot: std::cell::Cell<Option<(i32, i32, i32, u64, u64, u16)>>,
     snap: &'a std::cell::RefCell<SnapRegion>,
     /// bridge fallback loader for missing sections
     loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
@@ -1587,6 +1611,7 @@ impl<'a> ChunkLevel<'a> {
         inner: &'a dyn DecoLevelExt,
         ov: &'a std::cell::RefCell<crate::features_snap::OvSid>,
         ov_cols: &'a std::cell::RefCell<crate::features_snap::OvColsStore>,
+        ov_gen: &'a std::cell::Cell<u64>,
         snap: &'a std::cell::RefCell<SnapRegion>,
         loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
         hm_loader: &'a dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
@@ -1607,7 +1632,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), hm_top_slot: std::cell::Cell::new(None), ov_cols_batch: std::cell::Cell::new(false), ov_cols_pending: std::cell::RefCell::new(Vec::new()), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
+        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, ov_gen, decode_slot: std::cell::Cell::new(None), snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), hm_top_slot: std::cell::Cell::new(None), ov_cols_batch: std::cell::Cell::new(false), ov_cols_pending: std::cell::RefCell::new(Vec::new()), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
     }
 
     /// cont-218: overlay sid -> the exact state string the old OvMap stored.
@@ -1702,6 +1727,7 @@ impl<'a> ChunkLevel<'a> {
     /// (safe direction), but keep it exact anyway — one linear retain.
     pub fn drop_overlay(&self, x: i32, y: i32, z: i32) {
         self.ov.borrow_mut().remove(&(x, y, z));
+        self.ov_gen.set(self.ov_gen.get().wrapping_add(1));
         self.ov_cols.borrow_mut().drop_y(x, z, y);
     }
 
@@ -2920,6 +2946,11 @@ impl DecoLevelExt for ChunkLevel<'_> {
             .borrow_mut()
             .insert((pos.x, pos.y, pos.z), stored)
             .is_none();
+        // cont-229: any overlay mutation (first write OR overwrite — SET
+        // semantics change the content either way) invalidates the decode
+        // slot generation. One relaxed Cell store on the emit path —
+        // lane-private, no atomic contention by construction.
+        self.ov_gen.set(self.ov_gen.get().wrapping_add(1));
         if first {
             // cont-227: inside the per-vein batch window the first-write goes
             // to the pending buffer (flushed in order at window close — the
@@ -3003,13 +3034,40 @@ impl DecoLevelExt for ChunkLevel<'_> {
     /// None = no overlay entry / unresolvable sid (the caller keeps walking
     /// the full() chain).
     fn read_overlay_block_eq(&self, pos: BlockPos, want: &str) -> Option<bool> {
-        self.ov
+        // cont-229: validated last-decode slot (ov-lane only — the sid ->
+        // name resolution is immutable, so the cached sid IS the decode).
+        // The verdict is recomputed against `want` per call (lesson D).
+        if decode_cache_on() {
+            if let Some((sx, sy, sz, se, sg, st)) = self.decode_slot.get() {
+                if (sx, sy, sz) == (pos.x, pos.y, pos.z)
+                    && se == self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed)
+                    && sg == self.ov_gen.get()
+                {
+                    if let Some(n) = self.ov_name(st) {
+                        return Some(crate::features_deco::state_block_name(&n) == want);
+                    }
+                }
+            }
+        }
+        let hit = self
+            .ov
             .borrow()
             .get(&(pos.x, pos.y, pos.z))
-            .and_then(|&st| {
-                self.ov_name(st)
-                    .map(|n| crate::features_deco::state_block_name(&n) == want)
-            })
+            .and_then(|&st| self.ov_name(st).map(|n| (st, crate::features_deco::state_block_name(&n) == want)));
+        if let Some((st, b)) = hit {
+            if decode_cache_on() {
+                self.decode_slot.set(Some((
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed),
+                    self.ov_gen.get(),
+                    st,
+                )));
+            }
+            return Some(b);
+        }
+        None
     }
     /// cont-225: borrow-only state_full for the same-block test — the exact
     /// three lanes of state_full in the same order (ov read-back, snap full
@@ -3018,8 +3076,37 @@ impl DecoLevelExt for ChunkLevel<'_> {
     /// `state_full -> "" -> full() -> None` arm (the JNI fallback returned
     /// an empty string = unknown state).
     fn state_full_block_eq(&self, pos: BlockPos, want: &str) -> Option<bool> {
-        if let Some(&st) = self.ov.borrow().get(&(pos.x, pos.y, pos.z)) {
+        // cont-229: validated last-decode slot (ov-lane only). A validated
+        // entry proves ov[pos] is STILL that sid (every mutation bumps
+        // ov_gen; the snap epoch covers delegate/chunk events), so the
+        // ov-lane answer is exact without the map probe. The verdict is
+        // recomputed per call (lesson D — the cont-227 memo cached it and
+        // broke on the moss-disk class).
+        if decode_cache_on() {
+            if let Some((sx, sy, sz, se, sg, st)) = self.decode_slot.get() {
+                if (sx, sy, sz) == (pos.x, pos.y, pos.z)
+                    && se == self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed)
+                    && sg == self.ov_gen.get()
+                {
+                    if let Some(n) = self.ov_name(st) {
+                        return Some(crate::features_deco::state_block_name(&n) == want);
+                    }
+                }
+            }
+        }
+        let ov_hit = self.ov.borrow().get(&(pos.x, pos.y, pos.z)).copied();
+        if let Some(st) = ov_hit {
             if let Some(full) = self.ov_name(st) {
+                if decode_cache_on() {
+                    self.decode_slot.set(Some((
+                        pos.x,
+                        pos.y,
+                        pos.z,
+                        self.snap.borrow().epoch.load(std::sync::atomic::Ordering::Relaxed),
+                        self.ov_gen.get(),
+                        st,
+                    )));
+                }
                 return Some(crate::features_deco::state_block_name(&full) == want);
             }
         }
