@@ -2437,6 +2437,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
             uid_index: &d.state.uid_index,
             sid_table: &d.state.sid_table,
             uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None),
             ore_plan_slot: std::cell::RefCell::new(None),
             };
         let mut ops: Vec<crate::features_place::DecoOp> = Vec::new();

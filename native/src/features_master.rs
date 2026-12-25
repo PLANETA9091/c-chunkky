@@ -137,6 +137,7 @@ pub fn build_deco_ctx_src(
     assets: &crate::worldgen::Assets,
     src: &crate::biomes::BiomeSourceData,
 ) -> Option<DecoCtx> {
+    crate::ffi::DECO_REG_BUILD_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut biome_features: HashMap<String, Vec<Vec<String>>> = HashMap::new();
     for name in &src.biome_names {
         let Some((ns, file)) = name.split_once(':') else {
@@ -595,6 +596,7 @@ pub fn run_feature_staged_into(
         uid_index: &state.uid_index,
         sid_table: &state.sid_table,
         uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None),
         ore_plan_slot: std::cell::RefCell::new(None),
         };
     place_placed(&ctx, name, &mut rng, origin, scratch, 0);

@@ -813,6 +813,27 @@ pub fn jni_prof_snapshot() -> String {
         crate::pack::PACK_CHUNKS.load(Relaxed),
         crate::pack::PACK_NS.load(Relaxed) as f64 / crate::pack::PACK_CHUNKS.load(Relaxed).max(1) as f64 / 1e6,
         crate::pack::PACK_FAIL.load(Relaxed),
+    ) + &format!(
+        // cont-230 diag: ctx/stack build counters (cumulative since boot).
+        // The measured window must show ZERO excess over the boot baseline
+        // (overworld packs path boots 9 ctxs: 4 fill + heights + 4 deco);
+        // any in-window bump = lazy per-window re-init, the ~46ms asset
+        // decode the SIGPROF window histogram prices.
+        " ctxb[new={} assets={} v263={} degreg={} bridge={} terrinto={}]",
+        crate::ffi::CTX_NEW_N.load(Relaxed),
+        crate::ffi::CTX_NEW_ASSETS_N.load(Relaxed),
+        crate::ffi::V263_BUILD_N.load(Relaxed),
+        crate::ffi::DECO_REG_BUILD_N.load(Relaxed),
+        crate::ffi::BRIDGE_STATE_N.load(Relaxed),
+        crate::ffi::TERR_INTO_N.load(Relaxed),
+    ) + &format!(
+        " ctxb_since[new={} assets={} v263={} degreg={} bridge={} terrinto={}]",
+        crate::prof::ctxb_since_arm(0),
+        crate::prof::ctxb_since_arm(1),
+        crate::prof::ctxb_since_arm(2),
+        crate::prof::ctxb_since_arm(3),
+        crate::prof::ctxb_since_arm(4),
+        crate::prof::ctxb_since_arm(5),
     )
 }
 

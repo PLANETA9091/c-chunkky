@@ -2815,6 +2815,53 @@ impl<'a, 'b> VegRunner<'a, 'b> {
         self.ctx.level.is_air(p)
     }
 
+    /// cont-230: prefetch the column's air verdicts for the patch walk —
+    /// runner ov_air mirror first (per-cell CoordMap probe, cheap), then the
+    /// level's is_air span (DecoLevelExt::is_air_span — section-batched on
+    /// ChunkLevel, verbatim per-cell default elsewhere). The walk's tested
+    /// cells always sit in [pos.y - vertical_range, pos.y + vertical_range]
+    /// (two ≤vertical_range steps in opposite directions from pos.y), so one
+    /// 33-slot prefetch covers every verdict the loops consume. Writes stay
+    /// live: the prefetch runs AFTER the earlier columns' place_ground emits
+    /// and BEFORE this column's walk (no writes in between — the walk never
+    /// writes; place_ground runs after it). Verdicts bit-identical to the
+    /// per-cell chain. Kill-switch CRUS_PATCH_SPAN=0 = None (verbatim walk).
+    fn prefetch_air_span(
+        &self,
+        x: i32,
+        z: i32,
+        y0: i32,
+        y1: i32,
+    ) -> Option<[Option<bool>; 33]> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| {
+            !std::env::var("CRUS_PATCH_SPAN").map_or(false, |v| v == "0")
+        });
+        if !on || y1 < y0 || y1 - y0 >= 33 {
+            return None;
+        }
+        let n = (y1 - y0 + 1) as usize;
+        let mut ys = [0i32; 33];
+        for (i, y) in (y0..=y1).enumerate() {
+            ys[i] = y;
+        }
+        let mut span: [Option<bool>; 33] = [None; 33];
+        self.ctx.level.is_air_span(x, z, &ys[..n], &mut span[..n]);
+        let mut out: [Option<bool>; 33] = [None; 33];
+        {
+            let ov_air = self.ov_air.borrow();
+            for i in 0..n {
+                let y = y0 + i as i32;
+                out[i] = match ov_air.get(&(x, y, z)) {
+                    Some(&a) => Some(a),
+                    None => span[i],
+                };
+            }
+        }
+        Some(out)
+    }
+
+
     fn place_ground_patch(
         &mut self,
         cfg: &VegetationPatchCfg,
@@ -2853,8 +2900,40 @@ impl<'a, 'b> VegRunner<'a, 'b> {
                     let walk_on = *WALK_ON.get_or_init(|| {
                         !std::env::var("CRUS_PATCH_WALK").map_or(false, |v| v == "0")
                     });
+                    // cont-230 SPAN: prefetch the ±vertical_range verdicts for
+                    // this column once (runner ov_air mirror + level is_air_span);
+                    // the walk loops then read the array. Every cell the loops
+                    // test sits in [pos.y - vr, pos.y + vr] (two opposite
+                    // ≤vr walks from pos.y), and nothing writes between the
+                    // prefetch and this column's place_ground, so the array
+                    // verdicts ARE the per-cell chain's verdicts.
+                    static SPAN_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    let span_on = walk_on
+                        && *SPAN_ON.get_or_init(|| {
+                            !std::env::var("CRUS_PATCH_SPAN").map_or(false, |v| v == "0")
+                        })
+                        && cfg.vertical_range >= 0
+                        && cfg.vertical_range <= 16;
+                    let span = if span_on {
+                        self.prefetch_air_span(
+                            mp.x,
+                            mp.z,
+                            pos.y - cfg.vertical_range,
+                            pos.y + cfg.vertical_range,
+                        )
+                    } else {
+                        None
+                    };
+                    let air_at = |y: i32| -> Option<bool> {
+                        match span.as_ref() {
+                            Some(s) if y >= pos.y - cfg.vertical_range && y <= pos.y + cfg.vertical_range => {
+                                s[(y - (pos.y - cfg.vertical_range)) as usize]
+                            }
+                            _ => None,
+                        }
+                    };
                     let mut cur_air: Option<bool> = if walk_on {
-                        Some(self.is_air(mp))
+                        air_at(mp.y).or_else(|| Some(self.is_air(mp)))
                     } else {
                         None
                     };
@@ -2864,7 +2943,7 @@ impl<'a, 'b> VegRunner<'a, 'b> {
                         mp.y += dir_y;
                         steps += 1;
                         if walk_on {
-                            cur_air = Some(self.is_air(mp));
+                            cur_air = air_at(mp.y).or_else(|| Some(self.is_air(mp)));
                         }
                     }
                     // walk while NOT air (loop1's exit verdict carried)
@@ -2873,7 +2952,7 @@ impl<'a, 'b> VegRunner<'a, 'b> {
                         mp.y += opp_y;
                         steps += 1;
                         if walk_on {
-                            cur_air = Some(self.is_air(mp));
+                            cur_air = air_at(mp.y).or_else(|| Some(self.is_air(mp)));
                         }
                     }
                     let mp1 = BlockPos::new(mp.x, mp.y + dir_y, mp.z);

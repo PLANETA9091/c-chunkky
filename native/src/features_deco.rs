@@ -648,6 +648,19 @@ pub trait DecoLevelExt: DecoLevel {
     fn ov_cols_batch_end(&self) {
         let _ = self;
     }
+    /// cont-230: column air-span batch — out[i] = the is_air verdict for
+    /// (x, ys[i], z). The DEFAULT reproduces the per-cell is_air chain
+    /// verbatim (bit-identical on every level impl); ChunkLevel overrides
+    /// with the section-batched snapshot read (ONE section resolution per
+    /// distinct sec_y instead of one per cell — the patch walk queries are
+    /// vertical, so consecutive steps resolve the same section). State-pure:
+    /// only the immutable decode fan-out is batched; the ov probes stay
+    /// per-cell (ov mutates between patch columns — writes must stay live).
+    fn is_air_span(&self, x: i32, z: i32, ys: &[i32], out: &mut [Option<bool>]) {
+        for (i, &y) in ys.iter().enumerate() {
+            out[i] = Some(self.is_air(BlockPos::new(x, y, z)));
+        }
+    }
     /// solidity of a block NAME (no position): used by OverlayLevel to answer
     /// is_solid for states written earlier in the same feature run (vanilla
     /// reads its own writes; our ops flush after the feature).

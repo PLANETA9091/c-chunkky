@@ -61,6 +61,9 @@ pub struct PlaceCtx<'a> {
     /// cross-ctx aliasing class is impossible by construction.
     /// Kill-switch CRUS_UID_SLOT=0.
     pub uid_slot: std::cell::Cell<Option<UidSlotEntry>>,
+    /// cont-230: per-CTX 1-slot sid memo (content-verified, frozen-vocabulary
+    /// decode — see SidSlotEntry). Kill-switch CRUS_SID_SLOT=0.
+    pub sid_slot: std::cell::Cell<Option<SidSlotEntry>>,
     /// cont-226: per-CTX 1-slot OrePlan memo keyed by the (ptr,len) of the
     /// ore targets slice. place_ore built the plan per vein (~280/ch, 4
     /// small allocs each); the slice is a BORROW of the frozen registry that
@@ -90,6 +93,31 @@ pub struct UidSlotEntry {
 pub fn uid_slot_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("CRUS_UID_SLOT").map_or(true, |v| v != "0"))
+}
+
+/// cont-230: per-CTX 1-slot sid memo — content-verified (bytes, len) ->
+/// Option<u16> over the FROZEN sid vocabulary (DecoState.sid_table is
+/// built once per ctx from the decoStates handshake; state_index is the
+/// frozen per-ctx HashMap). sid_of is a PURE function of the state string
+/// against frozen tables — the decode-cache lesson-D shape (cache the
+/// immutable decode, never a world verdict). The slot short-circuits the
+/// FxHash probe on hit and — for states outside the table — the SipHash
+/// state_index fallback (the window histogram's remaining sip cluster).
+/// Both Some and None verdicts are cached (None is equally immutable).
+/// Strings over the cap never slot (fall through verbatim).
+/// Kill-switch CRUS_SID_SLOT=0.
+pub const SID_SLOT_MAX: usize = 48;
+#[derive(Clone, Copy)]
+pub struct SidSlotEntry {
+    pub b: [u8; SID_SLOT_MAX],
+    pub len: u8,
+    pub sid: u16,
+    pub has: bool,
+}
+
+pub fn sid_slot_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CRUS_SID_SLOT").map_or(true, |v| v != "0"))
 }
 
 pub fn ore_plan_memo_on() -> bool {
@@ -132,6 +160,33 @@ impl<'a> PlaceCtx<'a> {
     /// for those (LocalNames, senior-bit marker).
     #[inline]
     fn sid_of(&self, state: &str) -> Option<u16> {
+        // cont-230: 1-slot content-verified memo over the frozen vocabulary
+        // (lesson-D decode cache; both Some and None verdicts are immutable).
+        if sid_slot_on() && state.len() <= SID_SLOT_MAX {
+            let b = state.as_bytes();
+            if let Some(e) = self.sid_slot.get() {
+                if e.len as usize == b.len() && e.b[..b.len()] == *b {
+                    return if e.has { Some(e.sid) } else { None };
+                }
+            }
+            let r = self
+                .sid_table
+                .get(state)
+                .or_else(|| self.state_index.get(state).copied());
+            let (has, sid) = match r {
+                Some(s) => (true, s),
+                None => (false, 0),
+            };
+            let mut e = SidSlotEntry {
+                b: [0u8; SID_SLOT_MAX],
+                len: b.len() as u8,
+                sid,
+                has,
+            };
+            e.b[..b.len()].copy_from_slice(b);
+            self.sid_slot.set(Some(e));
+            return r;
+        }
         self.sid_table
             .get(state)
             .or_else(|| self.state_index.get(state).copied())
@@ -4928,7 +4983,8 @@ mod tests {
         let placed = r#"{"feature":"test:cfg","placement":[{"type":"minecraft:count","count":3},{"type":"minecraft:in_square"}]}"#;
         let reg = build_reg(cfg, placed);
         let level = Mock { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 16, center_z: -16, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 16, center_z: -16, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(777, 16, -16);
         rng.set_feature_seed(deco, 0, 5);
@@ -4976,7 +5032,8 @@ mod tests {
         let placed = r#"{"feature":"test:cfg","placement":[]}"#;
         let reg = build_reg(cfg, placed);
         let level = No { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(1, 0, 0);
         rng.set_feature_seed(deco, 0, 0);
@@ -5000,7 +5057,8 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Mock { h: 64 };
         // center (0,0): writable rel = [-16..31]. x=32 is one PAST the edge.
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         rng.set_seed(4242);
         let mut ops = Vec::new();
@@ -5047,7 +5105,8 @@ mod tests {
         ];
         let reg = decode_registry(cfgs.into_iter(), pls.into_iter());
         let level = Mock { h: 64 };
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut counts = [0usize; 2];
         for s in 0..500 {
             let mut rng = WorldgenRandom::new();
@@ -5106,7 +5165,8 @@ mod tests {
         let mut uids: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         uids.insert("test:pf".to_string(), 42);
         let level = UidProbe(std::sync::Mutex::new(Vec::new()));
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &uids, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &uids, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(7, 0, 0);
         rng.set_feature_seed(deco, 0, 9);
@@ -5160,7 +5220,8 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(555, 0, 0);
         rng.set_feature_seed(deco, 3, 10);
@@ -5189,7 +5250,8 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 100, center_z: -100, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 100, center_z: -100, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(31, 100, -100);
         rng.set_feature_seed(deco, 0, 10);
@@ -5216,7 +5278,8 @@ mod tests {
         let reg = build_reg(cfg, placed);
         let level = Air;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(9, 0, 0);
         rng.set_feature_seed(deco, 1, 10);
@@ -5264,7 +5327,8 @@ mod tests {
             fn is_outside_build_height(&self, _: i32) -> bool { false }
         }
         let level = Stone;
-        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &level, center_x: 0, center_z: 0, state_index: &EMPTY_IDX, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(4, 0, 0);
         rng.set_feature_seed(deco, 0, 6);
@@ -5335,7 +5399,8 @@ mod tests {
         sidx.insert("minecraft:sandstone".to_string(), 1);
         let level = AirBelow;
         let overlay = crate::features_deco::OverlayLevel::new(&level);
-        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &sidx, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
+        let ctx = PlaceCtx { reg: &reg, level: &overlay, center_x: 0, center_z: 0, state_index: &sidx, uid_index: &EMPTY_U32, sid_table: &crate::features_place_ffi::EMPTY_SID, uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None), ore_plan_slot: std::cell::RefCell::new(None) };
         let mut rng = WorldgenRandom::new();
         let deco = rng.set_decoration_seed(8, 0, 0);
         rng.set_feature_seed(deco, 0, 6);
@@ -5659,6 +5724,7 @@ mod tests {
             uid_index: &EMPTY_U32,
             sid_table: &crate::features_place_ffi::EMPTY_SID,
             uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None),
             ore_plan_slot: std::cell::RefCell::new(None),
         };
         let targets = h7_iron_targets();
@@ -5814,6 +5880,7 @@ mod tests {
             uid_index: &EMPTY_U32,
             sid_table: &crate::features_place_ffi::EMPTY_SID,
             uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None),
             ore_plan_slot: std::cell::RefCell::new(None),
         };
         let mut ops: Vec<DecoOp> = Vec::new();

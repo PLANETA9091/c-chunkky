@@ -62,6 +62,40 @@ static FLUSHED: AtomicUsize = AtomicUsize::new(0);
 /// set by scope_reset() — the resolve script keys on the file marker.
 static MARKED: AtomicU64 = AtomicU64::new(0);
 
+/// cont-230 diag: ctx/stack build counters snapshotted at the window ARM
+/// (scope_reset fires from SyncGen burst-add on every burst arm — the LAST
+/// arm of a leg is the measured window; the warmup arm re-snapshots and is
+/// then superseded). jni_prof_snapshot prints the since-arm delta: the
+/// measured window must show ZERO ctx/stack builds — any bump prices the
+/// lazy per-window re-init the SIGPROF histogram catches (~46ms of asset
+/// decode). u64::MAX = no mark yet → print 0.
+pub static CTXB_ARM: [AtomicU64; 6] = [
+    AtomicU64::new(u64::MAX),
+    AtomicU64::new(u64::MAX),
+    AtomicU64::new(u64::MAX),
+    AtomicU64::new(u64::MAX),
+    AtomicU64::new(u64::MAX),
+    AtomicU64::new(u64::MAX),
+];
+
+/// since-arm delta for ctxb counter `idx` (0 when the window never armed —
+/// keeps the goldens' stats line stable).
+pub fn ctxb_since_arm(idx: usize) -> u64 {
+    let at = CTXB_ARM[idx].load(Ordering::Relaxed);
+    if at == u64::MAX {
+        return 0;
+    }
+    let now = match idx {
+        0 => crate::ffi::CTX_NEW_N.load(Ordering::Relaxed),
+        1 => crate::ffi::CTX_NEW_ASSETS_N.load(Ordering::Relaxed),
+        2 => crate::ffi::V263_BUILD_N.load(Ordering::Relaxed),
+        3 => crate::ffi::DECO_REG_BUILD_N.load(Ordering::Relaxed),
+        4 => crate::ffi::BRIDGE_STATE_N.load(Ordering::Relaxed),
+        _ => crate::ffi::TERR_INTO_N.load(Ordering::Relaxed),
+    };
+    now.saturating_sub(at)
+}
+
 const SIGPROF: i32 = 27;
 const ITIMER_PROF: i32 = 2;
 const SA_SIGINFO: i32 = 0x4;
@@ -224,6 +258,19 @@ pub fn maybe_flush(why: &str) {
 pub fn scope_reset() {
     if INSTALLED.load(Ordering::Relaxed) == 0 {
         return;
+    }
+    // cont-230: snapshot the ctx/stack build counters at the ARM — the
+    // since-arm deltas (jni_prof ctxb_since[...]) price the measured window.
+    let arm = [
+        crate::ffi::CTX_NEW_N.load(Ordering::Relaxed),
+        crate::ffi::CTX_NEW_ASSETS_N.load(Ordering::Relaxed),
+        crate::ffi::V263_BUILD_N.load(Ordering::Relaxed),
+        crate::ffi::DECO_REG_BUILD_N.load(Ordering::Relaxed),
+        crate::ffi::BRIDGE_STATE_N.load(Ordering::Relaxed),
+        crate::ffi::TERR_INTO_N.load(Ordering::Relaxed),
+    ];
+    for (i, v) in arm.iter().enumerate() {
+        CTXB_ARM[i].store(*v, Ordering::Relaxed);
     }
     // flush whatever was sampled so far — the FIRST flush also writes the
     // so_range header + maps snapshot the resolver needs;

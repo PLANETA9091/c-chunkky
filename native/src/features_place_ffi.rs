@@ -494,6 +494,7 @@ pub fn run_feature(
         uid_index: &state.uid_index,
         sid_table: &state.sid_table,
         uid_slot: std::cell::Cell::new(None),
+            sid_slot: std::cell::Cell::new(None),
         ore_plan_slot: std::cell::RefCell::new(None),
         };
     let mut ops: Vec<DecoOp> = Vec::new();

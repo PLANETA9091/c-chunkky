@@ -2152,7 +2152,7 @@ impl<'a> ChunkLevel<'a> {
         x: i32,
         y: i32,
         z: i32,
-        f: impl Fn(&SnapSection, usize) -> Option<T>,
+        mut f: impl FnMut(&SnapSection, usize) -> Option<T>,
     ) -> Option<T> {
         self.with_snap_idx(x, y, z, |sec, idx| {
             let v = unpack(&sec.bits, &sec.raw, idx)? as usize;
@@ -2171,7 +2171,7 @@ impl<'a> ChunkLevel<'a> {
         x: i32,
         y: i32,
         z: i32,
-        f: impl Fn(&SnapSection, usize) -> Option<T>,
+        mut f: impl FnMut(&SnapSection, usize) -> Option<T>,
     ) -> Option<T> {
         if self.no_snap {
             return None;
@@ -2340,21 +2340,44 @@ pub fn tag_registry_is(
     // per-call retry semantics (nothing cached), and a fetch-success
     // verdict is served from the REG entry we just inserted on the next
     // call — no store needed there.
+    // cont-230: the 1-name-per-tag slot THRAISHED on alternating names —
+    // the ore candidate path tests the replaceable tag for stone and
+    // deepslate INTERLEAVED (every candidate = slot miss = RwLock read +
+    // SipHash(tag) + SipHash(name); the window histogram priced the sip
+    // cluster at ~4%). Per-tag multi-entry slots (cap 8, FIFO replace)
+    // serve the alternating pair with memcmps. Same invariant as cont-225:
+    // a REG-hit verdict for (tag, name) is immutable once the member set
+    // exists (entries or_insert-once, never replaced/removed — frozen
+    // after seal), so multi-slot replay is bit-identical. Kill-switch
+    // CRUS_TAG_SLOTS=0 restores the 1-name slot verbatim.
+    fn tag_slot_cap() -> usize {
+        static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *CAP.get_or_init(|| {
+            if std::env::var("CRUS_TAG_SLOTS").map_or(false, |v| v == "0") {
+                1
+            } else {
+                8
+            }
+        })
+    }
     struct TagSlot {
         tag: Vec<u8>,
-        name: Vec<u8>,
-        v: bool,
+        names: Vec<Vec<u8>>,
+        vs: Vec<bool>,
     }
     thread_local! {
         static TAGSLOTS: std::cell::RefCell<Vec<TagSlot>> = const { std::cell::RefCell::new(Vec::new()) };
     }
+    let cap = tag_slot_cap();
     let tagb = tag.as_bytes();
     let nameb = short.as_bytes();
     if let Some(v) = TAGSLOTS.with(|m| {
-        m.borrow()
-            .iter()
-            .find(|s| s.tag == tagb && s.name == nameb)
-            .map(|s| s.v)
+        m.borrow().iter().find(|s| s.tag == tagb).and_then(|s| {
+            s.names
+                .iter()
+                .position(|n| n == nameb)
+                .map(|i| s.vs[i])
+        })
     }) {
         return Some(v);
     }
@@ -2366,13 +2389,22 @@ pub fn tag_registry_is(
             let mut v = m.borrow_mut();
             match v.iter_mut().find(|s| s.tag == tagb) {
                 Some(s) => {
-                    if s.name != nameb {
-                        s.name.clear();
-                        s.name.extend_from_slice(nameb);
-                        s.v = hit;
+                    if !s.names.iter().any(|n| n == nameb) {
+                        if s.names.len() >= cap {
+                            s.names.remove(0);
+                            s.vs.remove(0);
+                        }
+                        s.names.push(nameb.to_vec());
+                        s.vs.push(hit);
                     }
                 }
-                None => v.push(TagSlot { tag: tagb.to_vec(), name: nameb.to_vec(), v: hit }),
+                None => {
+                    v.push(TagSlot {
+                        tag: tagb.to_vec(),
+                        names: vec![nameb.to_vec()],
+                        vs: vec![hit],
+                    });
+                }
             }
         });
         return Some(hit);
@@ -2740,6 +2772,100 @@ impl crate::features_deco::EnvColScan for ChunkLevel<'_> {
     }
 
 impl DecoLevelExt for ChunkLevel<'_> {
+    /// cont-230: column air-span batch (the patch walk hot path). Per-cell
+    /// chain reproduced exactly: ov probe (final verdict when hit — writes
+    /// from earlier patch columns are live) -> snapshot flag (ONE
+    /// with_snap_idx resolution per distinct sec_y of the span; the cont-215
+    /// uniform/air-none fast paths and the cont-201 flag array are the same
+    /// per-section reads the per-cell path does) -> inner fallback per
+    /// unresolvable cell. The span always fills out[i] = Some(verdict).
+    fn is_air_span(&self, x: i32, z: i32, ys: &[i32], out: &mut [Option<bool>]) {
+        if ys.len() > 64 {
+            // oversized span: keep the verbatim per-cell chain
+            for (i, &y) in ys.iter().enumerate() {
+                out[i] = Some(self.is_air(BlockPos::new(x, y, z)));
+            }
+            return;
+        }
+        // 1) ov probes: one borrow, per-cell FxHash probe (same as the
+        //    per-cell chain; the empty-overlay fast path rides along).
+        let mut ov_hit: [Option<bool>; 64] = [None; 64];
+        let ov_verdicts: bool;
+        {
+            let ov = self.ov.borrow();
+            ov_verdicts = !ov.is_empty();
+            if ov_verdicts {
+                for (i, &y) in ys.iter().enumerate() {
+                    if let Some(&st) = ov.get(&(x, y, z)) {
+                        if let Some(full) = self.ov_name(st) {
+                            let name = crate::features_deco::state_block_name(&full);
+                            ov_hit[i] = Some(
+                                name == "minecraft:air"
+                                    || name == "minecraft:cave_air"
+                                    || name == "minecraft:void_air",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // 2) snapshot side: group ys by sec_y (the span is vertical — 1-4
+        //    distinct sections), ONE resolution per group.
+        let mut groups: [(i32, usize); 8] = [(i32::MAX, usize::MAX); 8];
+        let mut ng = 0usize;
+        for (i, &y) in ys.iter().enumerate() {
+            let sy = y >> 4;
+            match groups[..ng].iter().position(|&(g, _)| g == sy) {
+                Some(gi) => groups[gi].1 = i, // representative stays the first
+                None => {
+                    if ng < 8 {
+                        groups[ng] = (sy, i);
+                        ng += 1;
+                    }
+                }
+            }
+        }
+        // per group: resolve the section once, fill every cell of the group
+        for &(sy, rep) in &groups[..ng] {
+            let y_rep = ys[rep];
+            let _ = self.with_snap_idx(x, y_rep, z, |sec, _idx| {
+                for (i, &y) in ys.iter().enumerate() {
+                    if (y >> 4) != sy {
+                        continue;
+                    }
+                    let idx =
+                        ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
+                    // exact snap_flag(IS_AIR) semantics per cell
+                    if sec.pal.len() == 1 {
+                        let w = (sec.pal[0].1 as u32) | 0xFFFF_0000;
+                        out[i] = Some((w as u16) & flags::IS_AIR != 0);
+                    } else if sec.air_none() {
+                        out[i] = Some(false);
+                    } else {
+                        let fl = sec
+                            .cell_flags
+                            .get_or_init(|| build_cell_flags(sec.bits, &sec.raw, &sec.pal));
+                        let w = fl[idx];
+                        if w >> 16 == 0 {
+                            out[i] = None; // invalid half: per-cell falls to inner
+                        } else {
+                            out[i] = Some((w as u16) & flags::IS_AIR != 0);
+                        }
+                    }
+                }
+                None::<bool>
+            });
+        }
+        // 3) per-cell final: ov verdict > snap verdict > inner fallback
+        for (i, &y) in ys.iter().enumerate() {
+            if let Some(v) = ov_hit[i] {
+                out[i] = Some(v);
+            } else if out[i].is_none() {
+                out[i] = Some(self.inner.is_air(BlockPos::new(x, y, z)));
+            }
+        }
+    }
+
     /// cont-184: exact O(1) ore-gate verdict via the per-fill height grid
     /// (see GateGrid). The grid is anchored at the FIRST gate's chunk
     /// (the vein origins of one fill all live in the owning chunk) and

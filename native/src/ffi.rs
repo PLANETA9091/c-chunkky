@@ -249,6 +249,19 @@ fn build_biome_state(
 pub(crate) static SESSIONS: Mutex<Option<HashMap<i64, Box<Ctx>>>> = Mutex::new(None);
 static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
 
+/// cont-230 diag: ctx/stack build counters. The build path is COLD (boot-time
+/// pools); the measured window must see ZERO excess over the boot baseline —
+/// any in-window bump is the smoking gun for lazy per-window re-init (the
+/// SIGPROF window histogram prices ~46ms of asset/stack decode inside the
+/// measured window; these counters name the exact ctor that pays it).
+/// Passive atomics on the build path only — zero cost on the batch path.
+pub static CTX_NEW_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static CTX_NEW_ASSETS_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static V263_BUILD_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DECO_REG_BUILD_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static BRIDGE_STATE_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TERR_INTO_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 // ---------------------------------------------------------------------------
 // cont-217 SHARDED sessions registry. The single global Mutex<Option<HashMap>>
 // serialized every JNI entry (fill / decoChunkBegin / decoRunBatch / fillBiomes
@@ -342,6 +355,7 @@ pub fn build_v263_stack(
     Option<std::sync::Arc<crate::biome263::BiomeState263>>,
     Option<crate::surface263::SurfaceState263>,
 )> {
+    V263_BUILD_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::panic::catch_unwind(|| {
         let g = crate::fill263::Gen263::new(seed, min_y, height, sea_level);
             // Native biome stage (stage B-263): the runtime-extracted 26.3
@@ -403,6 +417,7 @@ pub fn build_bridge_state(
     height: i32,
     sea_level: i32,
 ) -> Option<Gen263State> {
+    BRIDGE_STATE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (g, biomes, mut surface) = build_v263_stack(seed, min_y, height, sea_level)?;
     if let Some(s) = surface.as_mut() {
         let mut reg: Vec<String> = BASE_REGISTRY.iter().map(|x| x.to_string()).collect();
@@ -441,6 +456,7 @@ pub fn build_bridge_state(
 /// Create a generator context for (seed, minY, height, seaLevel). Returns the
 /// ctx id (non-zero) or 0 on failure.
 pub fn ctx_new(seed: i64, min_y: i32, height: i32, sea_level: i32) -> i64 {
+    CTX_NEW_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // 26.3-only directive: the overworld signature (minY -64 / height 384)
     // builds the bit-exact 26.3 engine (df263 + aquifer 26.3). Other
@@ -547,6 +563,7 @@ pub fn ctx_new_assets(
     sea_level: i32,
     assets: crate::worldgen::Assets,
 ) -> Result<i64, String> {
+    CTX_NEW_ASSETS_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // cont-192: the pack-exact router build (CRUS_PACK263) needs the merged
     // asset map AFTER the legacy parse moved it into the DEnv closure —
@@ -1105,6 +1122,7 @@ pub fn fill_terrain_into(
     cz: i32,
     out: &mut [u16; OUT_LEN],
 ) -> Vec<i64> {
+    TERR_INTO_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut marks: Vec<i64> = Vec::new();
     let beard: Vec<i32> = Vec::new();
     v263_fill_tail(
