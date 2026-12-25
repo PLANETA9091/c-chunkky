@@ -3065,6 +3065,19 @@ pub mod ore_prof {
         })
     }
 
+    /// cont-231: legacy always-count mode (CRUS_ORE_PROF=1) — restores the
+    /// cont-200 count attribution WITHOUT the OT clock (the production no-op
+    /// is the default: the non-diag CALLS bump was a contended RMW on the
+    /// verdict path with no consumer).
+    static LEGACY_PROF: OnceLock<bool> = OnceLock::new();
+    fn legacy_prof_on() -> bool {
+        *LEGACY_PROF.get_or_init(|| {
+            std::env::var("CRUS_ORE_PROF")
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false)
+        })
+    }
+
     /// cont-186: public diag-gate read for call sites that time a region
     /// only under the diag envs (biome_has_feature wall).
     #[inline]
@@ -3106,6 +3119,15 @@ pub mod ore_prof {
     /// Run `f` under the counter: exact call count per window (no clock on
     /// the hot path — see the module doc for why the time sampler died).
     /// Under CRUS_DECO_TAIL_DIAG the stage wall is accumulated too (cont-184).
+    ///
+    /// cont-231 PRODUCTION NO-OP: the non-diag path used to pay ONE contended
+    /// AtomicU64 RMW per call (S_CVERD + S_CELLN alone = ~8.6M RMW/window on
+    /// 2 workers on two adjacent cache lines — the cont-184 false-sharing
+    /// lesson again, now on the verdict path itself). When diag() is off the
+    /// counters have no consumer (drain() only feeds the offline bins and the
+    /// JNI ore-prof print, both diag/prof-gated), so the bump is dropped.
+    /// CRUS_ORE_PROF=1 restores the legacy always-count behavior for count
+    /// attribution WITHOUT the full OT clock.
     #[inline]
     pub fn measure<R>(slot: usize, f: impl FnOnce() -> R) -> R {
         if diag() {
@@ -3114,8 +3136,10 @@ pub mod ore_prof {
             TIMES[slot].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             CALLS[slot].fetch_add(1, Ordering::Relaxed);
             r
-        } else {
+        } else if legacy_prof_on() {
             CALLS[slot].fetch_add(1, Ordering::Relaxed);
+            f()
+        } else {
             f()
         }
     }
@@ -3314,6 +3338,25 @@ fn place_ore(
     let rowskip = *ROWSKIP.get_or_init(|| {
         !std::env::var("CRUS_ORE_ROWSKIP").map_or(false, |v| v == "0")
     });
+    // cont-231 BH-CLAMP: the per-cell build-height check is a dyn call per
+    // (ix,iy) cell that passed the dx²+dy² test (~10M/window: the check runs
+    // BEFORE the bitset, so it covers more cells than the candidate count).
+    // The predicate y < min_y || y >= max_y is pure arithmetic over the
+    // level's min/max constants (features_jni.rs runChunk args) — identical
+    // for every impl (each delegates to the same constants) — so intersecting
+    // the iy range with [min_y, max_y-1] once per vein skips EXACTLY the
+    // cells the per-cell check would `continue` (they never reach the bitset
+    // or the draw path). Kill-switch CRUS_ORE_BHCLAMP=0 = per-cell check
+    // verbatim.
+    static BHCLAMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let bhclamp = *BHCLAMP.get_or_init(|| {
+        !std::env::var("CRUS_ORE_BHCLAMP").map_or(false, |v| v == "0")
+    });
+    let (bh_lo, bh_hi) = if bhclamp {
+        (ctx.level.min_y(), ctx.level.max_y() - 1)
+    } else {
+        (i32::MIN, i32::MAX)
+    };
     let f: f32 = rng.next_f32() * std::f32::consts::PI;
     let size_f = size as f32;
     let f1: f32 = size_f / 8.0f32;
@@ -3544,6 +3587,15 @@ fn place_ore(
             } else {
                 (by_lo, by_hi)
             };
+            // cont-231 BH-CLAMP: range-level world intersection (see the
+            // static above) — exact for the candidate set by the monotone
+            // range argument; the per-cell check below is provably dead when
+            // the clamp is on.
+            let (iy_lo, iy_hi) = if bhclamp {
+                (iy_lo.max(bh_lo), iy_hi.min(bh_hi))
+            } else {
+                (iy_lo, iy_hi)
+            };
             for iy in iy_lo..=iy_hi {
                 let dy = (iy as f64 + 0.5 - py) / rad;
                 // cont-222: the exact dy test and the row-range share one dxy
@@ -3558,7 +3610,10 @@ fn place_ore(
                 // never reach the draw/bitset path, so hoisting it to the iy
                 // scope skips exactly the same candidate set, draw stream
                 // untouched).
-                if ctx.level.is_outside_build_height(iy) {
+                // cont-231: with BH-CLAMP on the range intersection already
+                // excluded every out-of-world cell — the per-cell dyn call is
+                // dead by construction (kept verbatim under the kill-switch).
+                if !bhclamp && ctx.level.is_outside_build_height(iy) {
                     continue;
                 }
                 // cont-200c ROW-RANGE SKIP: the vanilla dz test
