@@ -1,3 +1,31 @@
+## cont-231 (2026-12-25, sandbox #49 RECOVERY #49): ore-геометрия + вердикт-путь — KEPT микрорез; нативные кластеры на алгоритмическом полу; cont-232 = duty/scheduler surgery
+
+- RECOVERY #49 полный: рецикл снёс c-faster + JDK + paper.jar + gen8.aot +
+  cargo-registry (server263/tools/so-артефакты уцелели). re-clone 0361a29f;
+  JDK 25.0.5.1+2 (Adoptium); paper.jar 222 f649771a + patchonly; gen8.aot
+  re-record; relfast rebuild = so 8fd58932 БИТ-В-БИТ. НОВЫЙ УРОК:
+  **CARGO_INCREMENTAL=0 ломает relfast байт-точность** (инкрементальное
+  партиционирование меняет кодоген).
+- Инструмент ore231.rs: офлайн-атрибуция ore-стадий на канон-окне —
+  candidate-path 68% orebody, cverd 4.3M вызовов fast-hit 93%, ov-проба
+  4.6ns — вердикт-машина на полу; hash/probe/alloc кластеры prof230 в
+  основном std-пробы ov/мемо + контендед ore_prof счётчики (KEPT-1).
+- KEPT (1) ore_prof production no-op (CRUS_ORE_PROF=1 legacy): ~9M
+  контендед-атомик/окно сняты с вердикт-пути; офлайн −1.8% serial.
+  KEPT (2) place_ore BH-CLAMP (CRUS_ORE_BHCLAMP=0): per-cell dyn-чек
+  (~10M/окно) → пер-вейн-интерсекция iy с [min_y, max_y−1] — бит-точно.
+- Парити 5/5: 118/118, decoab 2c9a19c31e4506b5 + b3413b99, df263 432,
+  fill263 569ae81b байт-точно, region_diff treatment 2 (surface-флейк
+  3011,*) << полоса 12-70, noise 0. ABAB 4 пары: END cpu mean −36.8
+  (чистые пары −121.75), wall mean +0.014 — микрорез под шумовой полосой
+  ±100, класс cont-226.
+- Позиция: канон **so 0187bd4e + jar 82868770**, полоса дня c-ног
+  2.917-2.937s (4.56-4.60 ms/ch... WN=23 576-чанковое окно = 5.09-5.10
+  ms/ch wall; c1 2.917 = лучшая). END wall ~2769ms при cpu ~2006ms →
+  duty фазы ~36% — воздух ~1.0-1.2 ms/ch = единственный оставшийся
+  рычаг к 3.0. cont-232 = window-scope schedstat re-measure + scheduler
+  surgery дизайн (dispatch-гранулярность / moonrise pacing).
+
 ## cont-216 (2026-12-20, sandbox #38 продолжение): WT=2 ЛЕНДИРОВАН (пара+брекет, 5 ног) — 5.85 → **5.69-5.72 ms/ch** (−0.673, −10.5%); SNAP_POOL/PUMP=3 нейтральны на 3-м каноне; 3.0 закрыт повторно на WT=2 каноне
 
 - Директива «постарайся к 3мс очень сильно — архитектуры такие, чтобы физически
