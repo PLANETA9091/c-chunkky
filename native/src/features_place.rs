@@ -5529,7 +5529,7 @@ mod tests {
     /// Synthetic snapshot env: 3x3 region around chunk (0,0), y -64..320.
     struct H7Env {
         ov: std::cell::RefCell<crate::features_snap::OvSid>,
-        ov_cols: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
+        ov_cols: std::cell::RefCell<crate::features_snap::OvColsStore>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         uid: Vec<String>,
         states: Vec<String>,

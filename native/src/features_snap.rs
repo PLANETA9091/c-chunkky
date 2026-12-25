@@ -965,6 +965,210 @@ pub type OvMap = std::collections::HashMap<(i32, i32, i32), OvVal, std::hash::Bu
 ///    first-write column tracking — all bit-compatible with the old map.
 pub type OvSid = std::collections::HashMap<(i32, i32, i32), u16, std::hash::BuildHasherDefault<OvHasher>>;
 
+/// cont-228 (reconstructed from the deployed canon so 69e0e87e / jar
+/// 3988b889, lost with sandbox recycle #48): OvCols flat index + per-store
+/// y-vec pool. The legacy lane is a CoordMap<(i32, i32), Vec<i32>> per
+/// column; every first-write pays a hash+probe, and freeze v3 / clear pay a
+/// full-map walk. The flat lane answers the column probe from a 64x64 slot
+/// grid keyed (x & 63, z & 63):
+///   - the emit path gates writes to rel(-16..=31) = a 48-wide block window
+///     anchored at a chunk boundary; any 48-wide window is collision-free
+///     mod 64 (48 < 64), so (x&63, z&63) is injective over ALL writable
+///     columns — no anchor to hold, nothing to go stale;
+///   - drained column vecs land in a pool (clear() — capacity kept), so the
+///     warm column set of the next chunk reuses the previous chunk's vecs
+///     instead of malloc/free churn on the 1.1M-op window;
+///   - `touched` holds (slot, x, z) of non-empty columns in first-touch
+///     order — freeze v3 and clear walk that (slot bits alone cannot
+///     reconstruct absolute coords).
+/// Consumers are order-insensitive by construction (ov_window_has: exact
+/// per-column predicate; freeze v3: "the raise direction is
+/// order-insensitive for a single map"; drop_overlay: per-column retain),
+/// so the flat iteration order vs the legacy map order is semantically
+/// invisible. The legacy lane stays byte-identical — kill-switch
+/// CRUS_OVCOLS_FLAT=0 keeps every store op on the CoordMap path.
+pub struct OvColsFlat {
+    slots: Box<[Option<Vec<i32>>]>,
+    touched: Vec<(u16, i32, i32)>,
+    pool: Vec<Vec<i32>>,
+}
+
+#[inline]
+fn ovcols_slot(x: i32, z: i32) -> usize {
+    (((x & 63) as usize) << 6) | ((z & 63) as usize)
+}
+
+impl OvColsFlat {
+    fn new() -> Self {
+        OvColsFlat {
+            slots: std::iter::repeat(None)
+                .take(4096)
+                .collect::<Vec<Option<Vec<i32>>>>()
+                .into_boxed_slice(),
+            touched: Vec::new(),
+            pool: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, x: i32, z: i32, y: i32) {
+        let s = ovcols_slot(x, z);
+        if self.slots[s].is_none() {
+            let mut v = self.pool.pop().unwrap_or_default();
+            v.clear();
+            self.slots[s] = Some(v);
+            self.touched.push((s as u16, x, z));
+        }
+        if let Some(v) = self.slots[s].as_mut() {
+            v.push(y);
+        }
+    }
+
+    #[inline]
+    fn window_has(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
+        self.slots[ovcols_slot(x, z)]
+            .as_ref()
+            .map_or(false, |v| v.iter().any(|&y| y >= y0 && y <= y1))
+    }
+
+    /// drop one y from a column (the ops-dropped prune). The conservative
+    /// direction is safe either way: a stale y only makes the window probe
+    /// bail (kept exact here — one linear retain, the legacy lane's shape).
+    fn drop_y(&mut self, x: i32, z: i32, y: i32) {
+        let s = ovcols_slot(x, z);
+        let now_empty = if let Some(v) = self.slots[s].as_mut() {
+            v.retain(|&yy| yy != y);
+            v.is_empty()
+        } else {
+            false
+        };
+        if now_empty {
+            if let Some(v) = self.slots[s].take() {
+                self.pool.push(v);
+            }
+            if let Some(p) = self.touched.iter().position(|&(ts, _, _)| ts as usize == s) {
+                self.touched.swap_remove(p);
+            }
+        }
+    }
+
+    /// freeze v3 walk: every (x, z, y) overlay entry (first-touch order —
+    /// semantically invisible to the consumer).
+    fn for_each(&self, mut f: impl FnMut(i32, i32, i32)) {
+        for &(s, x, z) in &self.touched {
+            if let Some(v) = self.slots[s as usize].as_ref() {
+                for &y in v {
+                    f(x, z, y);
+                }
+            }
+        }
+    }
+
+    /// chunk/delegate boundary: drain every column into the pool (capacity
+    /// retained), reset the grid. No allocation on the warm path.
+    fn clear(&mut self) {
+        for &(s, _, _) in &self.touched {
+            if let Some(v) = self.slots[s as usize].take() {
+                self.pool.push(v);
+            }
+        }
+        // pool cap: keep at most the full grid — beyond that the vecs would
+        // be dead weight (a chunk cannot have more non-empty columns than
+        // the grid holds).
+        if self.pool.len() > 4096 {
+            self.pool.truncate(4096);
+        }
+        self.touched.clear();
+    }
+}
+
+/// cont-228: the ov_cols store — flat lane (default) or the legacy CoordMap
+/// lane (CRUS_OVCOLS_FLAT=0). Only the ACTIVE lane is touched; the other
+/// stays empty, so clear/drop/iterate are lane-local and the legacy path is
+/// byte-identical to the cont-227 canon.
+pub struct OvColsStore {
+    flat: OvColsFlat,
+    map: CoordMap<(i32, i32), Vec<i32>>,
+}
+
+impl Default for OvColsStore {
+    fn default() -> Self {
+        OvColsStore::new()
+    }
+}
+
+#[inline]
+fn ovcols_flat_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("CRUS_OVCOLS_FLAT").map_or(false, |v| v == "0"))
+}
+
+impl OvColsStore {
+    pub fn new() -> Self {
+        OvColsStore {
+            flat: OvColsFlat::new(),
+            map: Default::default(),
+        }
+    }
+
+    /// first-write column push (the entry().or_default().push(y) sequence).
+    #[inline]
+    pub fn push(&mut self, x: i32, z: i32, y: i32) {
+        if ovcols_flat_on() {
+            self.flat.push(x, z, y);
+        } else {
+            self.map.entry((x, z)).or_default().push(y);
+        }
+    }
+
+    /// the EnvScan window probe (per-column any()).
+    #[inline]
+    pub fn window_has(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
+        if ovcols_flat_on() {
+            self.flat.window_has(x, z, y0, y1)
+        } else {
+            self.map
+                .get(&(x, z))
+                .map_or(false, |ys| ys.iter().any(|&y| y >= y0 && y <= y1))
+        }
+    }
+
+    /// the ops-dropped per-column prune.
+    pub fn drop_y(&mut self, x: i32, z: i32, y: i32) {
+        if ovcols_flat_on() {
+            self.flat.drop_y(x, z, y);
+        } else if let Some(v) = self.map.get_mut(&(x, z)) {
+            v.retain(|&yy| yy != y);
+            if v.is_empty() {
+                self.map.remove(&(x, z));
+            }
+        }
+    }
+
+    /// freeze v3: walk every overlay column entry.
+    pub fn for_each(&self, mut f: impl FnMut(i32, i32, i32)) {
+        if ovcols_flat_on() {
+            self.flat.for_each(f);
+        } else {
+            for ((x, z), ys) in self.map.iter() {
+                for &y in ys {
+                    f(*x, *z, y);
+                }
+            }
+        }
+    }
+
+    /// chunk/delegate boundary clear (drains flat vecs to the pool; the
+    /// legacy lane's plain clear()).
+    pub fn clear(&mut self) {
+        if ovcols_flat_on() {
+            self.flat.clear();
+        } else {
+            self.map.clear();
+        }
+    }
+}
+
 /// cont-218: an overlay cell's resolved state string — Reg borrows the
 /// decoStates table ('a), Local clones the Arc out of the ctx-level
 /// unknown-state registry. Deref<str> keeps the read call sites unchanged.
@@ -1204,8 +1408,10 @@ pub struct ChunkLevel<'a> {
     ov_names: &'a std::cell::RefCell<LocalNames>,
     /// (x, z) -> ys of the chunk overlay entries in that column (the
     /// EnvScan column fastpath's window probe — maintained by write_overlay,
-    /// pruned by the ops-dropped removal, cleared with the overlay)
-    ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
+    /// pruned by the ops-dropped removal, cleared with the overlay).
+    /// cont-228: OvColsStore = flat 64x64 slot grid + pooled y-vecs
+    /// (default) or the legacy CoordMap lane (CRUS_OVCOLS_FLAT=0).
+    ov_cols: &'a std::cell::RefCell<crate::features_snap::OvColsStore>,
     snap: &'a std::cell::RefCell<SnapRegion>,
     /// bridge fallback loader for missing sections
     loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
@@ -1380,7 +1586,7 @@ impl<'a> ChunkLevel<'a> {
     pub fn new(
         inner: &'a dyn DecoLevelExt,
         ov: &'a std::cell::RefCell<crate::features_snap::OvSid>,
-        ov_cols: &'a std::cell::RefCell<CoordMap<(i32, i32), Vec<i32>>>,
+        ov_cols: &'a std::cell::RefCell<crate::features_snap::OvColsStore>,
         snap: &'a std::cell::RefCell<SnapRegion>,
         loader: &'a dyn Fn(i32, i32, i32) -> Option<std::sync::Arc<SnapSection>>,
         hm_loader: &'a dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
@@ -1496,13 +1702,7 @@ impl<'a> ChunkLevel<'a> {
     /// (safe direction), but keep it exact anyway — one linear retain.
     pub fn drop_overlay(&self, x: i32, y: i32, z: i32) {
         self.ov.borrow_mut().remove(&(x, y, z));
-        let mut cols = self.ov_cols.borrow_mut();
-        if let Some(v) = cols.get_mut(&(x, z)) {
-            v.retain(|&yy| yy != y);
-            if v.is_empty() {
-                cols.remove(&(x, z));
-            }
-        }
+        self.ov_cols.borrow_mut().drop_y(x, z, y);
     }
 
     /// WG heightmap snapshot for a region chunk (cached by the hm_loader's
@@ -2405,13 +2605,9 @@ impl DecoLevel for ChunkLevel<'_> {
 
 impl crate::features_deco::EnvColScan for ChunkLevel<'_> {
     fn ov_window_has(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
-        let cols = self.ov_cols.borrow();
-        if let Some(ys) = cols.get(&(x, z)) {
-            if ys.iter().any(|&y| y >= y0 && y <= y1) {
-                return true;
-            }
+        if self.ov_cols.borrow().window_has(x, z, y0, y1) {
+            return true;
         }
-        drop(cols);
         // cont-227: batch-window pending writes are part of the column index —
         // a scan inside the append window must see them (the per-op chain
         // answered from the live index; ore itself never env-scans inside the
@@ -2735,11 +2931,12 @@ impl DecoLevelExt for ChunkLevel<'_> {
                     .borrow_mut()
                     .push((pos.x, pos.z, pos.y));
             } else {
+                // cont-228: the store serves the entry().or_default().push(y)
+                // sequence from the flat slot grid (or the legacy map lane
+                // under CRUS_OVCOLS_FLAT=0).
                 self.ov_cols
                     .borrow_mut()
-                    .entry((pos.x, pos.z))
-                    .or_default()
-                    .push(pos.y);
+                    .push(pos.x, pos.z, pos.y);
             }
         }
         // OLD semantics: hm_update ran ONLY when st_flags_cached(name) answered
@@ -2776,7 +2973,7 @@ impl DecoLevelExt for ChunkLevel<'_> {
         }
         let mut cols = self.ov_cols.borrow_mut();
         for (x, z, y) in pending {
-            cols.entry((x, z)).or_default().push(y);
+            cols.push(x, z, y);
         }
     }
     /// legacy string entry (rare: mock levels, the geode test writes) — the
@@ -3312,17 +3509,17 @@ impl<'a> ChunkLevel<'a> {
         // ride the same race band as the live-region gate lane.
         if !self.no_snap && !self.no_hm {
             let mut pending: Vec<(i32, i32, i32, u8)> = Vec::new();
-            for ((x, z), ys) in self.ov_cols.borrow().iter() {
-                for y in ys.iter() {
-                    let Some(&st) = (self.ov.borrow().get(&(*x, *y, *z))) else {
-                        continue;
-                    };
-                    let Some(f) = self.flags_by_sid(st) else {
-                        continue;
-                    };
-                    pending.push((*x, *y, *z, f));
-                }
-            }
+            // cont-228: the store's for_each walk (flat touched-list or the
+            // legacy map iteration — both semantically order-free here).
+            self.ov_cols.borrow().for_each(|x, z, y| {
+                let Some(&st) = (self.ov.borrow().get(&(x, y, z))) else {
+                    return;
+                };
+                let Some(f) = self.flags_by_sid(st) else {
+                    return;
+                };
+                pending.push((x, y, z, f));
+            });
             // op-production order is per-write; the raise direction is
             // order-insensitive for a single map, and rescan correctness is
             // preserved because the probe resolves ov-first.

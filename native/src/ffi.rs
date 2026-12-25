@@ -3783,7 +3783,7 @@ mod s1_batch_parity {
     /// decoDelegateMark).
     struct ChunkScope {
         ov: std::cell::RefCell<crate::features_snap::OvSid>,
-        ov_cols: std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
+        ov_cols: std::cell::RefCell<crate::features_snap::OvColsStore>,
         snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
         hms: std::cell::RefCell<
             HashMap<(i32, i32), Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>>,

@@ -1521,7 +1521,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
     // setBlock is live) AND the point queries must not upcall per query —
     // the snapshot serves them natively (flags computed in Java).
     let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
-    let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
+    let ov_cols: &std::cell::RefCell<crate::features_snap::OvColsStore> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
@@ -1863,7 +1863,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
     // section reloads can happen inside a batch: delegates/freezes are
     // boundaries and the live region is frozen while ops are pending).
     let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
-    let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
+    let ov_cols: &std::cell::RefCell<crate::features_snap::OvColsStore> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
@@ -2335,7 +2335,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         return -1;
     };
     let ov: &std::cell::RefCell<crate::features_snap::OvSid> = &d.chunk_ov;
-    let ov_cols: &std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> =
+    let ov_cols: &std::cell::RefCell<crate::features_snap::OvColsStore> =
         &d.chunk_ov_cols;
     let snap: &std::cell::RefCell<crate::features_snap::SnapRegion> = &d.chunk_snap;
     let hms: &std::cell::RefCell<
@@ -2525,12 +2525,7 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoOpsDro
                 for k in 0..count as usize {
                     let (x, y, z) = (slice[k * 3], slice[k * 3 + 1], slice[k * 3 + 2]);
                     ov.remove(&(x, y, z));
-                    if let Some(v) = cols.get_mut(&(x, z)) {
-                        v.retain(|&yy| yy != y);
-                        if v.is_empty() {
-                            cols.remove(&(x, z));
-                        }
-                    }
+                    cols.drop_y(x, z, y);
                 }
             }
             // revert the WG heightmap raise the dropped write may have caused

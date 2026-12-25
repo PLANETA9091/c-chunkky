@@ -65,9 +65,11 @@ pub struct DecoCtx {
         std::cell::RefCell<Option<std::sync::Arc<Vec<u8>>>>,
     /// (x, z) -> ys of the chunk overlay entries in that column — the EnvScan
     /// column fastpath's window probe (maintained by write_overlay / the
-    /// ops-dropped removal; cleared with chunk_ov)
+    /// ops-dropped removal; cleared with chunk_ov). cont-228: OvColsStore =
+    /// flat 64x64 slot grid + pooled y-vecs (default; legacy CoordMap lane
+    /// under CRUS_OVCOLS_FLAT=0).
     pub chunk_ov_cols:
-        std::cell::RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
+        std::cell::RefCell<crate::features_snap::OvColsStore>,
     /// lazy 3x3 region section snapshot (perf pass — no per-query JNI)
     pub chunk_snap: std::cell::RefCell<crate::features_snap::SnapRegion>,
     /// WG heightmap snapshots per region chunk: (cx, cz) -> 512 i32 (WS_WG+OF_WG,

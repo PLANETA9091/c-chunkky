@@ -1353,7 +1353,7 @@ impl BridgeDeco {
         let t_expand = std::time::Instant::now();
         let chunk_ov: RefCell<crate::features_snap::OvSid> = Default::default();
         let chunk_ov_names: RefCell<crate::features_snap::LocalNames> = Default::default();
-        let chunk_ov_cols: RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>> = Default::default();
+        let chunk_ov_cols: RefCell<crate::features_snap::OvColsStore> = Default::default();
         let biof_memo_local: RefCell<crate::features_snap::CoordMap<(i32, i32, i32, u32), bool>> = Default::default();
         let chunk_snap = RefCell::new(crate::features_snap::SnapRegion::new(
             cx,
@@ -1600,7 +1600,7 @@ pub struct BridgeLevel<'a> {
     terr: &'a [std::sync::Arc<[u16; OUT_LEN]>],
     registry: &'a [String],
     ov: &'a RefCell<crate::features_snap::OvSid>,
-    ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
+    ov_cols: &'a RefCell<crate::features_snap::OvColsStore>,
     bd: Option<&'a BridgeDeco>,
     /// cont-218: the local unknown-state registry backing senior-bit sids
     ov_names: Option<&'a RefCell<crate::features_snap::LocalNames>>,
@@ -1638,7 +1638,7 @@ impl<'a> BridgeLevel<'a> {
         terr: &'a [std::sync::Arc<[u16; OUT_LEN]>],
         registry: &'a [String],
         ov: &'a RefCell<crate::features_snap::OvSid>,
-        ov_cols: &'a RefCell<crate::features_snap::CoordMap<(i32, i32), Vec<i32>>>,
+        ov_cols: &'a RefCell<crate::features_snap::OvColsStore>,
         bd: Option<&'a BridgeDeco>,
         ov_names: Option<&'a RefCell<crate::features_snap::LocalNames>>,
     ) -> Self {
