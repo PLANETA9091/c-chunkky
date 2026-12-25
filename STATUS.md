@@ -1,3 +1,40 @@
+## cont-232 (2026-12-26, sandbox #50 RECOVERY #50): schedstat re-measure + scheduler surgery — duty 68-69% (36% вердикт cont-231 = wall-sum misread); фазовая карта ramp 47.6% / deco 77.7% / FULL 46.4%; env-рычаги RAMP=2+P2PUMP=1 НЕ КОНВЕРТИРУЮТ (wall +0.220, ramp +84.3 3/3) — PLAIN перевалидирован; GC(12) 159ms Mixed IN-WINDOW = 4.7% окна (IHOP AB); cont-233 дизайн: native apply-path / GC-пакет / CFS-веса
+
+- RECOVERY #50: рецикл снёс c-faster (re-clone 69c170c9 PAT); /tmp/my-project
+  УЦЕЛЕЛ впервые (tools 4.5G, server263, so-артефакты, pair231). Перенос в
+  /home прерван таймаутом дважды (mv cross-device) — nested-дубль вычищен,
+  md5-гейты после reconcile: gen8.aot 85d6ebd3, rustc/cargo 1.100.1, JDK
+  25.0.5.1+2. Канон so 0187bd4e + jar 82868770 УЖЕ В plugins (deployed.md5
+  перезаписан). Диск 91%→68%. Урок: mv между ФС на 4.5G не успевает в 120s —
+  переносить по-частям.
+- Инструмент schedstat_232.sh (canon-env, PYRDRAIN+C2-drain, 10Hz timeline с
+  arm-выравниванием) + analyze_schedstat_232.py (per-tid бакеты, фазовая
+  нарезка; урок: comm-имена с пробелами рвут whitespace-join токены).
+- Re-measure 3 прогона консистентно: TOTAL duty 68-69%, воркеры 61-64%,
+  wait_runnable 7-10% (CFS: конкурент-cpu Server+GC+C1 0.52s ≈ wait 0.54s
+  1:1), Server thread 6%. Вердикт cont-231 «duty 36%» = wall-СУММА END
+  ошибочно делённая на span×2; истинный END in-call duty ≈ 70%.
+- Фазовая карта: ramp→TERRAIN 47.6% (admission-ритм), deco 77.7% (пол:
+  остаток = CFS + GC + futex), LIGHT→FULL 46.4% (ring-light тик-каданс).
+  Воркеры голодают ВМЕСТЕ — доступность задач, не диспетч-гранулярность.
+- env-ABAB RAMP=2+P2PUMP=1 (cont-224 levers, с cont-225 OFF в bench-каноне):
+  НЕ КОНВЕРТИРУЮТ — wall mean +0.220 (c 0/3), ramp +84.3ms 3/3 консистентно
+  (ранний sweep+propagation стоит admission), END cpu mean −18.7 (шум).
+  cont-224b −330 wall = WT=4-эра + NCSKIP-экономика. PLAIN остаётся каноном.
+- GC-диаг: GC(12) 159.1ms Mixed pause IN-WINDOW (t=3.12s, 1530M->459M) =
+  4.7% окна; concurrent cycle стартует в warm (CodeCache threshold) и его
+  Mixed-пауза попадает в окно. IHOP=70 AB запущен.
+- GC-диаг + IHOP AB: GC(12) 159.1ms Mixed IN-WINDOW (4.7% окна, cycle
+  стартует в warm); IHOP=70 не конвертирует (mean +0.117) — оба env-пакета
+  (RAMP/P2PUMP + IHOP) отброшены, канон БЕЗ изменений (so 0187bd4e + jar
+  82868770, PLAIN, parity 5/5 унаследована).
+- ФИНАЛ честно про 3.0: идеальная упаковка текущего CPU = 3.0-3.2 ms/ch —
+  цель совпадает с packing-полом. Траектория: (1) native apply-path (~0.5-0.6s
+  worker cpu, единственный >0.5 ms/ch CPU-рычаг) + (2) упаковка ~90% (CFS-веса,
+  admission-фазы) + (3) GC-вне-окна. С (1)+(2) полоса 3.2-3.5 реалистична;
+  3.0 = верхний край, без (1) недостижима математически. cont-233 = apply-path.
+- Кампанию не закрываю — цель ≤3 ms/ch. ⏰ Ротация PAT по окончании кампании.
+
 ## cont-231 (2026-12-25, sandbox #49 RECOVERY #49): ore-геометрия + вердикт-путь — KEPT микрорез; нативные кластеры на алгоритмическом полу; cont-232 = duty/scheduler surgery
 
 - RECOVERY #49 полный: рецикл снёс c-faster + JDK + paper.jar + gen8.aot +
