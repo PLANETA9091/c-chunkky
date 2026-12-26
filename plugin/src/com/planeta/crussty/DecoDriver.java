@@ -1149,6 +1149,14 @@ public final class DecoDriver extends BlockPopulator {
             int var33 = 0;
             boolean var34 = var28 == 0 && var30 > 0;
             int var35 = var34 ? 1 : var28;
+            // cont-233 phase 1: batch-scope apply-class accounting (plain
+            // locals, batch-end adds — see DecoStats.AP_* notes). fast = RAW
+            // op applied via the cached section setBlockState; fastOut = RAW
+            // out-of-section (recorded); slow = full-chain applyOpStatic;
+            // mark = FLAG_POSTPROC markPosForPostProcessing; rec = ops pushed
+            // into the decoOpsDropped buffer (false returns incl. marks).
+            int apFast = 0, apFastOut = 0, apSlow = 0, apMark = 0, apRec = 0;
+            long apFastNs = 0, apSlowNs = 0, apMarkNs = 0;
             // cont-217: hoist reg() out of the per-op loop — this.reg() was a
             // ThreadLocal.get PER OP (1.49M/window); after GC the map probe
             // misses (getEntryAfterMiss) and expunges stale entries with
@@ -1211,7 +1219,13 @@ public final class DecoDriver extends BlockPopulator {
                            ? var42sf[var42st]
                            : state(STATES[var42st]);
                         if (var42base == null) {
-                           if (!applyOpStatic(varRegBatch, var5, var7, var11, var42o)) {
+                           long apT0 = DecoStats.APPLY_PROF ? System.nanoTime() : 0L;
+                           boolean apOk = applyOpStatic(varRegBatch, var5, var7, var11, var42o);
+                           if (DecoStats.APPLY_PROF) {
+                              apSlowNs += System.nanoTime() - apT0;
+                           }
+                           apSlow++;
+                           if (!apOk) {
                               if (var41 * 3 + 2 >= var12.length) {
                                  var12 = Arrays.copyOf(var12, var12.length * 2);
                               }
@@ -1219,11 +1233,18 @@ public final class DecoDriver extends BlockPopulator {
                               var12[var41 * 3 + 1] = var11[var42o + 1];
                               var12[var41 * 3 + 2] = var11[var42o + 2];
                               var41++;
+                              apRec++;
                            }
                            continue;
                         }
                      } else {
-                        if (!applyOpStatic(varRegBatch, var5, var7, var11, var42o)) {
+                        long apT0 = DecoStats.APPLY_PROF ? System.nanoTime() : 0L;
+                        boolean apOk = applyOpStatic(varRegBatch, var5, var7, var11, var42o);
+                        if (DecoStats.APPLY_PROF) {
+                           apSlowNs += System.nanoTime() - apT0;
+                        }
+                        apSlow++;
+                        if (!apOk) {
                            if (var41 * 3 + 2 >= var12.length) {
                               var12 = Arrays.copyOf(var12, var12.length * 2);
                            }
@@ -1231,6 +1252,7 @@ public final class DecoDriver extends BlockPopulator {
                            var12[var41 * 3 + 1] = var11[var42o + 1];
                            var12[var41 * 3 + 2] = var11[var42o + 2];
                            var41++;
+                           apRec++;
                         }
                         continue;
                      }
@@ -1281,6 +1303,8 @@ public final class DecoDriver extends BlockPopulator {
                      if (var42si < 0 || var42si >= var41rChunk.getSectionsCount()) {
                         // mirror applyOpStatic's out-of-section answer: false
                         // (the op is recorded dropped, same as before)
+                        apFastOut++;
+                        apRec++;
                         if (var41 * 3 + 2 >= var12.length) {
                            var12 = Arrays.copyOf(var12, var12.length * 2);
                         }
@@ -1294,9 +1318,31 @@ public final class DecoDriver extends BlockPopulator {
                         var41rSec = var41rChunk.getSection(var42si);
                         var41rSecIdx = var42si;
                      }
-                     var41rSec.setBlockState(var42wx & 15, var42wy & 15, var42wz & 15, var42s, false);
+                     long apT0 = DecoStats.APPLY_PROF ? System.nanoTime() : 0L;
+                     if (!DecoStats.APPLY_SKIP) {
+                        var41rSec.setBlockState(var42wx & 15, var42wy & 15, var42wz & 15, var42s, false);
+                     }
+                     if (DecoStats.APPLY_PROF) {
+                        apFastNs += System.nanoTime() - apT0;
+                     }
+                     apFast++;
                   } else {
-                     if (!applyOpStatic(varRegBatch, var5, var7, var11, var42o)) {
+                     long apT0 = DecoStats.APPLY_PROF ? System.nanoTime() : 0L;
+                     boolean apOk = applyOpStatic(varRegBatch, var5, var7, var11, var42o);
+                     if (DecoStats.APPLY_PROF) {
+                        long apD = System.nanoTime() - apT0;
+                        if ((var42f & 32) != 0) {
+                           apMarkNs += apD;
+                        } else {
+                           apSlowNs += apD;
+                        }
+                     }
+                     if ((var42f & 32) != 0) {
+                        apMark++;
+                     } else {
+                        apSlow++;
+                     }
+                     if (!apOk) {
                         if (var41 * 3 + 2 >= var12.length) {
                            var12 = Arrays.copyOf(var12, var12.length * 2);
                         }
@@ -1304,6 +1350,7 @@ public final class DecoDriver extends BlockPopulator {
                         var12[var41 * 3 + 1] = var11[var42o + 1];
                         var12[var41 * 3 + 2] = var11[var42o + 2];
                         var41++;
+                        apRec++;
                      }
                   }
                }
@@ -1314,6 +1361,20 @@ public final class DecoDriver extends BlockPopulator {
 
                var33 += var40;
             }
+
+            // cont-233 phase 1: BATCH-end accounting adds (after the per-run
+            // loop — 8 RMW per batch call, sub-noise; see DecoStats.AP_* notes.
+            // First instrument build placed these per-RUN: apFast accumulated
+            // across runs inside the loop → quadratic over-count, counts and
+            // spans both ~40x — caught on the first APPLY leg, fixed verbatim.)
+            if (apFast != 0) DecoStats.AP_FAST_N.addAndGet(apFast);
+            if (apFastOut != 0) DecoStats.AP_FAST_OUT_N.addAndGet(apFastOut);
+            if (apSlow != 0) DecoStats.AP_SLOW_N.addAndGet(apSlow);
+            if (apMark != 0) DecoStats.AP_MARK_N.addAndGet(apMark);
+            if (apRec != 0) DecoStats.AP_REC_N.addAndGet(apRec);
+            if (apFastNs != 0) DecoStats.AP_FAST_NS.addAndGet(apFastNs);
+            if (apSlowNs != 0) DecoStats.AP_SLOW_NS.addAndGet(apSlowNs);
+            if (apMarkNs != 0) DecoStats.AP_MARK_NS.addAndGet(apMarkNs);
 
             var18 += System.nanoTime() - var31;
             var15 += var30;

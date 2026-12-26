@@ -97,6 +97,25 @@ public final class DecoStats {
    static final AtomicLong Q_WAIT_NS = new AtomicLong();
    static final AtomicLong S1_BATCHES = new AtomicLong();
    static final AtomicLong S1_BATCH_RUNS = new AtomicLong();
+   // cont-233 phase 1: apply-path class attribution. Plain per-op LOCALS in the
+   // drain loop, batch-end atomic adds here (NO per-op atomics — the cont-184/
+   // 231 contended-counter lesson; 8 adds/batch x 676 batches = 5.4k RMW/window,
+   // sub-noise). Spans (nanotime per op, ~25ns x 1.49M = ~75ms window overhead)
+   // are taken ONLY under CRUS_APPLY_PROF=1 diagnostic legs — canon legs carry
+   // zero spans and the gate is read once as a static final boolean.
+   static final AtomicLong AP_FAST_N = new AtomicLong();
+   static final AtomicLong AP_FAST_OUT_N = new AtomicLong();
+   static final AtomicLong AP_SLOW_N = new AtomicLong();
+   static final AtomicLong AP_MARK_N = new AtomicLong();
+   static final AtomicLong AP_REC_N = new AtomicLong();
+   static final AtomicLong AP_FAST_NS = new AtomicLong();
+   static final AtomicLong AP_SLOW_NS = new AtomicLong();
+   static final AtomicLong AP_MARK_NS = new AtomicLong();
+   static final boolean APPLY_PROF = "1".equals(System.getenv("CRUS_APPLY_PROF"));
+   // cont-233 ceiling probe: skip the fast-path section.setBlockState entirely
+   // (diagnostic legs only — parity-breaking, never deployed; isolates the
+   // exact wall of the fast apply chain as the surgery's EV bound).
+   static final boolean APPLY_SKIP = "1".equals(System.getenv("CRUS_APPLY_SKIP"));
    // cont-175: per-boundary-kind batch wall (RUN_TOTAL split by the batch's
    // stop reason: 0=END, 1=DELEGATE, 2=FREEZE, 3=FULL, 4=panic). The old
    // RUN_BY_NAME attribution divides each batch wall evenly over its runs
@@ -188,6 +207,14 @@ public final class DecoStats {
       S1_BATCHES.set(0L);
       S1_BATCH_RUNS.set(0L);
       BATCH_BY_KIND.clear();
+      AP_FAST_N.set(0L);
+      AP_FAST_OUT_N.set(0L);
+      AP_SLOW_N.set(0L);
+      AP_MARK_N.set(0L);
+      AP_REC_N.set(0L);
+      AP_FAST_NS.set(0L);
+      AP_SLOW_NS.set(0L);
+      AP_MARK_NS.set(0L);
       Arrays.fill(NANOS, 0L);
    }
 
@@ -263,6 +290,19 @@ public final class DecoStats {
                )
             )
             .concat(String.format(" batch=%d/%d", S1_BATCHES.get(), S1_BATCH_RUNS.get()))
+            .concat(
+               String.format(
+                  " | [apply-prof] fast=%d fastOut=%d slow=%d mark=%d rec=%d (fast=%.1fms slow=%.1fms mark=%.1fms)",
+                  AP_FAST_N.get(),
+                  AP_FAST_OUT_N.get(),
+                  AP_SLOW_N.get(),
+                  AP_MARK_N.get(),
+                  AP_REC_N.get(),
+                  AP_FAST_NS.get() / 1000000.0,
+                  AP_SLOW_NS.get() / 1000000.0,
+                  AP_MARK_NS.get() / 1000000.0
+               )
+            )
             .concat(
                String.format(
                   " | [deco-q] exec=%d wait=%.2fms",

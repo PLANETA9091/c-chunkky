@@ -1,3 +1,28 @@
+## cont-233 phase 1 (2026-12-26, sandbox #51 RECOVERY #51): native apply-path — атрибуция + ceiling probe: apply-цепь 0.31 ms/ch wall / 174 CPU-ms (85.9% fast / 13.3% slow / 0.8% mark), ПОЛНОЕ устранение fast-apply WALL-НЕЙТРАЛЬНО (wall +0.012 шум, END cpu −174) — окно admission-bound, surgery EV-нейтрален, НЕ строится; траектория cont-232 опровергнута; phase 2 = прямые wall-рычаги (IHOP<45 / CFS-веса / PerfDisableSharedMem)
+
+- RECOVERY #51: /home вычищен рециклом; pfs-topup восстановил 599/2100 (cap 1024MB) парциально
+  + конкурентно с clone (nested server263/server263 вычищен); /tmp/my-project уцелел ВТОРОЙ РАЗ —
+  перенос по-частям (tools 3.4G, server263, so-cuts, pair231); диск 91%→67% (prune dl/rust-1100/
+  gen7/incremental/stale-профили). relfast rebuild = so 0187bd4e БИТ-В-БИТ (дважды, урок #49
+  подтверждён). Канон so 0187bd4e + jar 82868770 ✓, gen8.aot 85d6ebd3 ✓, paper.jar f49e2996 ✓.
+- Инструмент (CRUS_APPLY_PROF=1 / CRUS_APPLY_SKIP=1, default-off): batch-scope plain-локалы +
+  batch-end адды (ноль per-op атомиков — урок cont-184/231). Первый билд = quadratic over-count
+  (аккаунтинг per-RUN вместо per-BATCH, ×38) — пойман на первой ноге, фикс verbatim.
+- Атрибуция (WN=23, так 0187bd4e): ops=1,478,996 = fast 1,270,805 (85.9%, section.setBlockState,
+  ~30-50ns реал) + slow 196,575 (13.3%, full-chain region.setBlock ~250-300ns) + mark 11,616 (0.8%);
+  fastOut=0, slow-drops=0. Apply-цепь = 0.31 ms/ch wall (210ms/окно) — cont-232 «0.5-0.6s» = ~3×
+  переразмер.
+- CEILING PROBE (fast setBlockState полностью пропущен, диаг-only): wall 2.953 vs 2.941 (+0.012
+  шум), END cpu −174.2, END wall +48 (batch-стены впитали освободившееся время) — **CPU-рез БЕЗ
+  wall-конверсии**: крит-путь deco-фазы = ticket-ритм между батчами (admission), не worker-CPU.
+- ВЕРДИКТ: surgery НЕ строится (−0.17-0.19 ms/ch CPU, wall-нейтрал — класс cont-229 EV-отрицательного
+  ticket-surgery). 3.0 упирается в admission-фазы (ramp 47.6% / FULL 46.4%) и прямые wall-стопы
+  (GC 159.1ms Mixed = 4.7% окна). Phase 2 = IHOP<45 (cycle в warm — cont-232 пробовал только 70),
+  CFS-веса воркеров, -XX:+PerfDisableSharedMem.
+- Артефакты: bench/bench_cont233_{applyprof,base,skip}.txt; scripts/bench_applyprof_233.sh;
+  DecoStats.AP_* + DecoDriver ap-* (default-off).
+- **Канон: so 0187bd4e + jar 82868770 БЕЗ изменений.** ⏰ Ротация PAT по окончании кампании.
+
 ## cont-232 (2026-12-26, sandbox #50 RECOVERY #50): schedstat re-measure + scheduler surgery — duty 68-69% (36% вердикт cont-231 = wall-sum misread); фазовая карта ramp 47.6% / deco 77.7% / FULL 46.4%; env-рычаги RAMP=2+P2PUMP=1 НЕ КОНВЕРТИРУЮТ (wall +0.220, ramp +84.3 3/3) — PLAIN перевалидирован; GC(12) 159ms Mixed IN-WINDOW = 4.7% окна (IHOP AB); cont-233 дизайн: native apply-path / GC-пакет / CFS-веса
 
 - RECOVERY #50: рецикл снёс c-faster (re-clone 69c170c9 PAT); /tmp/my-project
