@@ -1,3 +1,13 @@
+## cont-233 phase 2 (2026-12-26): прямые wall-рычаги закрыты измерениями — IHOP=25 (+0.026) и PerfDisableSharedMem (+0.021) НЕЙТРАЛЬНЫ, список кандидатов cont-232 исчерпан; окно = moonrise tick-cadence admission-пол (5.04-5.19 ms/ch эры, лучший эр 4.56); канон so 0187bd4e + jar 82868770 БЕЗ ИЗМЕНЕНИЙ; jar-канон спасён в /canon (урок #52: e2e перезаписывает plugin jar каждой ногой)
+
+- IHOP=25 ABAB (cycle в warm, mixed-паузы до окна; 3 пары): wall mean **+0.026** (c1 −0.272 лучший эр 2.628, c3 +0.335 дрена-класс, b2/c2 тай) — сигнал тонет в эра-полосе ±0.35. ОТБРОШЕНО (класс IHOP=70).
+- PerfDisableSharedMem ABAB (3 пары): wall mean **+0.021** (c-позади 2/3 по +33ms, pair3 тай) — hsperfdata-mmap не конвертируется. ОТБРОШЕНО.
+- Список cont-232 закрыт: (1) apply-path ОПРОВЕРГНУТ ceiling-probe (phase 1: −174 CPU-ms → wall +0.012 шум); (2) CFS-веса EV-отрицательны (воркеры ждут ДОСТУПНОСТЬ задач — boost крадёт у Server-admission); (3) GC: IHOP70 +0.117 / IHOP25 +0.026 / ZGC нейтрал (cont-217) / PSM +0.021 — семья целиком нейтральна.
+- Терминальная позиция: стена пиннута moonrise ticket-cadence admission (Server 6% cpu, воркеры ждут задачи вместе; knob'а в билде нет — chunk-system = {io, worker-threads}). 3.0 ms/ch = сжатие admission-фаз ~40% = moonrise-интерналс (вне дисциплины парити-гейтов). Полоса эры 5.04-5.19 ms/ch, лучший эр 2.628s = 4.56.
+- Канон-гигиена (урок #52): канон-jar 82868770 уцелел только в pfs-restored /plugins; спасён в /home/z/my-project/canon/ (jar+so+MD5SUMS), возвращён в c-faster/plugin/ — ноги снова деплоят байт-канон.
+- Артефакты: bench/bench_gc25_233_{b1..c3}.txt, bench/bench_psm_233_{b1..c3}.txt, scripts/bench_gc25_233.sh, canon/MD5SUMS.
+- **Канон: so 0187bd4e + jar 82868770 БЕЗ ИЗМЕНЕНИЙ.** ⏰ Ротация PAT по окончании кампании.
+
 ## cont-233 phase 1 (2026-12-26, sandbox #51 RECOVERY #51): native apply-path — атрибуция + ceiling probe: apply-цепь 0.31 ms/ch wall / 174 CPU-ms (85.9% fast / 13.3% slow / 0.8% mark), ПОЛНОЕ устранение fast-apply WALL-НЕЙТРАЛЬНО (wall +0.012 шум, END cpu −174) — окно admission-bound, surgery EV-нейтрален, НЕ строится; траектория cont-232 опровергнута; phase 2 = прямые wall-рычаги (IHOP<45 / CFS-веса / PerfDisableSharedMem)
 
 - RECOVERY #51: /home вычищен рециклом; pfs-topup восстановил 599/2100 (cap 1024MB) парциально
