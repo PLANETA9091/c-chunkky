@@ -124,6 +124,12 @@ public final class DecoDriver extends BlockPopulator {
    private static volatile ChunkGenerator NMS_GEN;
    private static volatile DecoDriver ORE_BRIDGE;
    private static final int SKIP_RING;
+   // cont-235 phase 2: pre-arm skip-rect pin gate (CoverStage.stagedRect
+   // fallback in decoSkippable). Default ON — canon legs have zero pre-arm
+   // deco populates (popdiag pre=0), the pin only fences the staging lane;
+   // CRUS_POP_RECTPIN=0 restores the cont-234 behavior verbatim.
+   private static final boolean RECTPIN =
+      !"0".equals(System.getenv("CRUS_POP_RECTPIN") == null ? "1" : System.getenv("CRUS_POP_RECTPIN").trim());
    private static volatile boolean FIRST_LOGGED;
    private static volatile boolean FLAGS_SENT;
    private static volatile Map<Integer, List<Structure>> STRUCT_BY_STEP;
@@ -684,15 +690,36 @@ public final class DecoDriver extends BlockPopulator {
       if (SKIP_RING <= 0) {
          return false;
       } else {
+         // cont-235 phase 2: pre-arm skip-rect pin (kill-switch CRUS_POP_RECTPIN=0).
+         // Before the crusgenstats window arm the stats rect is null and every
+         // populate call ran unskipped — the CI=1 staging pyramid drain pulled
+         // margin chunks through the deco step pre-arm and their features
+         // cascaded into the rect-edge verdicts (cont-234 parity break). The
+         // staged rect (CoverStage, armed at cruscover dispatch) restores the
+         // canon skip semantics for the whole pre-arm span; in-window the
+         // stats rect shadows this fallback. Default ON: canon legs carry no
+         // pre-arm deco populates (popdiag pre=0), so the pin is a no-op for
+         // the canon protocol and only fences the staging lane.
+         if (RECTPIN && GenStats.windowRect() == null) {
+            int[] var7 = CoverStage.stagedRect();
+            if (var7 != null) {
+               return skipRingDecision(var7, var0, var1);
+            }
+            return false;
+         }
          int[] var2 = GenStats.windowRect();
          if (var2 == null) {
             return false;
          } else {
-            int var3 = var0 < var2[0] ? var2[0] - var0 : Math.max(0, var0 - (var2[0] + var2[2]));
-            int var4 = var1 < var2[1] ? var2[1] - var1 : Math.max(0, var1 - (var2[1] + var2[2]));
-            return Math.max(var3, var4) >= SKIP_RING;
+            return skipRingDecision(var2, var0, var1);
          }
       }
+   }
+
+   private static boolean skipRingDecision(int[] var2, int var0, int var1) {
+      int var3 = var0 < var2[0] ? var2[0] - var0 : Math.max(0, var0 - (var2[0] + var2[2]));
+      int var4 = var1 < var2[1] ? var2[1] - var1 : Math.max(0, var1 - (var2[1] + var2[2]));
+      return Math.max(var3, var4) >= SKIP_RING;
    }
 
    public void populate(WorldInfo var1, Random var2, int var3, int var4, LimitedRegion var5) {

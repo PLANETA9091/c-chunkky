@@ -570,6 +570,24 @@ public final class CoverStage {
       demoted = false;
    }
 
+   // cont-235 phase 2: pre-arm skip-rect pin. The measured rect is known from
+   // the moment the staging dispatches (cruscover -> onWindowArmed) — an hour
+   // before the crusgenstats window arm. The deco skip gate is windowRect-
+   // gated, so populate calls that fire inside the staging pyramid drain (the
+   // CI=1 interior staging accelerates the ticket graph enough to pull margin
+   // chunks through the deco step pre-arm) ran UNskipped: margin deco landed
+   // pre-window, cross-writes cascaded into ring-1 and shifted the rect-edge
+   // deco verdicts (cont-234: 200 treatment diffs, border-only, skip 60->0).
+   // This accessor lets the skip gate use the staged rect whenever the stats
+   // window is not armed yet; the in-window behavior is unchanged (windowRect
+   // shadows the fallback) and releaseStaged() clears it at window completion.
+   public static int[] stagedRect() {
+      if (!STAGED_ACTIVE) {
+         return null;
+      }
+      return new int[]{winRx, winRz, winN};
+   }
+
    public static void releaseStaged() {
       // cont-168: drop the persistent staging tickets (window completion).
       ArrayList<long[]> list = STAGED_TICKETS;
