@@ -697,6 +697,26 @@ public final class DecoDriver extends BlockPopulator {
 
    public void populate(WorldInfo var1, Random var2, int var3, int var4, LimitedRegion var5) {
       if (ACTIVE && STATES != null && PLAN != null) {
+         // cont-235 phase 1 diag: arm-state x skip-decision attribution for
+         // every populate call (CRUS_POP_DIAG=1 legs only). The cont-234 CI=1
+         // break (skip 60->0, rect-border diffs) is hypothesized to come from
+         // pre-arm populate calls running the margin deco unskipped.
+         if (DecoStats.POP_DIAG) {
+            boolean armedNow = GenStats.windowRect() != null;
+            boolean skipNow = decoSkippable(var3, var4);
+            if (armedNow) {
+               DecoStats.POP_POSTARM_N.incrementAndGet();
+            } else {
+               DecoStats.POP_PREARM_N.incrementAndGet();
+            }
+            if (skipNow) {
+               if (armedNow) {
+                  DecoStats.POP_SKIP_POSTARM_N.incrementAndGet();
+               } else {
+                  DecoStats.POP_SKIP_PREARM_N.incrementAndGet();
+               }
+            }
+         }
          if (decoSkippable(var3, var4)) {
             DecoStats.SKIP_COUNT.incrementAndGet();
          } else {

@@ -116,6 +116,18 @@ public final class DecoStats {
    // (diagnostic legs only — parity-breaking, never deployed; isolates the
    // exact wall of the fast apply chain as the surgery's EV bound).
    static final boolean APPLY_SKIP = "1".equals(System.getenv("CRUS_APPLY_SKIP"));
+   // cont-235 phase 1: populate-phase attribution (diag-only, CRUS_POP_DIAG=1).
+   // The cont-234 CI=1 parity break (200 treatment diffs, rect border only)
+   // showed skip=60->0: the deco skip gate is windowRect-gated, so populate
+   // calls that fire BEFORE the crusgenstats window arm (staging pyramid
+   // drain) run UNskipped. These counters split populate calls by arm-state
+   // x skip decision. ~256 calls/leg, diag-gated — per-call atomics stay off
+   // the canon path.
+   static final AtomicLong POP_PREARM_N = new AtomicLong();
+   static final AtomicLong POP_POSTARM_N = new AtomicLong();
+   static final AtomicLong POP_SKIP_PREARM_N = new AtomicLong();
+   static final AtomicLong POP_SKIP_POSTARM_N = new AtomicLong();
+   static final boolean POP_DIAG = "1".equals(System.getenv("CRUS_POP_DIAG"));
    // cont-175: per-boundary-kind batch wall (RUN_TOTAL split by the batch's
    // stop reason: 0=END, 1=DELEGATE, 2=FREEZE, 3=FULL, 4=panic). The old
    // RUN_BY_NAME attribution divides each batch wall evenly over its runs
@@ -150,6 +162,10 @@ public final class DecoStats {
       DELEGATE_TOTAL.set(0L);
       DELEGATE_COUNT.set(0L);
       SKIP_COUNT.set(0L);
+      POP_PREARM_N.set(0L);
+      POP_POSTARM_N.set(0L);
+      POP_SKIP_PREARM_N.set(0L);
+      POP_SKIP_POSTARM_N.set(0L);
       REPLAY_COUNT.set(0L);
       REPLAY_MISS.set(0L);
       REPLAY_OPS.set(0L);
@@ -238,7 +254,7 @@ public final class DecoStats {
          long var9 = Math.max(1L, COUNT.get());
          long var11 = UP_HEIGHT.get() + UP_STATE_IS.get() + UP_FLUID_IS.get() + UP_IS_AIR.get() + UP_CAN_SURVIVE.get() + UP_OTHER.get() + UP_FREEZE.get();
          return String.format(
-               "native deco stage: chunks=%d  mean=%.1fus  min=%.1fus  p50=%.1fus  p99=%.1fus  max=%.1fus  [plan=%.2fms struct=%.2fms run=%.2fms apply=%.2fms deleg=%.2fms]  ops=%d features=%d delegate=%d skip=%d  upcalls=%d (h=%d stateis=%d fluidis=%d isair=%d survive=%d other=%d bioft=%d)",
+               "native deco stage: chunks=%d  mean=%.1fus  min=%.1fus  p50=%.1fus  p99=%.1fus  max=%.1fus  [plan=%.2fms struct=%.2fms run=%.2fms apply=%.2fms deleg=%.2fms]  ops=%d features=%d delegate=%d skip=%d  popdiag[pre=%d post=%d skipPre=%d skipPost=%d]  upcalls=%d (h=%d stateis=%d fluidis=%d isair=%d survive=%d other=%d bioft=%d)",
                COUNT.get(),
                (double)TOTAL.get() / var9 / 1000.0,
                var3 / 1000.0,
@@ -254,6 +270,10 @@ public final class DecoStats {
                FEATURES_TOTAL.get(),
                DELEGATE_COUNT.get(),
                SKIP_COUNT.get(),
+               POP_PREARM_N.get(),
+               POP_POSTARM_N.get(),
+               POP_SKIP_PREARM_N.get(),
+               POP_SKIP_POSTARM_N.get(),
                var11,
                UP_HEIGHT.get(),
                UP_STATE_IS.get(),
