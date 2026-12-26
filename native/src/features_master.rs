@@ -101,6 +101,16 @@ pub struct DecoCtx {
     /// (cx, sec_y, cz) in the loader's argument order.)
     pub pending_snap_drop:
         std::cell::RefCell<Option<(u64, Vec<(i32, i32, i32)>)>>,
+    /// cont-236: survive-channel deco-start snapshot (CRUS_SURVIVE_SNAP=1,
+    /// default off = canon verbatim). Per chunk scope: the surface-band
+    /// sections of the 3x3 neighborhood serialized ONCE at the first
+    /// decoRunBatch of the scope (decoChunkBegin clears), frozen for the
+    /// scope; survive_native reads THIS view (order-insensitive — the
+    /// cont-235 live-survive channel). Reset in decoChunkBegin alongside
+    /// the other chunk-scoped state; NOT reset by decoDelegateMark (the
+    /// freeze point is deco-start — mid-run delegate writes stay outside
+    /// the frozen verdict view, same as every other mid-run apply).
+    pub chunk_surv: std::cell::RefCell<crate::features_survive::SurvScope>,
 }
 
 impl DecoCtx {
@@ -360,6 +370,7 @@ pub fn build_deco_ctx_src(
         chunk_zoom_seed: std::cell::Cell::new(0),
         batch_carry: std::cell::RefCell::new(Vec::new()),
         pending_snap_drop: std::cell::RefCell::new(None),
+        chunk_surv: std::cell::RefCell::new(crate::features_survive::SurvScope::new()),
     })
 }
 

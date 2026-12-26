@@ -1471,6 +1471,9 @@ impl BridgeDeco {
             // cont-221: the bridge/fill lane keeps the canon quart chain
             // (false-fallback semantics are baked into the decoab hash).
             None,
+            // cont-236: the bridge/fill lane stays verbatim — its world reads
+            // are the FROZEN turn buffers already (deterministic by build).
+            None,
         );
 
         // ---- expand every run of the chunk plan ---------------------------

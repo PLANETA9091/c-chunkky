@@ -137,6 +137,18 @@ impl SnapSection {
     pub fn air_none(&self) -> bool {
         !self.air_any()
     }
+
+    /// cont-236: per-cell decode for the survive-scope band store (the scope
+    /// holds sections directly — the region's fresh()/epoch lane does not
+    /// apply here). Same unpack/pal/names chain as SnapRegion::block.
+    #[inline]
+    pub fn cell(&self, x: i32, y: i32, z: i32) -> Option<(&str, u16)> {
+        let idx = ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
+        let v = unpack(&self.bits, &self.raw, idx)? as usize;
+        let (ni, fl) = *self.pal.get(v)?;
+        let name = self.names.get(ni as usize)?;
+        Some((name, fl))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1591,6 +1603,11 @@ pub struct ChunkLevel<'a> {
     /// one int-keyed map get instead of the registry Mutex + string-hash +
     /// member-set scan.
     tag_memo: std::cell::RefCell<Vec<(String, CoordMap<(usize, u16), bool>)>>,
+    /// cont-236: the survive-channel deco-start frozen band (SurvScope of
+    /// the chunk scope). None = the lane runs verbatim (bridge/tests/ore).
+    /// Consulted ONLY by surv_name_at/surv_flag_at (the survive_native read
+    /// surface) — every other reader keeps the container chain verbatim.
+    surv: Option<&'a crate::features_survive::SurvScope>,
 }
 
 impl<'a> ChunkLevel<'a> {
@@ -1624,6 +1641,9 @@ impl<'a> ChunkLevel<'a> {
         frozen_loader: bool,
         biof_memo: &'a std::cell::RefCell<CoordMap<(i32, i32, i32, u32), bool>>,
         bio_loader: Option<&'a dyn Fn(i32, i32, i32) -> Option<BioSnap>>,
+        // cont-236: the survive-channel deco-start frozen band; None = the
+        // lane runs verbatim (bridge lane / tests / ore entry).
+        surv: Option<&'a crate::features_survive::SurvScope>,
     ) -> Self {
         let no_snap = std::env::var("CRUS_DECO_NOSNAP").ok().as_deref() == Some("1");
         let no_hm = std::env::var("CRUS_DECO_NOHANDSHAKE").ok().as_deref() == Some("1");
@@ -1632,7 +1652,7 @@ impl<'a> ChunkLevel<'a> {
         let sf = std::env::var("CRUS_SNAP_FULL").ok();
         let snap_full = sf.as_deref() != Some("0") && sf.as_deref() != Some("3");
         let snap_full_name = sf.as_deref() != Some("0") && sf.as_deref() != Some("2");
-        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, ov_gen, decode_slot: std::cell::Cell::new(None), snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), hm_top_slot: std::cell::Cell::new(None), ov_cols_batch: std::cell::Cell::new(false), ov_cols_pending: std::cell::RefCell::new(Vec::new()), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader }
+        ChunkLevel { inner, ov, state_names, flags_snap, ov_names, ov_cols, ov_gen, decode_slot: std::cell::Cell::new(None), snap, loader, hm_loader, uid_names, uid_fp_cache: std::cell::Cell::new(None), zoom_seed, no_snap, no_hm, no_hmcache, hm_bypass, snap_full, snap_full_name, st_flags, frozen_loader, tag_memo: std::cell::RefCell::new(Vec::new()), biof_memo, biome_quart_ids: Default::default(), biome_bits_cache: Default::default(), gate_hm: Default::default(), gate_hm_arc: Default::default(), gate_grid: Default::default(), gate_n: Default::default(), hm_top_slot: std::cell::Cell::new(None), ov_cols_batch: std::cell::Cell::new(false), ov_cols_pending: std::cell::RefCell::new(Vec::new()), freeze_staged: std::cell::RefCell::new(None), st_memo: Default::default(), bio_secs: Default::default(), bio_loader, surv }
     }
 
     /// cont-218: overlay sid -> the exact state string the old OvMap stored.
@@ -1989,6 +2009,30 @@ impl<'a> ChunkLevel<'a> {
     pub fn world_flag_at(&self, pos: BlockPos, mask: u16) -> Option<bool> {
         self.ensure(pos.x, pos.y, pos.z);
         self.snap.borrow().flag(pos.x, pos.y, pos.z, mask)
+    }
+
+    /// cont-236: survive-channel world NAME read — the deco-start frozen
+    /// band first, fallthrough to the container chain verbatim on any miss.
+    /// Consulted by survive_native only (the order-sensitive channel of
+    /// cont-235); every other reader keeps world_name_at verbatim.
+    pub fn surv_name_at(&self, pos: BlockPos) -> Option<String> {
+        if let Some(s) = self.surv {
+            if let Some(n) = s.name_at(pos.x, pos.y, pos.z) {
+                return Some(n);
+            }
+        }
+        self.world_name_at(pos)
+    }
+
+    /// cont-236: survive-channel world FLAG read — frozen band first,
+    /// container-chain fallthrough verbatim on any miss.
+    pub fn surv_flag_at(&self, pos: BlockPos, mask: u16) -> Option<bool> {
+        if let Some(s) = self.surv {
+            if let Some(v) = s.flag_at(pos.x, pos.y, pos.z, mask) {
+                return Some(v);
+            }
+        }
+        self.world_flag_at(pos, mask)
     }
 
     /// Snapshot column scan for the FINAL heightmap types; None = a needed

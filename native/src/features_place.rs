@@ -5713,6 +5713,7 @@ mod tests {
             true, // the mock loader serves a static world (frozen)
             &env.biof,
             None,
+            None,
         )
     }
 

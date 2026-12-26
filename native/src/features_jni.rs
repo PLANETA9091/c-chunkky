@@ -1627,6 +1627,11 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
             .bio_section(cx, cz, sy)
             .and_then(|b| crate::features_snap::parse_bio_section(&b))
     };
+    // cont-236: survive-channel deco-start snapshot (gated; no-op otherwise).
+    // First-batch/first-feature entry of the scope = the freeze point (the
+    // plan phase reads biomes only, no writes).
+    surv_capture(d, level_ref, &hm_loader, origin_x >> 4, origin_z >> 4);
+    let surv_ref = d.chunk_surv.borrow();
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -1646,6 +1651,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunFea
         false,
         &d.biof_memo,
         Some(&bio_loader),
+        // cont-236: the deco lane's survive channel reads the deco-start
+        // frozen band (gated; None-equivalent behavior when un-armed).
+        Some(&*surv_ref),
     );
     let olen = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
     if olen < 5 {
@@ -1969,6 +1977,13 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
             .bio_section(cx, cz, sy)
             .and_then(|b| crate::features_snap::parse_bio_section(&b))
     };
+    // cont-236: survive-channel deco-start snapshot (gated; no-op otherwise).
+    // The freeze point = the FIRST decoRunBatch entry of the scope
+    // (decoChunkBegin lacks env/bridge; the plan phase reads biomes only, no
+    // writes — so the first-batch entry IS the deco-start for every verdict
+    // input of this scope; this chunk's own ops apply first at its batch end).
+    surv_capture(d, level_ref, &hm_loader, origin_x >> 4, origin_z >> 4);
+    let surv_ref = d.chunk_surv.borrow();
     let chunk_level = crate::features_snap::ChunkLevel::new(
         level_ref,
         ov,
@@ -1988,6 +2003,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoRunBat
         false,
         &d.biof_memo,
         Some(&bio_loader),
+        // cont-236: the deco lane's survive channel reads the deco-start
+        // frozen band (gated; un-armed scope = verbatim fallthrough).
+        Some(&*surv_ref),
     );
     let b_t2 = b_now();
     // cont-190: the 3 GetPrimitiveArrayCritical pins per batch call are GONE.
@@ -2212,6 +2230,82 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoDecoSe
     decoration_seed(level_seed as i64, origin_x as i32, origin_z as i32) as jlong
 }
 
+/// cont-236: arm the survive-channel deco-start snapshot for the chunk scope
+/// (CRUS_SURVIVE_SNAP=1, default off = canon verbatim). Per scope: the
+/// surface-band sections of the 3x3 neighborhood are serialized ONCE from
+/// the live region and frozen for the whole chunk deco. The band range per
+/// neighbor chunk = [min(of_wg, ws_wg)-1 .. max(ws_wg)+13] over its 256
+/// columns from the WG heightmap handshake (candidates sit at/above the
+/// surface, wet-feature candidates at the ocean floor; +13 covers the
+/// placement spread and the below/above verdict reads). A chunk without a
+/// heightmap handshake (not filled) contributes NO band — its survive reads
+/// fall through to the container chain verbatim.
+///
+/// The freeze point = the FIRST decoRunBatch entry of the scope
+/// (decoChunkBegin lacks env/bridge; the plan phase reads biomes only — no
+/// writes — so the first-batch entry IS the deco-start for every verdict
+/// input of this scope; this chunk's own ops apply first at its batch end).
+unsafe fn surv_capture(
+    d: &crate::features_master::DecoCtx,
+    level: &JniLevel,
+    hm_loader: &dyn Fn(i32, i32) -> Option<std::sync::Arc<std::sync::Mutex<Vec<i32>>>>,
+    cx: i32,
+    cz: i32,
+) {
+    if !crate::features_survive::snap_enabled() {
+        return;
+    }
+    {
+        let surv = d.chunk_surv.borrow();
+        if surv.armed {
+            return;
+        }
+    }
+    let min_sec = level.min_y() >> 4;
+    let n_sec = (((level.max_y() - level.min_y()) / 16) as i32).max(1);
+    let mut bands: std::collections::HashMap<
+        (i32, i32),
+        Vec<(i32, std::sync::Arc<crate::features_snap::SnapSection>)>,
+    > = Default::default();
+    for dcx in -1..=1i32 {
+        for dcz in -1..=1i32 {
+            let (ncx, ncz) = (cx + dcx, cz + dcz);
+            let Some(hm) = hm_loader(ncx, ncz) else { continue };
+            let (lo, hi) = {
+                let hmv = hm.lock().unwrap();
+                if hmv.len() < 512 {
+                    continue;
+                }
+                let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+                for i in 0..256usize {
+                    let ws = hmv[i];
+                    let of = hmv[256 + i];
+                    lo = lo.min(of.min(ws) - 1);
+                    hi = hi.max(ws + 13);
+                }
+                (lo, hi)
+            };
+            if lo == i32::MAX {
+                continue;
+            }
+            let sec_lo = (lo >> 4).max(min_sec);
+            let sec_hi = (hi >> 4).min(min_sec + n_sec - 1);
+            let mut v = Vec::new();
+            for sy in sec_lo..=sec_hi {
+                if let Some(s) = level.snap_section(ncx, ncz, sy) {
+                    v.push((sy, std::sync::Arc::new(s)));
+                }
+            }
+            if !v.is_empty() {
+                bands.insert((ncx, ncz), v);
+            }
+        }
+    }
+    let mut surv = d.chunk_surv.borrow_mut();
+    surv.bands = bands;
+    surv.armed = true;
+}
+
 /// decoChunkBegin(ctx, cx, cz, minSectionY) — reset the chunk-scoped overlay
 /// + snapshot grid before the feature loop of chunk (cx, cz).
 #[no_mangle]
@@ -2237,6 +2331,9 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_decoChunkB
         d.chunk_ov_gen.set(d.chunk_ov_gen.get().wrapping_add(1));
         d.chunk_snap.borrow_mut().reset(cx, cz, min_sec_y);
         d.chunk_hms.borrow_mut().clear();
+        // cont-236: the survive-scope never outlives its chunk (re-armed at
+        // the first decoRunBatch of the NEW scope).
+        d.chunk_surv.borrow_mut().clear();
         d.chunk_zoom_seed.set(zoom_seed);
         // S1 batch carry never outlives its chunk (a batch sequence aborted
         // mid-way — server stop / lane fallback — must not leak ops into the
@@ -2408,6 +2505,10 @@ pub unsafe extern "system" fn Java_com_planeta_crussty_ChunkGenNative_oreRunConf
         false,
         &d.biof_memo,
         Some(&bio_loader),
+        // cont-236: the ORE lane stays verbatim (survive reads ride the
+        // container chain; the ore scope is per-placed-feature — the
+        // deco-start freeze semantics belong to the deco lane only).
+        None,
     );
     let olen = ((*tbl).v1_1.GetArrayLength)(env, out as jni_sys::jarray) as usize;
     if olen < 6 {
