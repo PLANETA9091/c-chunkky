@@ -274,6 +274,13 @@ public final class SyncGen {
             // O(rect x statuses) reflection calls per poll to O(rect) holder
             // lookups on the first poll + O(new completions) afterwards.
             int pside = var3 + 3;
+            // cont-234 phase 1 (CRUS_TICKMAP=1, diagnostic-only): per-poll
+            // status-curve sampling — holder materialization count + per-status
+            // completion counts logged on every COUNT CHANGE. Identifies which
+            // transition paces the admission wall (holder-materialization at
+            // the tick cadence vs task dispatch vs status execution).
+            boolean tickMap = "1".equals(System.getenv("CRUS_TICKMAP"));
+            int tmH = 0, tmTerr = -1, tmFeat = -1, tmLight = -1, tmFull = -1;
             Object[] pHolder = new Object[pside * pside];
             boolean[] pT = new boolean[pside * pside];
             boolean[] pF = new boolean[pside * pside];
@@ -400,6 +407,20 @@ public final class SyncGen {
                ready[1] = pCnt[1];
                ready[2] = pCnt[2];
                ready[3] = pCnt[3];
+               if (tickMap) {
+                  // count materialized holders cheaply: cached-ref scan
+                  int hN = 0;
+                  for (int piH = 0; piH < pHolder.length; piH++) {
+                     if (pHolder[piH] != null) hN++;
+                  }
+                  tmH = hN;
+                  if (pCnt[0] != tmTerr || pCnt[1] != tmFeat || pCnt[2] != tmLight || pCnt[3] != tmFull) {
+                     tmTerr = pCnt[0]; tmFeat = pCnt[1]; tmLight = pCnt[2]; tmFull = pCnt[3];
+                     LOG.info("[tickmap] wall=" + ((System.nanoTime() - burstStart) / 1000000L)
+                        + "ms h=" + tmH + " terr=" + tmTerr + " feat=" + tmFeat
+                        + " light=" + tmLight + " full=" + tmFull);
+                  }
+               }
                long nowN = System.nanoTime();
                for (int i = 0; i < 4; i++) {
                   if (!doneW[i] && ready[i] >= var27[i]) {
