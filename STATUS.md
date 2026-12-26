@@ -2247,3 +2247,6 @@ JAVA_HOME=/home/z/tools/jdk-25.0.5+8 SRV_DIR=$PWD/server \
 - PUMP=2 канон (env): кластер 2.935-2.975 против PUMP=1 3.24-3.29; PUMP=3 регресс 3.308 (подтверждён); DQ=1 нейтрал.
 - CrusstyAgent.jar: premain/agentmain redefineClasses + реестр патчей (CRUS_AGENT_PATCHES, ship-ноль патчей); redefine-ready=true на живой ноге. Дорожная карта к 3.0 в targets.md: P2-хвост (мобы/конверсия — Java-патчи), ore-глубокий рез (векторный unpack, per-mask flags), duty 72→85%, P0 admission.
 - Диагноз: протечка арма (c2: TERRAIN 0ms/inside=524 — staging-гонка, лег INVALID; валидность = TERRAIN>0 AND inside=576).
+
+## cont-234 phase 4 (2026-12-26): SNAP_POOL re-AB отброшен (+0.175); cont-234 scoreboard закрыт (CS6 invalid / CI=1 parity-broken / P2PUMP регрессия / DL нейтрал / SP регрессия); терминальная позиция: стена 4.47-5.17 ms/ch эры, канон so 0187bd4e + jar 82868770 не тронут через cont-233+234; 3.0 = moonrise-internals или native biome-staging
+
