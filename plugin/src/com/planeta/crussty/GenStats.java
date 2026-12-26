@@ -177,6 +177,7 @@ public final class GenStats {
       WIN_MIN_X = var0;
       WIN_MIN_Z = var1;
       WIN_N = var2;
+      DecoStats.diagLine("arm rect[" + var0 + "," + var1 + "," + var2 + "]");
       WIN_INSIDE.set(0L);
       WIN_TOTAL.set(0L);
       WIN_OUTSIDE.set(0L);

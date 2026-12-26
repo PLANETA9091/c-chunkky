@@ -367,6 +367,7 @@ public final class CoverStage {
                      }
 
                      STAGED_ACTIVE = true;
+                     DecoStats.diagLine("stage rect[" + winRx + "," + winRz + "," + winN + "] tickets=" + tickets.size());
                      mProcessTickets.invoke(var5m);
                   }
 

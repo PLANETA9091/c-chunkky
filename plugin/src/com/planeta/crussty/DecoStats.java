@@ -128,6 +128,38 @@ public final class DecoStats {
    static final AtomicLong POP_SKIP_PREARM_N = new AtomicLong();
    static final AtomicLong POP_SKIP_POSTARM_N = new AtomicLong();
    static final boolean POP_DIAG = "1".equals(System.getenv("CRUS_POP_DIAG"));
+   // cont-235 phase 1c: snap-stream diag — CRUS_SNAP_DIAG=<path>. One append-only
+   // timeline file per leg, RESET-PROOF (the cont-234 popdiag lesson: counters
+   // die at crusgenstats reset, the pre-arm span becomes invisible). Lines:
+   //   stage <ns> rect[x,z,n]        — CoverStage staging dispatch
+   //   arm <ns> rect[x,z,n]          — GenStats.window
+   //   pop <ns> cx cz armed skip     — DecoDriver.populate
+   //   run <ns> cx cz                — deco run start (per chunk)
+   //   snap <ns> sx sy sz len h      — decoSnapSection0 payload (crc32)
+   // All writes are best-effort (throwaway diag — a failed open disables the
+   // stream for the leg, never the gen).
+   static final String DIAG_PATH = System.getenv("CRUS_SNAP_DIAG");
+   static final Object DIAG_LOCK = new Object();
+   static volatile java.io.PrintWriter DIAG_OUT;
+   static volatile boolean DIAG_DEAD;
+   static final long DIAG_T0 = System.nanoTime();
+
+   static void diagLine(String var0) {
+      if (DIAG_PATH == null || DIAG_PATH.isEmpty() || DIAG_DEAD) {
+         return;
+      }
+      synchronized (DIAG_LOCK) {
+         try {
+            if (DIAG_OUT == null) {
+               DIAG_OUT = new java.io.PrintWriter(new java.io.BufferedWriter(new java.io.FileWriter(DIAG_PATH, true)), true);
+            }
+            DIAG_OUT.println((System.nanoTime() - DIAG_T0) + " " + var0);
+         } catch (Throwable var1) {
+            DIAG_DEAD = true;
+         }
+      }
+   }
+
    // cont-175: per-boundary-kind batch wall (RUN_TOTAL split by the batch's
    // stop reason: 0=END, 1=DELEGATE, 2=FREEZE, 3=FULL, 4=panic). The old
    // RUN_BY_NAME attribution divides each batch wall evenly over its runs

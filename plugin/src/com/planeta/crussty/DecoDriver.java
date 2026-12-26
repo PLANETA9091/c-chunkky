@@ -743,6 +743,7 @@ public final class DecoDriver extends BlockPopulator {
                   DecoStats.POP_SKIP_PREARM_N.incrementAndGet();
                }
             }
+            DecoStats.diagLine("pop " + var3 + " " + var4 + " armed=" + armedNow + " skip=" + skipNow);
          }
          if (decoSkippable(var3, var4)) {
             DecoStats.SKIP_COUNT.incrementAndGet();
@@ -915,6 +916,7 @@ public final class DecoDriver extends BlockPopulator {
       }
 
       ChunkGenNative.decoChunkBegin(var1, var3, var4, this.reg().getMinSectionY(), var16);
+      DecoStats.diagLine("run " + var3 + " " + var4);
       // cont-199 STRUCT POOL: submit BEFORE the plan phase (biome reads only,
       // no block writes) so the ~4.5ms of vanilla structure placement runs on
       // the pool while the lane plans. The lane joins right before its first
@@ -2478,15 +2480,33 @@ public final class DecoDriver extends BlockPopulator {
       long var4 = System.nanoTime();
       DecoStats.SNAP_SECTIONS.incrementAndGet();
 
+      ByteBuffer var6 = null;
       byte[] var7;
       try {
-         ByteBuffer var6 = this.decoSnapSection0(var1, var2, var3);
+         var6 = this.decoSnapSection0(var1, var2, var3);
          var7 = var6 == null ? null : var6.array();
       } finally {
          DecoStats.SNAP_SECTION_NS.addAndGet(System.nanoTime() - var4);
       }
 
+      // cont-235: hash only [0, position()) — the snapBuf backing array carries
+      // stale bytes beyond the payload; hashing the full array would flake.
+      int varPos = var6 == null ? -1 : var6.position();
+      long varH = -1L;
+      if (var6 != null) {
+         java.util.zip.CRC32 varC = new java.util.zip.CRC32();
+         varC.update(var6.array(), 0, varPos);
+         varH = varC.getValue();
+      }
+
+      DecoStats.diagLine("snap " + var1 + " " + var2 + " " + var3 + " len=" + varPos + " h=" + varH);
       return var7;
+   }
+
+   static long snapHash(byte[] var0) {
+      java.util.zip.CRC32 var1 = new java.util.zip.CRC32();
+      var1.update(var0);
+      return var1.getValue();
    }
 
    public byte[] decoSnapSectionRange(int var1, int var2, int var3, int var4) {
@@ -2519,6 +2539,7 @@ public final class DecoDriver extends BlockPopulator {
          DecoStats.SNAP_SECTION_NS.addAndGet(System.nanoTime() - var5);
       }
 
+      DecoStats.diagLine("snapr " + var1 + " " + var2 + " " + var3 + " n=" + var4 + " len=" + var13.length + " h=" + snapHash(var13));
       return var13;
    }
 
@@ -2621,6 +2642,7 @@ public final class DecoDriver extends BlockPopulator {
       int var5 = var3 - this.reg().getMinSectionY();
       ByteBuffer var6 = snapBuf(16384);
       var6.putInt(var3);
+      DecoStats.diagLine("snap0 " + var1 + " " + var3 + " " + var2);
       if (var5 >= 0 && var5 < var4.getSectionsCount()) {
          LevelChunkSection var7 = var4.getSection(var5);
          ArrayList<String> var8 = new ArrayList<>();
