@@ -1,3 +1,9 @@
+## cont-236 phase 3 (2026-12-27): canon-bump ИСПОЛНЕН — jar-канон 82868770 → 39f39426 (FrozenCache default ON), so 0187bd4e стоит; kill-switch CRUS_DECO_FROZEN=0 = verbatim 82868770-семантика (boot-маркер on=false ✓); goldens 118/118 стоят (so бит-в-бит, Java-side only); decoab re-baseline pending (инструмент вне sandbox #52)
+
+- Основание canon-bump: FROZEN voxel-парити 2/8/6 = 100% water[level], deco placement 0 diffs; perf-нейтрал (mean 3.81 vs gate-off 3.83); jar live в plugins с md5 ✓; kill верифицирован. SurvScope (phase 1) = source-архив (native/src/features_survive.rs, default OFF, deployed so его не содержит) — Java FrozenCache покрывает survive-канал шире. Rust source НЕ потерян (в репо с b2de2ca0).
+- До re-baseline критерий паритета = voxel_diff_236.py FROZEN-класс (2/8/6 water-level полоса).
+- **Канон: so 0187bd4e + jar 39f39426.** ⏰ Ротация PAT по окончании кампании.
+
 ## cont-236 phase 2 (2026-12-27, sandbox #52 RECOVERY #52): FrozenCache aggressive deco-surgery — полный live-state снапшот на deco-старт (24 секции + heightmaps + wouldSurvive→LevelReader proxy), FROZEN voxel-диффы 2/8/6 = 100% water[level], deco placement 0 diffs, pass-2 wall 3.82/4.16/3.47 vs gate-off 3.83 — perf-нейтрал; KEPT (determinism), deployed jar 39f39426; git-репо восстановлен с remote (Урок #53: push сразу после commit)
 
 - **RECOVERY #52**: рецикл снёс .git кампании (stub «Initial commit»); re-clone remote **c-chunkky** HEAD b2de2ca0, /tmp/my-project уцелел ВТРЕТИЙ РАЗ (build236, src236-декомп, pair236 FROZEN-regions) → фаза-2 восстановлена. Rust source .so отсутствует (натив не тронут, so 0187bd4e бит-в-бит).
