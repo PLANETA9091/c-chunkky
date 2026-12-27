@@ -1,0 +1,4 @@
+STASH-P3 vs BASE-S: exact_voxel_diffs=4 diff_sections=1 diff_chunks=1
+        4  minecraft:water[level=1] -> minecraft:air
+   pos (3009, 3000, 3, 19, 1, 'minecraft:water[level=1]', 'minecraft:air')
+   pos (3009, 3000, 4, 19, 1, 'minecraft:water[level=1]', 'minecraft:air')

@@ -1,3 +1,12 @@
+## cont-237 phase 1 (2026-12-27): serve-stash (javaagent) — CompoundTag stash на ленивом save, serve на reload: TERRAIN 351→259-277 (pass-2) / →105 (pass-3); pass-2 mean 3.46 vs base 3.7-3.82 (−0.3, эра-шум), pass-3 2.10-2.44 ≤ 3.0 ✓; парити 0/4 voxel diffs (water-класс); kill CRUS_SERVE_STASH=0 = verbatim
+
+- Хуки MoonriseRegionFileIO: loadDataAsync Completable+BiConsumer (serve), scheduleSave CompoundTag+Completable-lazy (put; ленивый = РЕАЛЬНЫЙ unload-путь, put=4331/лега). Serve = peek LRU cap 1024. javaagent + addURL в bootstrap CL (add-opens обязателен); paper-26.3.jar не патчится (paperclip перевалидирует).
+- Отброшено: TAIL-хук на SerializableChunkData.write ARETURN — тихо ломал save (pass-2/3 реген, STASH-S/V/W аномалии); CompoundTag-scheduleSave = не unload-путь (census 0 hits); TAIL-урок: маркер-полоса 47 lines = 40+v%500, не путать с call-объёмом.
+- Парити: STASH-T vs BASE-S = 0 diffs; STASH-P3 vs BASE-S = 4 (100% water[level]); deco/fill = 0.
+- Perf: pass-2 stash 3.10/3.47/3.81 (mean 3.46) vs base 3.48-3.82; pass-3 stash 2.10-2.44 ≤ 3.0 ✓. Tickmap pass-2: idle-then-burst 250ms (2 тик-цикла dispatch) + FULL-climb 99ms + tail 90ms. POLL_MS=3 нейтрален (P3 leg).
+- Статус: KEPT-pending, дефолт ON за kill CRUS_SERVE_STASH=0. Canon so 0187bd4e + jar 39f39426 БЕЗ ИЗМЕНЕНИЙ. Phase 2 = tick-cadence probe (pass-2 3.46 → 3.0 = −70ms, dispatch-ритм moonrise). Артефакты: build237/, scripts/run237*.sh, bench/stash237_*, pair236/{BASE-S,STASH-*}.
+- **Канон: so 0187bd4e + jar 39f39426 БЕЗ ИЗМЕНЕНИЙ.** ⏰ Ротация PAT по окончании кампании.
+
 ## cont-236 phase 3 (2026-12-27): canon-bump ИСПОЛНЕН — jar-канон 82868770 → 39f39426 (FrozenCache default ON), so 0187bd4e стоит; kill-switch CRUS_DECO_FROZEN=0 = verbatim 82868770-семантика (boot-маркер on=false ✓); goldens 118/118 стоят (so бит-в-бит, Java-side only); decoab re-baseline pending (инструмент вне sandbox #52)
 
 - Основание canon-bump: FROZEN voxel-парити 2/8/6 = 100% water[level], deco placement 0 diffs; perf-нейтрал (mean 3.81 vs gate-off 3.83); jar live в plugins с md5 ✓; kill верифицирован. SurvScope (phase 1) = source-архив (native/src/features_survive.rs, default OFF, deployed so его не содержит) — Java FrozenCache покрывает survive-канал шире. Rust source НЕ потерян (в репо с b2de2ca0).
