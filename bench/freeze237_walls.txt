@@ -1,0 +1,13 @@
+# cont-237 phase 2 (unload-freeze) pass walls — WN=11, rect 3000..3011, 3 passes
+>   [18:02:07 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=3305ms per-chunk=22.95ms waves=[TERRAIN 1672ms | FEATURES 3102ms | LIGHT 0ms | FULL 3194ms]
+>   [18:02:18 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=99ms per-chunk=0.69ms waves=[TERRAIN 0ms | FEATURES 0ms | LIGHT 0ms | FULL 0ms]
+>   [18:02:29 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=554ms per-chunk=3.85ms waves=[TERRAIN 308ms | FEATURES 308ms | LIGHT 0ms | FULL 478ms]
+>   [18:05:57 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=3038ms per-chunk=21.10ms waves=[TERRAIN 1653ms | FEATURES 2903ms | LIGHT 0ms | FULL 2955ms]
+>   [18:06:08 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=150ms per-chunk=1.04ms waves=[TERRAIN 0ms | FEATURES 57ms | LIGHT 0ms | FULL 57ms]
+>   [18:06:19 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=95ms per-chunk=0.66ms waves=[TERRAIN 0ms | FEATURES 0ms | LIGHT 0ms | FULL 0ms]
+>   [18:08:32 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=3399ms per-chunk=23.60ms waves=[TERRAIN 1656ms | FEATURES 2402ms | LIGHT 0ms | FULL 3302ms]
+>   [18:08:43 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=149ms per-chunk=1.03ms waves=[TERRAIN 0ms | FEATURES 56ms | LIGHT 0ms | FULL 56ms]
+>   [18:08:54 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=148ms per-chunk=1.03ms waves=[TERRAIN 1ms | FEATURES 61ms | LIGHT 61ms | FULL 61ms]
+>   [18:10:57 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=2949ms per-chunk=20.48ms waves=[TERRAIN 1654ms | FEATURES 2702ms | LIGHT 0ms | FULL 2890ms]
+>   [18:11:08 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=550ms per-chunk=3.82ms waves=[TERRAIN 306ms | FEATURES 306ms | LIGHT 0ms | FULL 456ms]
+>   [18:11:19 INFO]: [CrusstyGen] [waves2] world rect[3000..3011,3000..3011] wall=350ms per-chunk=2.43ms waves=[TERRAIN 106ms | FEATURES 106ms | LIGHT 0ms | FULL 256ms]

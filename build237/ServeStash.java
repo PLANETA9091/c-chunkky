@@ -38,6 +38,45 @@ public final class ServeStash {
     private static final int CAP = capFromEnv();
     private static final Cancellable NOOP_CANCEL = () -> false;
 
+    // ===== cont-237 phase 2: unload-freeze =====
+    // While the freeze window is active (recent CHUNK_DATA load activity), the
+    // ChunkUnloadQueue.addChunk hook no-ops so holders survive between the native
+    // waves (tickets removed -> holders would die -> the next wave re-loads the
+    // whole universe from disk/stash). Frozen holders carry no tickets, so they are
+    // not ticked - no fluid/random-tick drift; the next wave re-uses the in-memory
+    // chunk instead of re-paying load+parse+convert.
+    public static final boolean FREEZE_ON = !"0".equals(System.getenv("CRUS_SERVE_FREEZE"));
+    private static final long FREEZE_MS = freezeMsFromEnv();
+    public static volatile long LAST_LOAD_NS = 0L;
+    public static final java.util.concurrent.atomic.AtomicLong FREEZE_SKIP = new java.util.concurrent.atomic.AtomicLong();
+
+    private static long freezeMsFromEnv() {
+        try {
+            String s = System.getenv("CRUS_SERVE_FREEZE_MS");
+            if (s == null || s.trim().isEmpty()) return 1200L;
+            return Long.parseLong(s.trim());
+        } catch (Exception e) {
+            return 1200L;
+        }
+    }
+
+    /** Hook target: ChunkUnloadQueue.addChunk(int,int)Z. true = caller assumes queued. */
+    public static boolean onUnloadQueueAdd() {
+        if (!ON || !FREEZE_ON) return false;
+        long now = System.nanoTime();
+        if (now - LAST_LOAD_NS <= FREEZE_MS * 1_000_000L) {
+            FREEZE_SKIP.incrementAndGet();
+            return true;
+        }
+        return false;
+    }
+
+    /** Hook target: ChunkHolderManager add/removeTicketAtLevel (5-arg internal). Refreshes the freeze window. */
+    public static void onTicketOp() {
+        if (!ON || !FREEZE_ON) return;
+        LAST_LOAD_NS = System.nanoTime();
+    }
+
     private static final Map<ServerLevel, Map<Long, CompoundTag>> BY_LEVEL = new ConcurrentHashMap<>();
     static final AtomicLong PUT = new AtomicLong();
     static final AtomicLong HIT = new AtomicLong();
@@ -76,6 +115,7 @@ public final class ServeStash {
     /** Hook target: MoonriseRegionFileIO.scheduleSave(ServerLevel,int,int,CompoundTag,RegionFileType,Priority). */
     public static void onSave(ServerLevel level, int x, int z, CompoundTag tag, RegionFileType type) {
         if (!ON || tag == null || !isChunkType(type)) return;
+        tlPut();
         mapFor(level).put(key(x, z), tag);
         long p = PUT.incrementAndGet();
         if (DIAG && p % 250 == 0) LOG.info("[serve-stash] put#" + p + " (" + x + "," + z + ")");
@@ -89,9 +129,10 @@ public final class ServeStash {
             Map<Long, CompoundTag> m = BY_LEVEL.get(level);
             t = m == null ? null : m.get(key(x, z));
         }
-        if (t == null) { MISS.incrementAndGet(); return null; }
+        if (t == null) { LAST_LOAD_NS = System.nanoTime(); tlEvent(false, x, z, true); MISS.incrementAndGet(); return null; }
         long h = HIT.incrementAndGet();
         if (DIAG) LOG.info("[serve-stash] hit-comp#" + h + " (" + x + "," + z + ")");
+        tlEvent(true, x, z, true);
         return Completable.completed(t);
     }
 
@@ -103,10 +144,13 @@ public final class ServeStash {
             Map<Long, CompoundTag> m = BY_LEVEL.get(level);
             t = m == null ? null : m.get(key(x, z));
         }
-        if (t == null) { MISS.incrementAndGet(); return null; }
+        if (t == null) { LAST_LOAD_NS = System.nanoTime(); tlEvent(false, x, z, false); MISS.incrementAndGet(); return null; }
         long h = HIT.incrementAndGet();
         if (DIAG) LOG.info("[serve-stash] hit-bi#" + h + " (" + x + "," + z + ")");
+        tlEvent(true, x, z, false);
+        long c0 = TL ? System.nanoTime() : 0L;
         cb.accept(t, null);
+        if (TL) tlCb(System.nanoTime() - c0);
         return NOOP_CANCEL;
     }
 
@@ -165,6 +209,7 @@ public final class ServeStash {
         try {
             src.thenAccept((CompoundTag tag) -> {
                 if (tag == null) return;
+                tlPut();
                 mapFor(level).put(key(fx, fz), tag);
                 GLOBAL.put(key(fx, fz), tag);
                 long p = PUT.incrementAndGet();
@@ -176,6 +221,110 @@ public final class ServeStash {
     }
 
     private ServeStash() {}
+    // ===== cont-237 phase 2: serve-timeline (CRUS_SERVE_TL=1) =====
+    // Pass-scoped timeline of hook events (load dispatch + stash hits + parse time +
+    // unload-puts). Auto-splits into passes on 2s event gaps, dumps one line per pass.
+    private static final boolean TL = "1".equals(System.getenv("CRUS_SERVE_TL"));
+    private static final Object TL_LOCK = new Object();
+    private static long tlFirst = -1L;
+    private static long tlLast = 0L;
+    private static long tlCbNs = 0L;
+    private static long tlCbMax = 0L;
+    private static long tlFirstCb = -1L;
+    private static long tlLastCb = 0L;
+    private static long tlHits = 0L;
+    private static long tlMiss = 0L;
+    private static long tlPuts = 0L;
+    private static long tlFirstPut = -1L;
+    private static long tlLastPut = 0L;
+    private static long tlCompHit = 0L, tlCompMiss = 0L, tlBiHit = 0L, tlBiMiss = 0L;
+    private static final java.util.Map<Long, Integer> TL_PERCHUNK = new java.util.HashMap<>();
+    private static final StringBuilder TL_SECOND = new StringBuilder();
+    private static final int[] TL_BUCKETS = new int[96];
+
+    private static void tlEvent(boolean hit, int x, int z, boolean comp) {
+        if (!TL) return;
+        long now = System.nanoTime();
+        synchronized (TL_LOCK) {
+            if (tlFirst >= 0L && now - tlLast > 2_000_000_000L) tlDump("(gap-split)");
+            long off = tlFirst < 0L ? 0L : now - tlFirst;
+            if (tlFirst < 0L) {
+                tlFirst = now;
+                LOG.info("[stash-tl] pass-start (" + x + "," + z + " " + (hit ? "hit" : "miss") + (comp ? " comp" : " bi") + ")");
+            }
+            tlLast = now;
+            if (hit) tlHits++; else tlMiss++;
+            if (comp) { if (hit) tlCompHit++; else tlCompMiss++; }
+            else { if (hit) tlBiHit++; else tlBiMiss++; }
+            long k = ((long) x << 32) ^ (z & 0xFFFFFFFFL);
+            Integer pc = TL_PERCHUNK.merge(k, 1, Integer::sum);
+            if (pc == 2 && TL_SECOND.length() < 320) {
+                TL_SECOND.append(' ').append(off / 1_000_000L).append("ms(").append(x).append(',').append(z).append(')');
+            }
+            int b = (int) (off / 25_000_000L);
+            if (b < 0) b = 0;
+            if (b >= TL_BUCKETS.length) b = TL_BUCKETS.length - 1;
+            TL_BUCKETS[b]++;
+        }
+    }
+
+    private static void tlCb(long ns) {
+        if (!TL) return;
+        synchronized (TL_LOCK) {
+            tlCbNs += ns;
+            if (ns > tlCbMax) tlCbMax = ns;
+        }
+    }
+
+    private static void tlPut() {
+        if (!TL) return;
+        long now = System.nanoTime();
+        synchronized (TL_LOCK) {
+            if (tlFirst >= 0L && now - tlLast > 2_000_000_000L) tlDump("(gap-split)");
+            if (tlFirst < 0L) return;
+            tlLast = now;
+            tlPuts++;
+            if (tlFirstPut < 0L) tlFirstPut = now - tlFirst;
+            tlLastPut = now - tlFirst;
+        }
+    }
+
+    private static void tlDump(String tag) {
+        if (tlFirst < 0L) return;
+        StringBuilder sb = new StringBuilder("[stash-tl] pass").append(tag);
+        sb.append(" dur=").append((tlLast - tlFirst) / 1_000_000L).append("ms");
+        sb.append(" hits=").append(tlHits).append(" miss=").append(tlMiss).append(" puts=").append(tlPuts);
+        sb.append(" cbSum=").append(tlCbNs / 1_000_000L).append("ms cbMax=").append(tlCbMax / 1_000_000L).append("ms");
+        if (tlFirstCb >= 0L) sb.append(" cbSpan=").append((tlFirstCb - tlFirst) / 1_000_000L)
+            .append("..").append((tlLastCb - tlFirst) / 1_000_000L).append("ms");
+        if (tlFirstPut >= 0L) sb.append(" putSpan=").append(tlFirstPut / 1_000_000L)
+            .append("..").append(tlLastPut / 1_000_000L).append("ms");
+        sb.append(" comp(h=").append(tlCompHit).append(" m=").append(tlCompMiss)
+            .append(") bi(h=").append(tlBiHit).append(" m=").append(tlBiMiss).append(')');
+        int[] hist = new int[8];
+        int maxLoad = 0;
+        for (Integer v : TL_PERCHUNK.values()) {
+            int c = Math.min(v.intValue(), 6);
+            hist[c]++;
+            if (v.intValue() > maxLoad) maxLoad = v.intValue();
+        }
+        sb.append(" perchunk(1/2/3/4/5/6+").append(hist[1]).append('/').append(hist[2]).append('/')
+            .append(hist[3]).append('/').append(hist[4]).append('/').append(hist[5]).append('/')
+            .append(hist[6]).append(" max=").append(maxLoad).append(')');
+        if (TL_SECOND.length() > 0) sb.append(" second[").append(TL_SECOND).append(" ]");
+        int last = 0;
+        for (int i = 0; i < TL_BUCKETS.length; i++) if (TL_BUCKETS[i] > 0) last = i;
+        sb.append(" grid25=[");
+        for (int i = 0; i <= last; i++) sb.append(TL_BUCKETS[i]).append(i == last ? ']' : ',');
+        LOG.info(sb.toString());
+        tlFirst = -1L; tlLast = 0L; tlCbNs = 0L; tlCbMax = 0L; tlFirstCb = -1L; tlLastCb = 0L;
+        tlHits = 0L; tlMiss = 0L; tlPuts = 0L; tlFirstPut = -1L; tlLastPut = 0L;
+        tlCompHit = 0L; tlCompMiss = 0L; tlBiHit = 0L; tlBiMiss = 0L;
+        TL_PERCHUNK.clear();
+        TL_SECOND.setLength(0);
+        java.util.Arrays.fill(TL_BUCKETS, 0);
+    }
+
     // ===== save-path probe (cont-237 phase 0) =====
     private static final java.util.concurrent.atomic.AtomicLong PROBE = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.Map<String, java.util.concurrent.atomic.AtomicLong> PROBE_HITS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -190,7 +339,10 @@ public final class ServeStash {
         if (v <= 40L || v % 500L == 0) LOG.info("[serve-probe] " + site + " #" + v);
     }
     public static void dumpProbe() {
-        LOG.info("[serve-probe] FINAL put=" + PUT + " hit=" + HIT + " miss=" + MISS + " sites=" + PROBE_HITS);
+        LOG.info("[serve-probe] FINAL put=" + PUT + " hit=" + HIT + " miss=" + MISS + " freezeSkip=" + FREEZE_SKIP + " sites=" + PROBE_HITS);
+        if (TL) {
+            synchronized (TL_LOCK) { tlDump("(final)"); }
+        }
     }
 
 }

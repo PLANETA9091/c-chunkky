@@ -40,6 +40,8 @@ import org.objectweb.asm.tree.VarInsnNode;
  */
 public final class ServeAgent {
     private static final String IO_CLASS = "ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO";
+    private static final String UNLOAD_CLASS = "ca/spottedleaf/moonrise/patches/chunk_system/queue/ChunkUnloadQueue";
+    private static final String CHM_CLASS = "ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager";
     private static final String STASH = "com/planeta/crussty/ServeStash";
     private static final String RFT_DESC = "Lca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO$RegionFileType;";
     private static final String RFT_INT = "ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO$RegionFileType";
@@ -103,17 +105,83 @@ public final class ServeAgent {
         @Override
         public byte[] transform(ClassLoader cl, String cn, Class<?> redefined, ProtectionDomain pd, byte[] b) {
             boolean stashTarget = IO_CLASS.equals(cn);
+            boolean unloadTarget = UNLOAD_CLASS.equals(cn);
+            boolean chmTarget = CHM_CLASS.equals(cn);
             boolean probeTarget = PROBE_CLASSES.contains(cn);
-            if (!stashTarget && !probeTarget) return null;
+            if (!stashTarget && !unloadTarget && !chmTarget && !probeTarget) return null;
             try {
                 ensureStashVisible(cl);
                 if (stashTarget) return patch(b);
+                if (unloadTarget) return patchUnload(b);
+                if (chmTarget) return patchTicketOps(b);
                 return probePatch(cn, b);
             } catch (Throwable t) {
                 t.printStackTrace();
                 return null;
             }
         }
+    }
+
+    /**
+     * cont-237 phase 2 ticket-op refresh: head hooks on the 5-arg internal
+     * addTicketAtLevel/removeTicketAtLevel. Any ticket op (the native waves add and
+     * remove their wave tickets) refreshes the freeze window so the wave-end unload
+     * attempts stay frozen until the pass cycle is over.
+     */
+    static byte[] patchTicketOps(byte[] src) throws Exception {
+        ClassNode cn = new ClassNode();
+        new ClassReader(src).accept(cn, 0);
+        int ops = 0;
+        for (MethodNode mn : cn.methods) {
+            boolean isAdd = mn.name.equals("addTicketAtLevel")
+                && mn.desc.equals("(Lnet/minecraft/server/level/TicketType;JILjava/lang/Object;Z)Z");
+            boolean isRemove = mn.name.equals("removeTicketAtLevel")
+                && mn.desc.equals("(Lnet/minecraft/server/level/TicketType;JILjava/lang/Object;Z)Z");
+            if (!isAdd && !isRemove) continue;
+            InsnList ins = new InsnList();
+            ins.add(new MethodInsnNode(Opcodes.INVOKESTATIC, STASH, "onTicketOp", "()V", false));
+            mn.instructions.insert(ins);
+            ops++;
+        }
+        if (ops == 0) return null;
+        ClassWriter w = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cn.accept(w);
+        System.out.println("[serve-agent] ticket-op refresh hooks added: " + ops);
+        return w.toByteArray();
+    }
+
+    /**
+     * cont-237 phase 2 unload-freeze: head hook on ChunkUnloadQueue.addChunk(II)Z.
+     * While the freeze window is active (recent load activity), the hook returns true
+     * (= "added", but nothing queued) so holders survive between waves; otherwise the
+     * vanilla body runs verbatim. Same frame discipline as the load hooks.
+     */
+    static byte[] patchUnload(byte[] src) throws Exception {
+        ClassNode cn = new ClassNode();
+        new ClassReader(src).accept(cn, 0);
+        boolean changed = false;
+        for (MethodNode mn : cn.methods) {
+            if (!mn.name.equals("addChunk") || !mn.desc.equals("(II)Z")) continue;
+            InsnList ins = new InsnList();
+            ins.add(new MethodInsnNode(Opcodes.INVOKESTATIC, STASH, "onUnloadQueueAdd", "()Z", false));
+            JumpInsnNode ifEq = new JumpInsnNode(Opcodes.IFEQ, null);
+            ins.add(ifEq);
+            ins.add(new InsnNode(Opcodes.ICONST_1));
+            ins.add(new InsnNode(Opcodes.IRETURN));
+            ins.add(new FrameNode(Opcodes.F_FULL, 3,
+                new Object[] { cn.name, Opcodes.INTEGER, Opcodes.INTEGER }, 0, new Object[0]));
+            LabelNode ln = new LabelNode();
+            ins.add(ln);
+            ifEq.label = ln;
+            mn.instructions.insert(ins);
+            changed = true;
+            System.out.println("[serve-agent] unload-freeze hook added: ChunkUnloadQueue.addChunk");
+        }
+        if (!changed) return null;
+        ClassWriter w = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cn.accept(w);
+        System.out.println("[serve-agent] patched " + UNLOAD_CLASS + " freezeHook=1");
+        return w.toByteArray();
     }
 
 
