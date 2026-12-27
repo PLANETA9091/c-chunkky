@@ -1,0 +1,5 @@
+FROZEN1 vs FROZEN2: exact_voxel_diffs=2 diff_sections=1 diff_chunks=1
+        1  minecraft:water[level=1] -> minecraft:water
+        1  minecraft:water[level=2] -> minecraft:water[level=1]
+   pos (3009, 3010, 13, 62, 12, 'minecraft:water[level=1]', 'minecraft:water')
+   pos (3009, 3010, 13, 62, 13, 'minecraft:water[level=2]', 'minecraft:water[level=1]')

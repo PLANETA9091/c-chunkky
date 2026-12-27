@@ -1,0 +1,1 @@
+/home/z/my-project/versions/26.3/paper-26.3.jar:/tmp/paperapi/META-INF/libraries/io/papermc/paper/paper-api/26.3.build.222-stable/paper-api-26.3.build.222-stable.jar:/home/z/my-project/server263/plugins/CrusstyGen.jar:/tmp/jspecify-0.jar

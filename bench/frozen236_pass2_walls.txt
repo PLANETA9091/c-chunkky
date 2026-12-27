@@ -1,0 +1,14 @@
+# cont-236 phase-2 pass-2 window wall (window arm metric, per-chunk ms/ch; verified 2026-12-27 from server263/run236_*.out)
+# FROZEN1-3 = FrozenCache build 39f39426 gate-ON (boot marker on=true, deco-start capture secs=24); BASE1 = same build gate-OFF (CRUS_DECO_FROZEN=0, boot marker on=false)
+== run236_FROZEN1.out
+wall=3044ms per-chunk=21.14ms
+wall=550ms per-chunk=3.82ms
+== run236_FROZEN2.out
+wall=3492ms per-chunk=24.25ms
+wall=599ms per-chunk=4.16ms
+== run236_FROZEN3.out
+wall=3443ms per-chunk=23.91ms
+wall=499ms per-chunk=3.47ms
+== run236_BASE1.out
+wall=2938ms per-chunk=20.40ms
+wall=552ms per-chunk=3.83ms
