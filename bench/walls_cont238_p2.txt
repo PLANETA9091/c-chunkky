@@ -1,0 +1,12 @@
+--- FC-500
+wall=3367ms per-chunk=23.38ms
+wall=170ms per-chunk=1.18ms
+wall=159ms per-chunk=1.10ms
+--- FC-DEF
+wall=3403ms per-chunk=23.63ms
+wall=169ms per-chunk=1.17ms
+wall=172ms per-chunk=1.19ms
+--- FC-B2
+wall=3491ms per-chunk=24.24ms
+wall=152ms per-chunk=1.06ms
+wall=151ms per-chunk=1.05ms

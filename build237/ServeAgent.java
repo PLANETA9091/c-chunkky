@@ -56,7 +56,10 @@ public final class ServeAgent {
         }
         inst.addTransformer(new Transformer(), false);
         System.out.println("[serve-agent] armed at " + agentJarPath + ", CRUS_SERVE_STASH=" + System.getenv("CRUS_SERVE_STASH")
-            + " cap=" + System.getenv("CRUS_SERVE_STASH_CAP"));
+            + " cap=" + System.getenv("CRUS_SERVE_STASH_CAP")
+            + " freeze=" + System.getenv("CRUS_SERVE_FREEZE")
+            + " freezeMs=" + System.getenv("CRUS_SERVE_FREEZE_MS")
+            + " freezeCapMs=" + System.getenv("CRUS_SERVE_FREEZE_CAP_MS"));
     }
 
     static volatile String agentJarPath = "/home/z/my-project/build237/serveagent.jar";

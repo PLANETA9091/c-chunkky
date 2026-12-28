@@ -1,0 +1,15 @@
+=== FC-DEF-vs-A2
+FC-DEF vs A2: exact_voxel_diffs=36 diff_sections=4 diff_chunks=4
+       14  minecraft:water[level=8] -> minecraft:air
+       13  minecraft:water[level=1] -> minecraft:air
+        5  minecraft:water[level=2] -> minecraft:air
+        4  minecraft:water -> minecraft:air
+=== FC-500-vs-A2
+FC-500 vs A2: exact_voxel_diffs=4 diff_sections=1 diff_chunks=1
+        4  minecraft:air -> minecraft:water[level=1]
+=== FC-B2-vs-FC-DEF
+FC-B2 vs FC-DEF: exact_voxel_diffs=34 diff_sections=4 diff_chunks=4
+       14  minecraft:air -> minecraft:water[level=8]
+       13  minecraft:air -> minecraft:water[level=1]
+        4  minecraft:air -> minecraft:water
+        2  minecraft:air -> minecraft:water[level=2]

@@ -1,0 +1,16 @@
+=== A2-vs-A1b
+A2 vs A1b: exact_voxel_diffs=4 diff_sections=1 diff_chunks=1
+        4  minecraft:water[level=1] -> minecraft:air
+=== A2-vs-R1
+A2 vs R1: exact_voxel_diffs=5 diff_sections=2 diff_chunks=2
+        4  minecraft:water[level=1] -> minecraft:air
+        1  minecraft:water[level=1] -> minecraft:water[level=2]
+=== A2-vs-P1
+A2 vs P1: exact_voxel_diffs=34 diff_sections=5 diff_chunks=5
+       14  minecraft:air -> minecraft:water[level=8]
+       12  minecraft:air -> minecraft:water[level=1]
+        4  minecraft:air -> minecraft:water
+=== A2-vs-A1
+A2 vs A1: exact_voxel_diffs=5 diff_sections=2 diff_chunks=2
+        4  minecraft:water[level=1] -> minecraft:air
+        1  minecraft:water[level=1] -> minecraft:water[level=2]

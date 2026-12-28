@@ -47,8 +47,19 @@ public final class ServeStash {
     // chunk instead of re-paying load+parse+convert.
     public static final boolean FREEZE_ON = !"0".equals(System.getenv("CRUS_SERVE_FREEZE"));
     private static final long FREEZE_MS = freezeMsFromEnv();
+    // cont-238 phase 2: bounded freeze. A continuously refreshed window (ticket/load
+    // events less than FREEZE_MS apart, e.g. players roaming forever) would pin holders
+    // indefinitely - a live server could accumulate holders for hours. FREEZE_CAP_MS
+    // bounds one continuous freeze epoch: once the uptime exceeds the cap, the next
+    // unload-sweep add passes through (drain cycle) and the freeze re-arms on the next
+    // ticket/load event. Bench invariance: legs never hold freeze continuously for the
+    // default cap (60s), so shipped bench semantics are bit-identical.
+    private static final long FREEZE_CAP_MS = freezeCapFromEnv();
     public static volatile long LAST_LOAD_NS = 0L;
+    public static volatile long FREEZE_EPOCH_NS = 0L;
+    public static volatile boolean FREEZE_ACTIVE = false;
     public static final java.util.concurrent.atomic.AtomicLong FREEZE_SKIP = new java.util.concurrent.atomic.AtomicLong();
+    public static final java.util.concurrent.atomic.AtomicLong FREEZE_CAP_DRAIN = new java.util.concurrent.atomic.AtomicLong();
 
     private static long freezeMsFromEnv() {
         try {
@@ -60,21 +71,44 @@ public final class ServeStash {
         }
     }
 
+    private static long freezeCapFromEnv() {
+        try {
+            String s = System.getenv("CRUS_SERVE_FREEZE_CAP_MS");
+            if (s == null || s.trim().isEmpty()) return 60000L;
+            return Long.parseLong(s.trim());
+        } catch (Exception e) {
+            return 60000L;
+        }
+    }
+
+    /** Arms/refreshes the freeze window (ticket ops + CHUNK_DATA load misses). */
+    private static void freezeEvent() {
+        long now = System.nanoTime();
+        if (!FREEZE_ACTIVE) { FREEZE_ACTIVE = true; FREEZE_EPOCH_NS = now; }
+        LAST_LOAD_NS = now;
+    }
+
     /** Hook target: ChunkUnloadQueue.addChunk(int,int)Z. true = caller assumes queued. */
     public static boolean onUnloadQueueAdd() {
         if (!ON || !FREEZE_ON) return false;
         long now = System.nanoTime();
         if (now - LAST_LOAD_NS <= FREEZE_MS * 1_000_000L) {
+            if (FREEZE_CAP_MS > 0L && now - FREEZE_EPOCH_NS > FREEZE_CAP_MS * 1_000_000L) {
+                FREEZE_ACTIVE = false;
+                FREEZE_CAP_DRAIN.incrementAndGet();
+                return false;
+            }
             FREEZE_SKIP.incrementAndGet();
             return true;
         }
+        FREEZE_ACTIVE = false;
         return false;
     }
 
     /** Hook target: ChunkHolderManager add/removeTicketAtLevel (5-arg internal). Refreshes the freeze window. */
     public static void onTicketOp() {
         if (!ON || !FREEZE_ON) return;
-        LAST_LOAD_NS = System.nanoTime();
+        freezeEvent();
     }
 
     private static final Map<ServerLevel, Map<Long, CompoundTag>> BY_LEVEL = new ConcurrentHashMap<>();
@@ -129,7 +163,7 @@ public final class ServeStash {
             Map<Long, CompoundTag> m = BY_LEVEL.get(level);
             t = m == null ? null : m.get(key(x, z));
         }
-        if (t == null) { LAST_LOAD_NS = System.nanoTime(); tlEvent(false, x, z, true); MISS.incrementAndGet(); return null; }
+        if (t == null) { freezeEvent(); tlEvent(false, x, z, true); MISS.incrementAndGet(); return null; }
         long h = HIT.incrementAndGet();
         if (DIAG) LOG.info("[serve-stash] hit-comp#" + h + " (" + x + "," + z + ")");
         tlEvent(true, x, z, true);
@@ -144,7 +178,7 @@ public final class ServeStash {
             Map<Long, CompoundTag> m = BY_LEVEL.get(level);
             t = m == null ? null : m.get(key(x, z));
         }
-        if (t == null) { LAST_LOAD_NS = System.nanoTime(); tlEvent(false, x, z, false); MISS.incrementAndGet(); return null; }
+        if (t == null) { freezeEvent(); tlEvent(false, x, z, false); MISS.incrementAndGet(); return null; }
         long h = HIT.incrementAndGet();
         if (DIAG) LOG.info("[serve-stash] hit-bi#" + h + " (" + x + "," + z + ")");
         tlEvent(true, x, z, false);
@@ -339,7 +373,8 @@ public final class ServeStash {
         if (v <= 40L || v % 500L == 0) LOG.info("[serve-probe] " + site + " #" + v);
     }
     public static void dumpProbe() {
-        LOG.info("[serve-probe] FINAL put=" + PUT + " hit=" + HIT + " miss=" + MISS + " freezeSkip=" + FREEZE_SKIP + " sites=" + PROBE_HITS);
+        LOG.info("[serve-probe] FINAL put=" + PUT + " hit=" + HIT + " miss=" + MISS + " freezeSkip=" + FREEZE_SKIP
+            + " freezeCapDrain=" + FREEZE_CAP_DRAIN + " sites=" + PROBE_HITS);
         if (TL) {
             synchronized (TL_LOCK) { tlDump("(final)"); }
         }
